@@ -23,7 +23,8 @@ class SourceRulesTest {
     fun demoTouchesNoNetworkDiskOrKeystore() {
         val demo = File(src, "main/java/org/kysecurity/calendar/core/DemoCalendar.kt").readLines()
         val imports = demo.filter { it.startsWith("import ") }
-        assertTrue(imports.all { it.startsWith("import java.time.") }, "demo imports: $imports")
+        // core.view is pure layout: no Android, network or storage (coreHasNoAndroidImports).
+        assertTrue(imports.all { it.startsWith("import java.time.") || it.startsWith("import org.kysecurity.calendar.core.view.") }, "demo imports: $imports")
     }
 
     @Test

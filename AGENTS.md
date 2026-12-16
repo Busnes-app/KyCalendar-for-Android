@@ -113,6 +113,10 @@ calendar provider.
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
   enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
+- **Calendar views:** month, week, day and agenda lay out from `core/view` (pure Kotlin, tested on
+  the JVM) over expanded `Occurrence`s; the views never read a Calendar format. Every event is one
+  semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
+  are at least 48 dp.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
@@ -140,6 +144,9 @@ calendar provider.
 - `app/lint.xml` documents every suppressed lint check.
 - Instrumented tests run on the test phone (`ANDROID_SERIAL`, unlocked first), for example:
   `./gradlew connectedKrotriPlayDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.kysecurity.calendar.storage.RoomLocalStoreTest`.
+- Compose semantics tests (`app/src/androidTest`) run on the test phone at font scales 1.0, 1.5 and
+  2.0: `connectedKrotriPlayDebugAndroidTest`. The test host activity is unexported in
+  `app/src/debug/AndroidManifest.xml`, so the exported-components gate stays exact.
 
 ## Child DOX Index
 

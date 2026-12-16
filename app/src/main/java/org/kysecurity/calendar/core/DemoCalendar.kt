@@ -1,46 +1,38 @@
 package org.kysecurity.calendar.core
 
+import org.kysecurity.calendar.core.view.Occurrence
 import java.time.LocalDate
 import java.time.LocalTime
-
-/** One event in the offline demo. Times are local wall-clock times on [date]. */
-data class DemoEvent(
-    val title: String,
-    val calendar: String,
-    val date: LocalDate,
-    val start: LocalTime?,
-    val end: LocalTime?,
-) {
-    val allDay: Boolean get() = start == null
-}
-
-/** A day of the agenda and its events, all-day first, then by start time. */
-data class AgendaDay(val date: LocalDate, val events: List<DemoEvent>)
+import java.time.ZoneId
 
 /**
- * Try demo (design §2, store-reviewer path): sample events generated in memory around [today].
- * It makes no network call, writes nothing to disk and touches no Keystore key.
+ * Try demo (design §2, store-reviewer path): sample occurrences generated in memory around
+ * [today]. It makes no network call, writes nothing to disk and touches no Keystore key.
  */
 object DemoCalendar {
-    const val DAYS = 7
+    private data class Sample(val title: String, val calendar: String, val day: Long, val start: LocalTime?, val minutes: Long, val days: Long = 1)
 
-    fun events(today: LocalDate): List<DemoEvent> = listOf(
-        DemoEvent("Team sync", "Work", today, LocalTime.of(10, 0), LocalTime.of(10, 30)),
-        DemoEvent("Lunch with Sam", "Personal", today, LocalTime.of(12, 30), LocalTime.of(13, 30)),
-        DemoEvent("Design review", "Work", today.plusDays(1), LocalTime.of(15, 0), LocalTime.of(16, 0)),
-        DemoEvent("Public holiday", "Holidays", today.plusDays(2), null, null),
-        DemoEvent("Dentist", "Personal", today.plusDays(3), LocalTime.of(9, 0), LocalTime.of(9, 45)),
-        DemoEvent("Quarterly planning", "Work", today.plusDays(4), LocalTime.of(13, 0), LocalTime.of(15, 0)),
-        DemoEvent("Swimming", "Personal", today.plusDays(6), LocalTime.of(7, 30), LocalTime.of(8, 30)),
+    private val samples = listOf(
+        Sample("Team sync", "Work", 0, LocalTime.of(10, 0), 30),
+        Sample("Lunch with Sam", "Personal", 0, LocalTime.of(12, 30), 60),
+        Sample("Code review", "Work", 0, LocalTime.of(12, 0), 90),
+        Sample("Design review", "Work", 1, LocalTime.of(15, 0), 60),
+        Sample("Public holiday", "Holidays", 2, null, 0),
+        Sample("Dentist", "Personal", 3, LocalTime.of(9, 0), 45),
+        Sample("Quarterly planning", "Work", 4, LocalTime.of(13, 0), 120),
+        Sample("Conference", "Work", 8, null, 0, days = 3),
+        Sample("Swimming", "Personal", 6, LocalTime.of(7, 30), 60),
+        Sample("Book club", "Personal", 12, LocalTime.of(19, 0), 90),
     )
 
-    /** The agenda for [days] days from [from], skipping empty days. */
-    fun agenda(events: List<DemoEvent>, from: LocalDate, days: Int = DAYS): List<AgendaDay> {
-        val until = from.plusDays(days.toLong())
-        return events
-            .filter { !it.date.isBefore(from) && it.date.isBefore(until) }
-            .groupBy { it.date }
-            .toSortedMap()
-            .map { (date, list) -> AgendaDay(date, list.sortedWith(compareBy({ !it.allDay }, { it.start }))) }
+    fun occurrences(today: LocalDate, zone: ZoneId): List<Occurrence> = samples.mapIndexed { i, s ->
+        val date = today.plusDays(s.day)
+        val time = if (s.start == null) {
+            Occurrence.AllDay(date, date.plusDays(s.days))
+        } else {
+            val start = date.atTime(s.start).atZone(zone).toInstant()
+            Occurrence.Timed(start, start.plusSeconds(s.minutes * 60))
+        }
+        Occurrence("demo/$i", s.title, s.calendar, time)
     }
 }

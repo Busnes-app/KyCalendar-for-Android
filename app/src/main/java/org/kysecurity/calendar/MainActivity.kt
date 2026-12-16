@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
@@ -20,11 +21,15 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import org.kysecurity.calendar.sync.SyncHost
 import org.kysecurity.calendar.sync.SyncScheduling
-import org.kysecurity.calendar.ui.AgendaScreen
+import org.kysecurity.calendar.core.DemoCalendar
+import org.kysecurity.calendar.ui.CalendarScreen
+import org.kysecurity.calendar.ui.DemoBanner
 import org.kysecurity.calendar.ui.CalendarTheme
 import org.kysecurity.calendar.ui.SignInScreen
 import org.kysecurity.calendar.ui.ThemeMode
 import org.kysecurity.calendar.ui.ThemeSelection
+import java.time.LocalDate
+import java.time.ZoneId
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +55,10 @@ class MainActivity : ComponentActivity() {
             CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
                 var demo by rememberSaveable { mutableStateOf(false) }
                 if (demo) {
-                    AgendaScreen(onExitDemo = { demo = false })
+                    val today = remember { LocalDate.now() }
+                    val zone = remember { ZoneId.systemDefault() }
+                    val samples = remember(today, zone) { DemoCalendar.occurrences(today, zone) }
+                    CalendarScreen(samples, today, zone, header = { DemoBanner(onExit = { demo = false }) })
                 } else {
                     SignInScreen(onTryDemo = { demo = true }, onOpenUrl = ::openUrl)
                 }

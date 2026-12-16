@@ -9,8 +9,22 @@
     <string name="signin_try_demo">Try demo</string>
     <string name="demo_mode_device">Sample events on this device only. Nothing is sent or saved.</string>
     <string name="demo_exit">Exit demo</string>
-    <string name="agenda_title">Agenda</string>
-    <string name="agenda_all_day">All day</string>
+    <string name="view_month">Month</string>
+    <string name="view_week">Week</string>
+    <string name="view_day">Day</string>
+    <string name="view_agenda">Agenda</string>
+    <string name="nav_previous">Previous</string>
+    <string name="nav_next">Next</string>
+    <string name="nav_today">Today</string>
+    <string name="event_all_day">All day</string>
+    <string name="event_time_range">%1$s to %2$s</string>
+    <string name="event_calendar">%1$s calendar</string>
+    <string name="month_more">+%1$d more</string>
+    <plurals name="month_day_events">
+        <item quantity="one">%1$s, %2$d event</item>
+        <item quantity="other">%1$s, %2$d events</item>
+    </plurals>
+    <string name="agenda_empty">Nothing in the next two weeks.</string>
     <string name="legal_eula">EULA</string>
     <string name="legal_privacy">Privacy Policy</string>
     <string name="legal_no_browser">No browser is installed to open that page.</string>
