@@ -2,7 +2,9 @@ package org.kysecurity.calendar.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -61,7 +63,7 @@ class CalendarScreenTest {
 
         // A month day speaks its date and event count, and opens that day.
         compose.onNodeWithTag("view-MONTH").performClick()
-        compose.onNodeWithContentDescription("1 event", substring = true, useUnmergedTree = true)
+        compose.onNodeWithTag("day-$today").assert(hasContentDescription("1 event", substring = true))
         compose.onNodeWithTag("day-$today").performClick()
         compose.onNodeWithTag("event-a").assertIsDisplayed()
     }
