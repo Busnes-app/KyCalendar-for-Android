@@ -52,7 +52,7 @@ sealed class KeyringUiState {
 
     data object Exchanging : KeyringUiState()
 
-    /** Opening the cached subkey and verifying the app's E2EE identity. */
+    /** Using the one-time subkey and verifying the account's keys (Calendar caches no subkey). */
     data object Unlocking : KeyringUiState()
 
     data class Ready(
@@ -77,7 +77,10 @@ sealed class KeyringUiState {
         val host: String? = null,
         val isUnverifiedBuild: Boolean = false,
         val allowRetry: Boolean = true,
-        val requiresDeviceAuth: Boolean = false,
         val errorCode: String? = null,
     ) : KeyringUiState()
+
+    /** States with work under way: the lock screen shows progress and offers no sign-in action. */
+    val inProgress: Boolean
+        get() = this is Starting || this is AwaitingBrowser || this is Exchanging || this is Unlocking
 }

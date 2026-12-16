@@ -100,7 +100,7 @@ fun KeyringLockScreen(
                         )
                     }
 
-                    if (keyringState is KeyringUiState.Unlocking) {
+                    if (keyringState.inProgress) {
                         Text(
                             text = stringResource(R.string.keyring_unlocking_title),
                             style = MaterialTheme.typography.titleLarge,

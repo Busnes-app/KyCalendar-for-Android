@@ -142,6 +142,8 @@ android {
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "IS_STAGING", "true")
             buildConfigField("String", "HOSTED_ISSUER", "\"https://id.staging.krotri.app\"")
+            // Overrides the Krotri flavour's production origin; Ky has no staging variant.
+            buildConfigField("String", "HOSTED_ORIGIN", "\"https://calendar.staging.krotri.app\"")
             manifestPlaceholders["keyringCallbackHost"] = "calendar.staging.krotri.app"
         }
         release {
@@ -225,8 +227,14 @@ dependencies {
 androidComponents.beforeVariants { variantBuilder ->
     val brand = variantBuilder.productFlavors.firstOrNull { it.first == "brand" }?.second
     val channel = variantBuilder.productFlavors.firstOrNull { it.first == "channel" }?.second
-    if (brand == "ky" && channel != "fdroid") {
+    // Staging is a hosted Krotri cell; the self-hosted Ky brand has none.
+    if (brand == "ky" && (channel != "fdroid" || variantBuilder.buildType == "staging")) {
         variantBuilder.enable = false
+    }
+    // JVM unit tests run on the staging build too, so its pinned origin is checked.
+    if (variantBuilder.buildType == "staging") {
+        (variantBuilder as com.android.build.api.variant.HasHostTestsBuilder)
+            .hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
     }
 }
 

@@ -76,8 +76,11 @@ calendar provider.
   - `storage/PendingSeedStore.kt` is the pending-flow half of Chat's `KeyringSubkeyStore`: the
     ephemeral seed and PKCE verifier sealed per flow under Keystore (`setUnlockedDeviceRequired`).
     **Calendar never stores the keyring subkey**: there is no subkey cache anywhere.
-  - The `staging` build type pins `calendar.staging.krotri.app` and `id.staging.krotri.app`;
-    `checkExportedComponents<Variant>` fails if the callback App Link names any other host.
+  - The `staging` build type (Krotri only; Ky has no hosted cell) pins `HOSTED_ORIGIN`
+    `https://calendar.staging.krotri.app` and `id.staging.krotri.app`, and runs the JVM unit tests
+    (`testKrotriPlayStagingUnitTest`); `checkExportedComponents<Variant>` fails if the callback App
+    Link names any other host.
+  - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
@@ -103,6 +106,7 @@ calendar provider.
   ```bash
   ./gradlew \
     testKrotriPlayDebugUnitTest testKrotriGithubDebugUnitTest testKrotriFdroidDebugUnitTest testKyFdroidDebugUnitTest \
+    testKrotriPlayStagingUnitTest \
     lintKrotriPlayDebug lintKrotriGithubDebug lintKrotriFdroidDebug lintKyFdroidDebug \
     checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease \
     checkExportedComponentsKrotriPlayStaging :app:assembleRelease
