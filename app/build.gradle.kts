@@ -3,6 +3,7 @@ import com.android.build.api.artifact.SingleArtifact
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
 
 // Product names, operator line, and default theme from ky-ui's generated brand-build files.
@@ -209,6 +210,8 @@ dependencies {
     implementation(libs.androidx.browser)
     // X-Wing (ML-KEM-768 + X25519) and HKDF for the keyring handoff (Wave 3 §2.3).
     implementation(libs.bouncycastle.bcprov)
+    implementation(libs.androidx.room.runtime)
+    ksp(libs.androidx.room.compiler)
 
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
@@ -220,7 +223,12 @@ dependencies {
     testRuntimeOnly(libs.junit.vintage)
     testRuntimeOnly(libs.junit.launcher)
     // Lint runs from its own classpath, which the root buildscript floors do not reach.
-    constraints { libs.bundles.build.tool.floors.get().forEach { add("androidLintTool", it) } }
+    constraints {
+        libs.bundles.build.tool.floors.get().forEach { add("androidLintTool", it) }
+        // Room's annotation processor asks for an older guava (GHSA-xxph-c9ww-hj94). Build-time
+        // only: guava is on no runtime classpath and never reaches the APK.
+        add("ksp", libs.floor.guava)
+    }
 }
 
 // Only krotriPlay, krotriGithub, krotriFdroid, and kyFdroid are valid; Ky ships only on F-Droid.
@@ -290,4 +298,9 @@ androidComponents.onVariants { variant ->
         }
     }
     tasks.named("check") { dependsOn(gate) }
+}
+
+ksp {
+    // Schemas are committed so each migration can be reviewed and tested.
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

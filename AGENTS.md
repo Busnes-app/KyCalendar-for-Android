@@ -85,6 +85,20 @@ calendar provider.
     (`testKrotriPlayStagingUnitTest`); `checkExportedComponents<Variant>` fails if the callback App
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
+- **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
+  `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
+  - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
+    only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
+    drops the calendar's rows and token and reads the feed again.
+  - Verification runs only unlocked; a failing row goes to quarantine, never shown or sent back,
+    and the same bytes served again stay out. Quarantine removes only the failed version, never a
+    newer one stored since.
+  - Edits and push run only unlocked. The outbox replays strictly from its head with `If-Match`; a
+    `412` rebases the op in place (at most three times); `409 reset_in_progress` holds the whole
+    outbox in order.
+  - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`),
+    one database per account; it never holds opened content. Schemas are committed in
+    `app/schemas/`. `RoomLocalStoreTest` (instrumented) holds it to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
@@ -116,6 +130,8 @@ calendar provider.
     checkExportedComponentsKrotriPlayStaging :app:assembleRelease
   ```
 - `app/lint.xml` documents every suppressed lint check.
+- Instrumented tests run on the test phone (`ANDROID_SERIAL`, unlocked first), for example:
+  `./gradlew connectedKrotriPlayDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.kysecurity.calendar.storage.RoomLocalStoreTest`.
 
 ## Child DOX Index
 

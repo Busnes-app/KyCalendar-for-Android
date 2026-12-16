@@ -1,0 +1,180 @@
+package org.kysecurity.calendar.core.sync
+
+/**
+ * The offline sync loop (Calendar Android design §5.1, work item A-4).
+ *
+ * - **Pull** works whether or not the phone is locked: it only reads, storing rows exactly as
+ *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
+ *   starts the feed again.
+ * - **Verify** runs only while unlocked: a row that fails goes to quarantine and is never shown
+ *   or sent back.
+ * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
+ *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
+ *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
+ *   `409 reset_in_progress` holds the whole outbox, in order, until the reset resolves (§4.4).
+ * - **Edits** are refused while locked, so nothing is queued that the phone could not sign.
+ */
+class SyncEngine(
+    private val api: SyncApi,
+    private val store: LocalStore,
+    private val verifier: Verifier,
+    private val merger: Merger,
+    private val lock: LockState,
+) {
+    /** Why a push stopped before the outbox was empty, or [Done]. */
+    enum class PushOutcome { Done, Locked, Held, Unreachable, Failed }
+
+    /** Pulls every page of [calendar]'s change feed. False when the server can't be reached. */
+    fun pull(calendar: String): Boolean {
+        var restarted = false
+        while (true) {
+            when (val page = api.changes(calendar, store.syncToken(calendar))) {
+                is ApiResult.Ok -> {
+                    for (change in page.value.changes) {
+                        if (change.deleted) {
+                            store.delete(calendar, change.name)
+                            continue
+                        }
+                        when (val obj = api.getObject(calendar, change.name)) {
+                            is ApiResult.Ok -> if (!store.isQuarantined(calendar, obj.value.name, obj.value.etag)) store.putServed(obj.value)
+                            // Gone since the feed listed it. Any other failure stops the pull before the
+                            // token moves, so the feed delivers this change again next time.
+                            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, change.name) else return false
+                            ApiResult.Unreachable -> return false
+                        }
+                    }
+                    store.setSyncToken(calendar, page.value.syncToken)
+                    if (!page.value.hasMore) return true
+                }
+                is ApiResult.Failed -> {
+                    if (page.status == 410 && !restarted) {
+                        // The feed can't continue from our token: start it again from nothing.
+                        store.clearCalendar(calendar)
+                        store.setSyncToken(calendar, null)
+                        restarted = true
+                        continue
+                    }
+                    return false
+                }
+                ApiResult.Unreachable -> return false
+            }
+        }
+    }
+
+    /** Verifies stored rows while unlocked; returns how many were quarantined. */
+    fun verifyPending(): Int {
+        if (!lock.unlocked()) return 0
+        var quarantined = 0
+        for (obj in store.unverified()) {
+            if (verifier.verify(obj)) {
+                store.markVerified(obj.calendar, obj.name, obj.etag)
+            } else {
+                store.quarantine(obj)
+                quarantined++
+            }
+        }
+        return quarantined
+    }
+
+    /** Queues a write made against [ifMatch]. Refused while locked: it could never be signed. */
+    fun edit(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?): Boolean {
+        if (!lock.unlocked()) return false
+        require((kind == OutboxOp.Kind.PUT) == (body != null)) { "a PUT carries a body; a DELETE doesn't" }
+        store.enqueue(calendar, name, kind, ifMatch, body)
+        return true
+    }
+
+    /**
+     * Replays the outbox strictly in order, always from its head, until it is empty or something
+     * stops it. A rebased op is retried in place before anything behind it; an op that keeps
+     * conflicting stops the push ([PushOutcome.Failed]) rather than loop.
+     */
+    fun push(): PushOutcome {
+        var rebases = 0
+        var head: Long? = null
+        while (true) {
+            if (!lock.unlocked()) return PushOutcome.Locked
+            val op = store.outbox().firstOrNull() ?: return PushOutcome.Done
+            if (op.seq != head) {
+                head = op.seq
+                rebases = 0
+            }
+            val result: ApiResult<*> = when (op.kind) {
+                OutboxOp.Kind.PUT -> api.putObject(op.calendar, op.name, op.ifMatch, op.body!!)
+                OutboxOp.Kind.DELETE -> api.deleteObject(op.calendar, op.name, op.ifMatch)
+            }
+            when (result) {
+                is ApiResult.Ok -> {
+                    val value = result.value
+                    if (value is ServerObject) store.putServed(value) else store.delete(op.calendar, op.name)
+                    store.dropOp(op.seq)
+                }
+                is ApiResult.Failed -> when {
+                    result.status == 409 && result.code == RESET_IN_PROGRESS -> return PushOutcome.Held
+                    result.status == 412 -> {
+                        if (++rebases > MAX_REBASES) return PushOutcome.Failed
+                        when (rebase(op)) {
+                            Rebase.Done -> Unit
+                            Rebase.Unreachable -> return PushOutcome.Unreachable
+                            // The server's copy failed verification: nothing is merged onto it and
+                            // the queued edit stays as it was.
+                            Rebase.Rejected -> return PushOutcome.Failed
+                        }
+                    }
+                    result.status == 404 && op.kind == OutboxOp.Kind.DELETE -> {
+                        store.delete(op.calendar, op.name)
+                        store.dropOp(op.seq)
+                    }
+                    else -> return PushOutcome.Failed
+                }
+                ApiResult.Unreachable -> return PushOutcome.Unreachable
+            }
+        }
+    }
+
+    private enum class Rebase { Done, Unreachable, Rejected }
+
+    /**
+     * After a `412`: fetch the server's copy and re-apply the change on top of it, keeping the op's
+     * place in the queue. A change that no longer applies is dropped. The server's copy is checked
+     * first, like any served row: a quarantined or unverifiable version is never merged onto or
+     * written against ([Rebase.Rejected]), and the queued op is left untouched.
+     */
+    private fun rebase(op: OutboxOp): Rebase {
+        when (val server = api.getObject(op.calendar, op.name)) {
+            is ApiResult.Ok -> {
+                if (store.isQuarantined(op.calendar, server.value.name, server.value.etag)) return Rebase.Rejected
+                if (!verifier.verify(server.value)) {
+                    store.quarantine(server.value)
+                    return Rebase.Rejected
+                }
+                store.putServed(server.value)
+                store.markVerified(server.value.calendar, server.value.name, server.value.etag)
+                val body = if (op.kind == OutboxOp.Kind.PUT) merger.rebase(op, server.value) else null
+                if (op.kind == OutboxOp.Kind.PUT && body == null) {
+                    store.dropOp(op.seq)
+                } else {
+                    store.replaceOp(op.copy(ifMatch = server.value.etag, body = body))
+                }
+                return Rebase.Done
+            }
+            is ApiResult.Failed -> {
+                if (server.status == 404) {
+                    // Deleted on the server: a delete is done; an edit is re-created from scratch.
+                    if (op.kind == OutboxOp.Kind.DELETE) store.dropOp(op.seq) else store.replaceOp(op.copy(ifMatch = null))
+                    return Rebase.Done
+                }
+                return Rebase.Unreachable
+            }
+            ApiResult.Unreachable -> return Rebase.Unreachable
+        }
+    }
+
+    companion object {
+        /** The code the server uses while an identity reset freezes this account's writes (§4.4). */
+        const val RESET_IN_PROGRESS = "reset_in_progress"
+
+        /** Conflicts in a row on one op before a push gives up on it for now. */
+        const val MAX_REBASES = 3
+    }
+}
