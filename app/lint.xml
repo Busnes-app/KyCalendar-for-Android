@@ -12,4 +12,9 @@
     <!-- minSdk 31 always uses the adaptive icons in mipmap-anydpi; the PNG launcher icons are
          the brand kit's legacy fallback and are never shown as round icons. -->
     <issue id="IconLauncherShape" severity="ignore" />
+    <!-- FloorTrustManager delegates to the platform trust manager first and only adds the
+         certificate strength floor on top; it never widens trust. -->
+    <issue id="CustomX509TrustManager">
+        <ignore path="src/main/java/org/kysecurity/calendar/core/Tls.kt" />
+    </issue>
 </lint>
