@@ -44,7 +44,29 @@ calendar provider.
   are never built.
 - **No Google code** (Play Services, Firebase, ML Kit) in the `github` and `fdroid` channels. No
   analytics or telemetry in any build.
-- **App Links only.** The app declares no custom URI scheme of its own.
+- **Brand:** `krotri` (default) reads `app/brand-build-krotri.json`: `Krotri Calendar`, launcher
+  label `Calendar`, `Krotri Account`, Heather palettes, Krotri icons in `app/src/krotri/res/` (from
+  `krotri-brand-assets/mobile/android/calendar`), operator line "Krotri, built on Ky Technologies.",
+  built-in origin `https://calendar.krotri.app` (`BuildConfig.HOSTED_ORIGIN`) and no server address
+  entry. `ky` reads `app/brand-build.json`: `KyCalendar`, `KyIdentity`, Busnes palettes, the Ky
+  placeholder icon in `app/src/main/res/`, "Built on Ky Technologies." and server address entry.
+  Refresh both JSONs from ky-ui `origin/main` with `scripts/brand.mjs` (command in
+  `app/build.gradle.kts`).
+- **Signed-out screen:** brand name, sign-in (disabled until native sign-in lands, C-1), offline
+  **Try demo** (`core/DemoCalendar.kt`: in memory only, no network, disk or Keystore) and the shared
+  `ui/LegalFooter.kt` (EULA on Krotri only, privacy policy, operator line). The `KR-` store-review
+  code arrives with native sign-in.
+- **Hardening:** `allowBackup="false"`, `fullBackupContent="false"`, `dataExtractionRules` excluding
+  every backup and transfer domain, `usesCleartextTraffic="false"`, system CAs only. Recents
+  thumbnails are blocked on every screen (`setRecentsScreenshotEnabled(false)` on API 33+,
+  `FLAG_SECURE` on 31–32); `FLAG_SECURE` on 33+ is an opt-in setting (design Q7).
+- **Exported components** are exactly `allowedExportedComponents` in `app/build.gradle.kts`, enforced
+  by `checkExportedComponents<Variant>`.
+- **App Links only.** The app declares no custom URI scheme of its own (`SourceRulesTest`).
+- **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
+- **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
+  locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
+  commit. Never in CI.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
@@ -59,7 +81,15 @@ calendar provider.
 
 ## Verification
 
-- CI (`.github/workflows/ci.yml`) checks that the DOX and licence files are present.
+- CI (`.github/workflows/ci.yml`): `repository files` (DOX and licence files), `unit tests and
+  lint` and `release build (unsigned)`; CodeQL in `codeql.yml`. Locally:
+  ```bash
+  ./gradlew \
+    testKrotriPlayDebugUnitTest testKrotriGithubDebugUnitTest testKrotriFdroidDebugUnitTest testKyFdroidDebugUnitTest \
+    lintKrotriPlayDebug lintKrotriGithubDebug lintKrotriFdroidDebug lintKyFdroidDebug \
+    checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease :app:assembleRelease
+  ```
+- `app/lint.xml` documents every suppressed lint check.
 
 ## Child DOX Index
 
