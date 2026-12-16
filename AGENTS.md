@@ -109,6 +109,10 @@ calendar provider.
   the platform trust store plus `CertFloor`, redirects never followed, a bearer token and never a
   cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
   is never sent. Plain loopback HTTP exists only in unit tests.
+- **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
+  6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
+  while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
+  enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 

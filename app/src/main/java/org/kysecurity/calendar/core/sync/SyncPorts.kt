@@ -5,6 +5,8 @@ package org.kysecurity.calendar.core.sync
  * transport adds it. Reads while the phone is locked go without one.
  */
 interface SyncApi {
+    /** The IDs of the calendars this account can read. */
+    fun calendars(): ApiResult<List<String>>
     fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
     fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject>

@@ -14,6 +14,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import org.kysecurity.calendar.sync.SyncHost
+import org.kysecurity.calendar.sync.SyncScheduling
 import org.kysecurity.calendar.ui.AgendaScreen
 import org.kysecurity.calendar.ui.CalendarTheme
 import org.kysecurity.calendar.ui.SignInScreen
@@ -30,6 +36,14 @@ class MainActivity : ComponentActivity() {
             setRecentsScreenshotEnabled(false)
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        // Signed in: keep the 6-hour schedule armed, and sync on open and every minute while the
+        // calendar is on screen (design §5.1). Signed out, there is no runner and nothing runs.
+        (application as? SyncHost)?.syncRunner()?.let { runner ->
+            SyncScheduling.schedule(this)
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) { SyncScheduling.foregroundLoop(runner) }
+            }
         }
         enableEdgeToEdge()
         setContent {

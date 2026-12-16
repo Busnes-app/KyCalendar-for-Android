@@ -58,10 +58,14 @@ class FakeApi : SyncApi {
     val writes = mutableListOf<String>()
     var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
     private var etag = 100
+    var calendarList: ApiResult<List<String>> = ApiResult.Ok(listOf("cal"))
+    val pulled = mutableListOf<String>()
+
+    override fun calendars() = calendarList
 
     fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1))
 
-    override fun changes(calendar: String, syncToken: String?) = pages.removeFirstOrNull() ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
+    override fun changes(calendar: String, syncToken: String?) = pulled.add(calendar).let { pages.removeFirstOrNull() } ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
         objects[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
     override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {

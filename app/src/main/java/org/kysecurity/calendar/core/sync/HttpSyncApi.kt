@@ -49,6 +49,12 @@ class HttpSyncApi(
         require(!client.followRedirects && !client.followSslRedirects) { "the sync client must not follow redirects" }
     }
 
+    override fun calendars(): ApiResult<List<String>> =
+        call("GET", emptyList()) { body ->
+            val arr = JSONObject(body).getJSONArray("calendars")
+            (0 until arr.length()).map { arr.getJSONObject(it).getString("id").also { id -> require(id.isNotEmpty()) } }
+        }
+
     override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =
         call("GET", listOf(calendar, "changes"), query = syncToken?.let { "sync_token" to it }) { body ->
             val j = JSONObject(body)
