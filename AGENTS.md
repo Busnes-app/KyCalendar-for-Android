@@ -117,6 +117,11 @@ calendar provider.
   the JVM) over expanded `Occurrence`s; the views never read a Calendar format. Every event is one
   semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
+- **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
+  commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
+  gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never
+  depend on a prebuilt AAR. `checkGoCorePin` fails when the checkout, the gitlink and the built AAR's
+  commit stamp disagree or the checkout has local changes.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
@@ -141,6 +146,8 @@ calendar provider.
     checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease \
     checkExportedComponentsKrotriPlayStaging :app:assembleRelease
   ```
+- `checkGoCorePin` (CI, unit-test job) and the release job's check that every release APK carries
+  `lib/arm64-v8a/libgojni.so` and no other ABI.
 - `app/lint.xml` documents every suppressed lint check.
 - Instrumented tests run on the test phone (`ANDROID_SERIAL`, unlocked first), for example:
   `./gradlew connectedKrotriPlayDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.kysecurity.calendar.storage.RoomLocalStoreTest`.

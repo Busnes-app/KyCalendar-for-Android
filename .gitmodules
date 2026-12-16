@@ -1,0 +1,3 @@
+[submodule "gocore/KyCalendar"]
+	path = gocore/KyCalendar
+	url = https://github.com/Busnes-app/KyCalendar.git
