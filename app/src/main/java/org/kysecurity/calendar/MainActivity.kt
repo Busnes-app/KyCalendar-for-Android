@@ -22,8 +22,7 @@ import kotlinx.coroutines.launch
 import org.kysecurity.calendar.sync.SyncHost
 import org.kysecurity.calendar.sync.SyncScheduling
 import org.kysecurity.calendar.core.DemoCalendar
-import org.kysecurity.calendar.ui.CalendarScreen
-import org.kysecurity.calendar.ui.DemoBanner
+import org.kysecurity.calendar.ui.DemoCalendarHost
 import org.kysecurity.calendar.ui.CalendarTheme
 import org.kysecurity.calendar.ui.SignInScreen
 import org.kysecurity.calendar.ui.ThemeMode
@@ -58,7 +57,8 @@ class MainActivity : ComponentActivity() {
                     val today = remember { LocalDate.now() }
                     val zone = remember { ZoneId.systemDefault() }
                     val samples = remember(today, zone) { DemoCalendar.occurrences(today, zone) }
-                    CalendarScreen(samples, today, zone, header = { DemoBanner(onExit = { demo = false }) })
+                    // The demo shows the editor too; nothing in it can be saved (design §2).
+                    DemoCalendarHost(samples, today, zone, onExit = { demo = false })
                 } else {
                     SignInScreen(onTryDemo = { demo = true }, onOpenUrl = ::openUrl)
                 }

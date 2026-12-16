@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -107,6 +108,7 @@ fun CalendarScreen(
     today: LocalDate,
     zone: ZoneId,
     header: @Composable () -> Unit,
+    onNewEvent: ((LocalDate) -> Unit)? = null,
 ) {
     var viewIndex by rememberSaveable { mutableIntStateOf(CalendarView.AGENDA.ordinal) }
     val view = CalendarView.entries[viewIndex]
@@ -139,6 +141,11 @@ fun CalendarScreen(
                 )
                 TextButton(onClick = { anchorDay = today.toEpochDay() }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.nav_today))
+                }
+                if (onNewEvent != null) {
+                    IconButton(onClick = { onNewEvent(anchor) }, modifier = Modifier.testTag("new-event")) {
+                        Icon(Icons.Filled.Add, stringResource(R.string.editor_new_event))
+                    }
                 }
                 IconButton(onClick = { anchorDay = step(view, anchor, true).toEpochDay() }) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.nav_next))
