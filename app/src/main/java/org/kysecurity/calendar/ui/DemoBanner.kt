@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.view.EventDraft
 import org.kysecurity.calendar.core.view.Occurrence
+import org.kysecurity.calendar.core.view.TaskDraft
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -46,23 +47,28 @@ fun DemoBanner(onExit: () -> Unit) {
 }
 
 /**
- * Try demo's calendar and editor. The calendar's saved state (view and date) lives in a
- * [rememberSaveableStateHolder] while the editor covers it, so Cancel or Back returns to the view
- * and day the person was browsing.
+ * Try demo's calendar and its event and task editors. The calendar's saved state (view and date)
+ * lives in a [rememberSaveableStateHolder] while an editor covers it, so Cancel or Back returns to
+ * the view and day the person was browsing.
  */
 @Composable
 fun DemoCalendarHost(occurrences: List<Occurrence>, today: LocalDate, zone: ZoneId, onExit: () -> Unit) {
     val holder = rememberSaveableStateHolder()
     var editing by rememberSaveable(stateSaver = EventDraftSaver.nullable()) { mutableStateOf<EventDraft?>(null) }
+    var editingTask by rememberSaveable(stateSaver = TaskDraftSaver.nullable()) { mutableStateOf<TaskDraft?>(null) }
     val draft = editing
+    val task = editingTask
     if (draft != null) {
         EventEditorScreen(draft, canSave = false, onSave = {}, onCancel = { editing = null })
+    } else if (task != null) {
+        TaskEditorScreen(task, canSave = false, onSave = {}, onCancel = { editingTask = null })
     } else {
         holder.SaveableStateProvider("calendar") {
             CalendarScreen(
                 occurrences, today, zone,
                 header = { DemoBanner(onExit = onExit) },
                 onNewEvent = { day -> editing = newDraft(day, zone) },
+                onNewTask = { day -> editingTask = newTaskDraft(day, zone) },
             )
         }
     }
