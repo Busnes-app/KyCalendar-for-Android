@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- brand_name, app_name and account_brand_name are generated per flavour in app/build.gradle.kts. -->
+<resources>
+    <string name="signin_tagline">End-to-end encrypted calendars that sync privately across your devices.</string>
+    <string name="signin_with_account">Sign in with %1$s</string>
+    <string name="signin_not_ready">Sign-in arrives in a later build. Try the demo meanwhile.</string>
+    <string name="signin_server_label">Server address</string>
+    <string name="signin_server_placeholder">https://calendar.example.com</string>
+    <string name="signin_try_demo">Try demo</string>
+    <string name="demo_mode_device">Sample events on this device only. Nothing is sent or saved.</string>
+    <string name="demo_exit">Exit demo</string>
+    <string name="agenda_title">Agenda</string>
+    <string name="agenda_all_day">All day</string>
+    <string name="legal_eula">EULA</string>
+    <string name="legal_privacy">Privacy Policy</string>
+    <string name="legal_no_browser">No browser is installed to open that page.</string>
+</resources>

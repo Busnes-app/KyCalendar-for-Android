@@ -32,3 +32,100 @@ jobs:
             test -s "$f" || { echo "missing $f" >&2; exit 1; }
           done
           grep -qx '@AGENTS.md' CLAUDE.md
+
+  unit-and-lint:
+    name: unit tests and lint
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      # Enhanced caching stores dependency and wrapper entries independently across build-file edits;
+      # written from main only, read-only on PRs and merge_group runs.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: tune Gradle memory and parallelism for CI
+        run: mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}" && printf 'org.gradle.parallel=true\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+      # Never add --write-verification-metadata here: CI must fail on an unrecorded artifact.
+      - name: unit tests, lint, exported-component gate
+        run: >-
+          ./gradlew
+          testKrotriPlayDebugUnitTest testKrotriGithubDebugUnitTest testKrotriFdroidDebugUnitTest testKyFdroidDebugUnitTest
+          lintKrotriPlayDebug lintKrotriGithubDebug lintKrotriFdroidDebug lintKyFdroidDebug
+          compileKrotriPlayDebugAndroidTestKotlin compileKyFdroidDebugAndroidTestKotlin
+          checkExportedComponentsKrotriPlayDebug checkExportedComponentsKrotriGithubDebug
+          checkExportedComponentsKrotriFdroidDebug checkExportedComponentsKyFdroidDebug
+          checkExportedComponentsKrotriPlayRelease checkExportedComponentsKrotriGithubRelease
+          checkExportedComponentsKrotriFdroidRelease checkExportedComponentsKyFdroidRelease
+      - name: dependency verification metadata is unchanged
+        run: git diff --exit-code -- gradle/verification-metadata.xml
+      - name: unit test report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+
+  release-build:
+    name: release build (unsigned)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: tune Gradle memory and parallelism for CI
+        run: mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}" && printf 'org.gradle.parallel=true\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' > "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+      # Full lint runs in `unit tests and lint`; skip redundant lintVital*Release passes here.
+      - name: assemble release
+        run: >-
+          ./gradlew :app:assembleRelease
+          -x lintVitalKrotriPlayRelease -x lintVitalKrotriGithubRelease
+          -x lintVitalKrotriFdroidRelease -x lintVitalKyFdroidRelease
+      - name: no Google Play Services or Firebase code
+        run: |
+          set -euo pipefail
+          for variant in krotriPlay krotriGithub krotriFdroid kyFdroid; do
+            mapping="app/build/outputs/mapping/${variant}Release/mapping.txt"
+            test -f "$mapping"
+            if grep -qE '^com\.google\.(firebase|android\.gms|mlkit)\.' "$mapping"; then
+              echo "The ${variant} release build contains proprietary Google code." >&2
+              exit 1
+            fi
+          done
+          for forbidden in kyPlay kyGithub; do
+            if [ -e "app/build/outputs/mapping/${forbidden}Release" ] || [ -e "app/build/outputs/apk/${forbidden}" ]; then
+              echo "Forbidden variant ${forbidden} was produced." >&2
+              exit 1
+            fi
+          done
+      - name: no certificate test fixtures in release APK
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          apks = sorted(Path('app/build/outputs/apk').glob('*/release/*.apk'))
+          expected = {'krotriPlay', 'krotriGithub', 'krotriFdroid', 'kyFdroid'}
+          found = {apk.parents[1].name for apk in apks}
+          assert found == expected and len(apks) == 4, f'expected release APKs for {expected}, found {apks}'
+          for apk in apks:
+              with ZipFile(apk) as archive:
+                  fixtures = [p for p in archive.namelist() if Path(p).suffix in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+                  assert not fixtures, f'{apk} carries test certificate fixtures: {fixtures}'
+          PY
+      - name: dependency verification metadata is unchanged
+        run: git diff --exit-code -- gradle/verification-metadata.xml

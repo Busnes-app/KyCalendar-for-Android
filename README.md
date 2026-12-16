@@ -21,6 +21,14 @@ Brand (`krotri` / `ky`) is separate from the distribution channel (`play` / `git
 
 The GitHub and F-Droid variants contain no Google Play Services or Firebase code.
 
+## Building and testing
+
+Requires JDK 25 and Android SDK API 36 (`compileSdk = 36.1`, `minSdk = 31`, `targetSdk = 36`).
+
+```bash
+./gradlew testKrotriPlayDebugUnitTest testKyFdroidDebugUnitTest lintKrotriPlayDebug :app:assembleRelease
+```
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting.

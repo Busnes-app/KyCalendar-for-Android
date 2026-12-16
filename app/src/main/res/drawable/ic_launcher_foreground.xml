@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ky flavour placeholder: calendar page with the Ky arch, until generic Ky icon art exists. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#f2efe8"
+        android:pathData="M32,32 h44 a4,4 0 0,1 4,4 v42 a4,4 0 0,1 -4,4 h-44 a4,4 0 0,1 -4,-4 v-42 a4,4 0 0,1 4,-4 z" />
+    <path
+        android:fillColor="#cccfcf"
+        android:pathData="M28,36 a4,4 0 0,1 4,-4 h44 a4,4 0 0,1 4,4 v8 h-52 z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#bf3f18"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M42,74 v-12 a12,12 0 0,1 24,0 v12" />
+</vector>
