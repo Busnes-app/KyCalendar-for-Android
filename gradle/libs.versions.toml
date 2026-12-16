@@ -16,6 +16,8 @@ junit = "4.13.2"
 browser = "1.10.0"
 # okhttp 5.5.0 requires compileSdk 37; 5.4.0 stays compatible with compileSdk 36.
 okhttp = "5.4.0"
+# WorkManager for background sync (design §5.1), as kypost-android uses it.
+workRuntime = "2.12.0"
 orgJson = "20260814"
 # Room on SQLite for the offline store (design §5.2), as kypost-android uses it.
 room = "2.8.5"
@@ -64,6 +66,7 @@ androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version
 
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntime" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 # Android ships org.json; JVM unit tests need the real implementation instead of the stub.
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }

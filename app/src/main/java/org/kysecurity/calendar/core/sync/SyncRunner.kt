@@ -1,0 +1,46 @@
+package org.kysecurity.calendar.core.sync
+
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * One background sync pass (design §5.1): pull every calendar the account can read, then verify
+ * what arrived if the phone is unlocked. It never pushes. Until device enrollment lands
+ * (C-2/A-3) the phone has no device key, so it can't sign a write; the outbox is left for a
+ * later push.
+ *
+ * Passes never overlap: the scheduled job, an expedited wake and the foreground loop share one
+ * runner, and a pass that finds another running skips rather than waits.
+ */
+class SyncRunner(private val api: SyncApi, private val engine: SyncEngine) {
+    enum class Outcome {
+        /** Every calendar pulled, or another pass was already running. */
+        Done,
+
+        /** Something couldn't be reached or answered badly; try again later. */
+        Retry,
+
+        /** The session is gone; nothing to do until the person signs in again. */
+        SignedOut,
+    }
+
+    private val running = ReentrantLock()
+
+    fun run(): Outcome {
+        if (!running.tryLock()) return Outcome.Done
+        try {
+            val calendars = when (val list = api.calendars()) {
+                is ApiResult.Ok -> list.value
+                is ApiResult.Failed -> return if (list.status == 401 || list.status == 403) Outcome.SignedOut else Outcome.Retry
+                ApiResult.Unreachable -> return Outcome.Retry
+            }
+            var complete = true
+            for (calendar in calendars) {
+                if (!engine.pull(calendar)) complete = false
+            }
+            engine.verifyPending()
+            return if (complete) Outcome.Done else Outcome.Retry
+        } finally {
+            running.unlock()
+        }
+    }
+}

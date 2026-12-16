@@ -77,6 +77,9 @@ val allowedExportedComponents = setOf(
     "org.kysecurity.calendar.KeyringCallbackActivity",
     // Third-party; callers need the platform DUMP permission.
     "androidx.profileinstaller.ProfileInstallReceiver",
+    // WorkManager (background sync): reachable only with BIND_JOB_SERVICE and DUMP respectively.
+    "androidx.work.impl.background.systemjob.SystemJobService",
+    "androidx.work.impl.diagnostics.DiagnosticsReceiver",
 )
 
 android {
@@ -212,6 +215,7 @@ dependencies {
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.androidx.room.runtime)
     implementation(libs.okhttp)
+    implementation(libs.androidx.work.runtime.ktx)
     ksp(libs.androidx.room.compiler)
 
     androidTestImplementation(libs.androidx.test.core)
