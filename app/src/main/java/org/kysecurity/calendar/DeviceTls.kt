@@ -3,10 +3,10 @@ package org.kysecurity.calendar
 import android.net.http.X509TrustManagerExtensions
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.floorTls
 import java.security.KeyStore
 import java.security.cert.CertificateException
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -26,12 +26,8 @@ object DeviceTls {
         val ext = X509TrustManagerExtensions(base)
         val ctx = floorTls(base) { chain, authType -> ext.checkServerTrusted(chain, authType, url.host) }
             .contextFor(url.host, null) ?: throw CertificateException("No TLS policy for ${url.host}")
-        return OkHttpClient.Builder()
+        return HttpSyncApi.clientBuilder()
             .sslSocketFactory(ctx.socketFactory, ctx.trustManager)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 }

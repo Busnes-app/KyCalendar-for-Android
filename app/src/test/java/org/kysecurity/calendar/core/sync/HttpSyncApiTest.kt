@@ -20,10 +20,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** The sync transport against a loopback server (plain HTTP is allowed only in tests). */
 class HttpSyncApiTest {
     private data class Seen(val method: String, val rawPath: String, val query: String?, val headers: Map<String, String?>, val body: String)
-    private data class Reply(val status: Int, val body: String, val headers: Map<String, String> = emptyMap())
+    private data class Reply(val status: Int, val body: String, val headers: Map<String, String> = emptyMap(), val chunked: Boolean = false)
 
     private val servers = mutableListOf<HttpServer>()
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+    private val client = HttpSyncApi.clientBuilder().build()
 
     @AfterEach
     fun stop() = servers.forEach { it.stop(0) }
@@ -42,7 +42,7 @@ class HttpSyncApiTest {
             val r = reply(s)
             r.headers.forEach { (k, v) -> ex.responseHeaders.add(k, v) }
             val bytes = r.body.toByteArray()
-            ex.sendResponseHeaders(r.status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+            ex.sendResponseHeaders(r.status, if (r.chunked) 0 else if (bytes.isEmpty()) -1 else bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
         }
         server.start()
@@ -162,6 +162,82 @@ class HttpSyncApiTest {
         assertEquals(ApiResult.Failed(307, null), api(origin).changes("cal_1", null))
         assertTrue(stolen.isEmpty())
         assertThrows(IllegalArgumentException::class.java) { HttpSyncApi(origin, OkHttpClient(), { "tok" }, { _, _ -> "p" }) }
+    }
+
+    @Test
+    fun `an object must be the one asked for, with a sendable ETag and exact types`() {
+        val good = JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 1)
+            .put("skeleton", "S").put("sealed", Base64.getEncoder().encodeToString(byteArrayOf(1)))
+        var reply = Reply(200, good.toString())
+        val (origin, _) = serve { reply }
+        assertTrue(api(origin).getObject("cal_1", "a.ics") is ApiResult.Ok)
+        for (bad in listOf(
+            JSONObject(good.toString()).put("name", "b.ics"), // another object (M1)
+            JSONObject(good.toString()).put("etag", "\"e\r\nX-Evil: 1\""), // not an entity tag (M2)
+            JSONObject(good.toString()).put("etag", "e1"),
+            JSONObject(good.toString()).put("etag", "\"é\""),
+            JSONObject(good.toString()).put("parts_version", "1"), // a string, not a number (L1)
+            JSONObject(good.toString()).put("parts_version", 1.5),
+            JSONObject(good.toString()).put("skeleton", 7),
+            JSONObject(good.toString()).also { it.remove("sealed") },
+        )) {
+            reply = Reply(200, bad.toString())
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).getObject("cal_1", "a.ics"), bad.toString())
+        }
+        reply = Reply(201, """{"name":"other.ics","uid":"u","etag":"\"e2\"","parts_version":1}""")
+        assertEquals(ApiResult.Failed(201, HttpSyncApi.BAD_RESPONSE), api(origin).putObject("cal_1", "a.ics", null, HttpSyncApi.putBody("S", byteArrayOf(1))))
+    }
+
+    @Test
+    fun `names the server sends are never dot segments or paths`() {
+        var reply = Reply(200, "")
+        val (origin, seen) = serve { reply }
+        for (name in listOf("", ".", "..", "a/b")) {
+            reply = Reply(200, JSONObject().put("changes", org.json.JSONArray().put(JSONObject().put("seq", 1).put("name", name).put("deleted", false)))
+                .put("sync_token", "t").put("has_more", false).toString())
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null), name)
+        }
+        val before = seen.size
+        for (name in listOf("", ".", "..", "a/b")) {
+            assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_NAME), api(origin).getObject("cal_1", name))
+            assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_NAME), api(origin).getObject(name, "a.ics"))
+        }
+        assertEquals(before, seen.size, "a request went out for an unsafe name")
+    }
+
+    @Test
+    fun `an unsendable If-Match fails instead of throwing`() {
+        val (origin, seen) = serve { Reply(204, "") }
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).deleteObject("cal_1", "a.ics", "\"e\r\n\""))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).putObject("cal_1", "a.ics", "\"é\"", HttpSyncApi.putBody("S", byteArrayOf(1))))
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a body over the cap is refused unread`() {
+        val big = "x".repeat((HttpSyncApi.MAX_BODY_BYTES + 1).toInt())
+        var reply = Reply(200, big)
+        val (origin, _) = serve { reply }
+        assertEquals(ApiResult.Failed(200, HttpSyncApi.TOO_LARGE), api(origin).changes("cal_1", null))
+        reply = Reply(500, big)
+        assertEquals(ApiResult.Failed(500, HttpSyncApi.TOO_LARGE), api(origin).changes("cal_1", null))
+        // No length to check up front: the read itself stops at the cap.
+        reply = Reply(200, big, chunked = true)
+        assertEquals(ApiResult.Failed(200, HttpSyncApi.TOO_LARGE), api(origin).changes("cal_1", null))
+    }
+
+    @Test
+    fun `the client never follows redirects and every call has a deadline`() {
+        val c = HttpSyncApi.clientBuilder().build()
+        assertTrue(!c.followRedirects && !c.followSslRedirects)
+        assertEquals(60_000, c.callTimeoutMillis)
+    }
+
+    @Test
+    fun `the origin is HTTPS, or loopback in tests`() {
+        assertThrows(IllegalArgumentException::class.java) { HttpSyncApi("http://calendar.example", client, { "t" }, { _, _ -> "p" }) }
+        HttpSyncApi("https://calendar.example", client, { "t" }, { _, _ -> "p" })
+        HttpSyncApi("http://127.0.0.1:1", client, { "t" }, { _, _ -> "p" })
     }
 
     @Test
