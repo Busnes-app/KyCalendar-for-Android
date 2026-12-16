@@ -9,7 +9,8 @@ package org.kysecurity.calendar.core.sync
  * - **Verify** runs only while unlocked: a row that fails goes to quarantine and is never shown
  *   or sent back.
  * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
- *   order with `If-Match`. A `412` rebases the change on the server's copy; a
+ *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
+ *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
  *   `409 reset_in_progress` holds the whole outbox, in order, until the reset resolves (§4.4).
  * - **Edits** are refused while locked, so nothing is queued that the phone could not sign.
  */
@@ -112,7 +113,13 @@ class SyncEngine(
                     result.status == 409 && result.code == RESET_IN_PROGRESS -> return PushOutcome.Held
                     result.status == 412 -> {
                         if (++rebases > MAX_REBASES) return PushOutcome.Failed
-                        if (!rebase(op)) return PushOutcome.Unreachable
+                        when (rebase(op)) {
+                            Rebase.Done -> Unit
+                            Rebase.Unreachable -> return PushOutcome.Unreachable
+                            // The server's copy failed verification: nothing is merged onto it and
+                            // the queued edit stays as it was.
+                            Rebase.Rejected -> return PushOutcome.Failed
+                        }
                     }
                     result.status == 404 && op.kind == OutboxOp.Kind.DELETE -> {
                         store.delete(op.calendar, op.name)
@@ -125,31 +132,41 @@ class SyncEngine(
         }
     }
 
+    private enum class Rebase { Done, Unreachable, Rejected }
+
     /**
      * After a `412`: fetch the server's copy and re-apply the change on top of it, keeping the op's
-     * place in the queue. A change that no longer applies is dropped. False when unreachable.
+     * place in the queue. A change that no longer applies is dropped. The server's copy is checked
+     * first, like any served row: a quarantined or unverifiable version is never merged onto or
+     * written against ([Rebase.Rejected]), and the queued op is left untouched.
      */
-    private fun rebase(op: OutboxOp): Boolean {
+    private fun rebase(op: OutboxOp): Rebase {
         when (val server = api.getObject(op.calendar, op.name)) {
             is ApiResult.Ok -> {
+                if (store.isQuarantined(op.calendar, server.value.name, server.value.etag)) return Rebase.Rejected
+                if (!verifier.verify(server.value)) {
+                    store.quarantine(server.value)
+                    return Rebase.Rejected
+                }
                 store.putServed(server.value)
+                store.markVerified(server.value.calendar, server.value.name, server.value.etag)
                 val body = if (op.kind == OutboxOp.Kind.PUT) merger.rebase(op, server.value) else null
                 if (op.kind == OutboxOp.Kind.PUT && body == null) {
                     store.dropOp(op.seq)
                 } else {
                     store.replaceOp(op.copy(ifMatch = server.value.etag, body = body))
                 }
-                return true
+                return Rebase.Done
             }
             is ApiResult.Failed -> {
                 if (server.status == 404) {
                     // Deleted on the server: a delete is done; an edit is re-created from scratch.
                     if (op.kind == OutboxOp.Kind.DELETE) store.dropOp(op.seq) else store.replaceOp(op.copy(ifMatch = null))
-                    return true
+                    return Rebase.Done
                 }
-                return false
+                return Rebase.Unreachable
             }
-            ApiResult.Unreachable -> return false
+            ApiResult.Unreachable -> return Rebase.Unreachable
         }
     }
 

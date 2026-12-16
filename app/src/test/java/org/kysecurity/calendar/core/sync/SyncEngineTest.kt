@@ -179,6 +179,31 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aConflictCopyThatFailsVerificationIsNeverMergedOrWrittenAgainst() {
+        var merged = 0
+        val e = SyncEngine(api, store, { it.name !in bad }, { _, _ -> merged++; "merged".toByteArray() }, { unlocked })
+        api.objects["a"] = api.obj("a", "forged-etag")
+        bad = setOf("a")
+        e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
+        api.writeAnswer = { _, _, _ -> ApiResult.Failed(412) }
+        assertEquals(SyncEngine.PushOutcome.Failed, e.push())
+        assertEquals(0, merged, "an unverified server copy reached the merger")
+        assertEquals(listOf("PUT a if=old body=mine"), api.writes, "a write went out against an unverified copy")
+        val op = store.outbox().single()
+        assertEquals("old", op.ifMatch)
+        assertEquals("mine", String(op.body!!))
+        assertTrue(store.isQuarantined("cal", "a", "forged-etag"))
+        assertNull(store.get("cal", "a"), "the unverified copy is shown")
+
+        // Once quarantined, that version is refused again without asking the verifier.
+        bad = emptySet()
+        api.writes.clear()
+        assertEquals(SyncEngine.PushOutcome.Failed, e.push())
+        assertEquals(0, merged, "a quarantined copy reached the merger")
+        assertEquals(listOf("PUT a if=old body=mine"), api.writes)
+    }
+
+    @Test
     fun aDeleteOfSomethingAlreadyGoneIsDone() {
         engine.edit("cal", "gone", OutboxOp.Kind.DELETE, "e", null)
         api.writeAnswer = { kind, _, _ -> if (kind == OutboxOp.Kind.DELETE) ApiResult.Failed(404) else null }
