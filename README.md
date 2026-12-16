@@ -23,6 +23,17 @@ The GitHub and F-Droid variants contain no Google Play Services or Firebase code
 
 ## Building and testing
 
+The Calendar client core is Go, built from source into an AAR on every build: the
+`gocore/KyCalendar` submodule pins its commit, and nothing prebuilt is downloaded. You need:
+
+- the submodule: clone with `--recurse-submodules`, or run `git submodule update --init`;
+- the Go version named in `gocore/KyCalendar/go.mod` (builds use `GOTOOLCHAIN=local`);
+- the NDK named in `gocore/NDK_VERSION`, under your Android SDK or at `ANDROID_NDK_HOME`.
+
+To move to a newer KyCalendar, check out the commit in `gocore/KyCalendar` and commit the new
+gitlink; `./gradlew checkGoCorePin` fails while the checkout, the gitlink and the built AAR
+disagree.
+
 Requires JDK 25 and Android SDK API 36 (`compileSdk = 36.1`, `minSdk = 31`, `targetSdk = 36`).
 
 ```bash

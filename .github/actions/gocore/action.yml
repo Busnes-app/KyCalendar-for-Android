@@ -1,0 +1,20 @@
+name: Go core toolchain
+description: >-
+  The Go toolchain named by the pinned KyCalendar go.mod and the NDK named in gocore/NDK_VERSION,
+  so Gradle builds the Go core AAR from source (design §3.1). Nothing prebuilt is downloaded.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: gocore/KyCalendar/go.mod
+        cache-dependency-path: gocore/KyCalendar/go.sum
+    - name: install the pinned NDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        ndk=$(cat gocore/NDK_VERSION)
+        # Feed licence answers without a pipe: `yes |` dies of SIGPIPE under pipefail.
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" < <(yes) > /dev/null
+        test -x "$ANDROID_HOME/ndk/$ndk/ndk-build"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"

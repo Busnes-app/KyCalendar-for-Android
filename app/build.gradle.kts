@@ -199,7 +199,7 @@ android {
 
 // The Calendar Go core (design §3.1), built from source on every build that needs it: never a
 // prebuilt AAR. The submodule's gitlink is the one place its KyCalendar commit is recorded.
-val goCoreNdkVersion = "27.3.13750724"
+val goCoreNdkVersion = rootProject.layout.projectDirectory.file("gocore/NDK_VERSION").asFile.readText().trim()
 val goCoreSource = rootProject.layout.projectDirectory.dir("gocore/KyCalendar")
 val goCoreAar = layout.buildDirectory.file("gocore/calendarcore.aar")
 val goCoreNdk = providers.environmentVariable("ANDROID_NDK_HOME")
