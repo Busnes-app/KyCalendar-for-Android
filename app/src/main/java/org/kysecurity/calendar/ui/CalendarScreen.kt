@@ -27,6 +27,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,6 +112,7 @@ fun CalendarScreen(
     zone: ZoneId,
     header: @Composable () -> Unit,
     onNewEvent: ((LocalDate) -> Unit)? = null,
+    onNewTask: ((LocalDate) -> Unit)? = null,
 ) {
     var viewIndex by rememberSaveable { mutableIntStateOf(CalendarView.AGENDA.ordinal) }
     val view = CalendarView.entries[viewIndex]
@@ -142,7 +146,27 @@ fun CalendarScreen(
                 TextButton(onClick = { anchorDay = today.toEpochDay() }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.nav_today))
                 }
-                if (onNewEvent != null) {
+                if (onNewEvent != null && onNewTask != null) {
+                    // One "New" button with a menu keeps the bar to five targets on narrow phones.
+                    var menu by rememberSaveable { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menu = true }, modifier = Modifier.testTag("new-item")) {
+                            Icon(Icons.Filled.Add, stringResource(R.string.new_item))
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.new_item_event)) },
+                                onClick = { menu = false; onNewEvent(anchor) },
+                                modifier = Modifier.testTag("new-event"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.new_item_task)) },
+                                onClick = { menu = false; onNewTask(anchor) },
+                                modifier = Modifier.testTag("new-task"),
+                            )
+                        }
+                    }
+                } else if (onNewEvent != null) {
                     IconButton(onClick = { onNewEvent(anchor) }, modifier = Modifier.testTag("new-event")) {
                         Icon(Icons.Filled.Add, stringResource(R.string.editor_new_event))
                     }
