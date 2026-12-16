@@ -69,7 +69,13 @@ class HttpSyncApi(
      * answers with the new ETag only, so the served object is the request plus that answer.
      */
     override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {
-        val sent = JSONObject(String(body, Charsets.UTF_8))
+        // The queued body is a persisted blob: a malformed one is refused here, never sent.
+        val sent = runCatching {
+            JSONObject(String(body, Charsets.UTF_8)).also {
+                it.getString("skeleton")
+                Base64.getDecoder().decode(it.getString("sealed"))
+            }
+        }.getOrElse { return ApiResult.Failed(0, BAD_BODY) }
         val conditional = if (ifMatch != null) "If-Match" to ifMatch else "If-None-Match" to "*"
         return call("PUT", listOf(calendar, "objects", name), body = body, header = conditional) { resp ->
             val j = JSONObject(resp)
@@ -130,6 +136,7 @@ class HttpSyncApi(
         const val NO_DEVICE_PROOF = "no_device_proof"
         const val PRECONDITION_REQUIRED = "precondition_required"
         const val BAD_RESPONSE = "bad_response"
+        const val BAD_BODY = "bad_body"
         private val JSON = "application/json".toMediaType()
 
         /** The PUT body for an object: what the outbox stores and [putObject] sends. */

@@ -109,13 +109,16 @@ class HttpSyncApiTest {
     }
 
     @Test
-    fun `a write without a device proof, a token or a version is never sent`() {
+    fun `a write without a device proof, a token, a version or a well-formed body is never sent`() {
         val (origin, seen) = serve { Reply(204, "") }
         val body = HttpSyncApi.putBody("S", byteArrayOf(1))
         assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).putObject("cal_1", "a.ics", null, body))
         assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).deleteObject("cal_1", "a.ics", "\"e\""))
         assertEquals(ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT), api(origin, token = null).changes("cal_1", null))
         assertEquals(ApiResult.Failed(428, HttpSyncApi.PRECONDITION_REQUIRED), api(origin).deleteObject("cal_1", "a.ics", null))
+        for (bad in listOf("not json", """{"skeleton":"S"}""", """{"skeleton":"S","sealed":"!!"}""")) {
+            assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_BODY), api(origin).putObject("cal_1", "a.ics", null, bad.toByteArray()))
+        }
         assertTrue(seen.isEmpty(), "sent: $seen")
     }
 
