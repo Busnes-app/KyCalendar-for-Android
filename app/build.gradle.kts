@@ -212,6 +212,13 @@ val buildGoCore = tasks.register<Exec>("buildGoCore") {
     inputs.files(fileTree(goCoreSource) { include("go.mod", "go.sum", "**/*.go"); exclude("web/**", "e2e/**") })
         .withPropertyName("goSources").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("ndk", goCoreNdk)
+    // The pinned commit is an input too, so a pin move that changes no Go source still rebuilds
+    // the AAR and its commit stamp.
+    inputs.property(
+        "commit",
+        providers.exec { commandLine("git", "-C", goCoreSource.asFile.absolutePath, "rev-parse", "HEAD") }
+            .standardOutput.asText.map { it.trim() },
+    )
     outputs.file(goCoreAar)
     outputs.file(goCoreAar.map { it.asFile.resolveSibling("calendarcore.aar.commit") })
     val out = goCoreAar.get().asFile.absolutePath

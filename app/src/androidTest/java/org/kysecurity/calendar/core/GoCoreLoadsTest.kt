@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.kysecurity.calendar.gocore.mobile.Mobile
@@ -18,8 +19,9 @@ class GoCoreLoadsTest {
             val seed = generated.takeSeed()
             assertEquals(32, seed.size)
             seed.fill(0)
+            // JUnit's assertion, not Kotlin's assert: ART runs with assertions disabled.
             val failed = runCatching { generated.takeSeed() }
-            assert(failed.isFailure) { "a second takeSeed handed the seed over again" }
+            assertTrue("a second takeSeed handed the seed over again", failed.isFailure)
         } finally {
             generated.close()
         }
