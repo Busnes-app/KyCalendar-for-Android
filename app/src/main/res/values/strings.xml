@@ -47,4 +47,26 @@
     <string name="keyring_unlocking_title">Opening your calendar…</string>
     <string name="keyring_unlocking_body">Checking your sign-in before opening encrypted calendars.</string>
     <string name="keyring_locked_title">Calendar locked</string>
+    <string name="editor_new_event">New event</string>
+    <string name="editor_save">Save</string>
+    <string name="editor_cancel">Cancel</string>
+    <string name="editor_ok">OK</string>
+    <string name="editor_save_after_setup">Saving arrives once this phone is set up to encrypt your calendar.</string>
+    <string name="editor_title">Title</string>
+    <string name="editor_all_day">All day</string>
+    <string name="editor_starts">Starts</string>
+    <string name="editor_ends">Ends</string>
+    <string name="editor_ends_before_start">The event ends before it starts.</string>
+    <string name="editor_zone">Time zone: %1$s</string>
+    <string name="editor_zone_search">Search time zones</string>
+    <string name="editor_repeat">Repeat</string>
+    <string name="editor_pick_a_weekday">Pick at least one day.</string>
+    <string name="editor_location">Location</string>
+    <string name="editor_notes">Notes</string>
+    <string name="editor_control_characters">Text can\'t contain control characters.</string>
+    <string name="repeat_none">Never</string>
+    <string name="repeat_daily">Daily</string>
+    <string name="repeat_weekly">Weekly</string>
+    <string name="repeat_monthly">Monthly</string>
+    <string name="repeat_yearly">Yearly</string>
 </resources>
