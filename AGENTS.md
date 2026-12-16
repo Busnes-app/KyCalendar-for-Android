@@ -66,7 +66,9 @@ calendar provider.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
-  commit. Never in CI.
+  commit, then reruns that task list with an empty `GRADLE_USER_HOME`: a warm cache hides BOM and
+  parent POMs that CI fetches. Hash any artifact it still reports from Maven Central or Google's
+  Maven directly; never add a blanket `trust`. Never regenerate in CI.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
