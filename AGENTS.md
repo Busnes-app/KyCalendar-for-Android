@@ -105,6 +105,10 @@ calendar provider.
   commit, then reruns that task list with an empty `GRADLE_USER_HOME`: a warm cache hides BOM and
   parent POMs that CI fetches. Hash any artifact it still reports from Maven Central or Google's
   Maven directly; never add a blanket `trust`. Never regenerate in CI.
+- **Network:** sync goes through `core/sync/HttpSyncApi` on a `DeviceTls` client: HTTPS only,
+  the platform trust store plus `CertFloor`, redirects never followed, a bearer token and never a
+  cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
+  is never sent. Plain loopback HTTP exists only in unit tests.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 

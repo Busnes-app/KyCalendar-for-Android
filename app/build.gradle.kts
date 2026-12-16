@@ -211,6 +211,7 @@ dependencies {
     // X-Wing (ML-KEM-768 + X25519) and HKDF for the keyring handoff (Wave 3 §2.3).
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.androidx.room.runtime)
+    implementation(libs.okhttp)
     ksp(libs.androidx.room.compiler)
 
     androidTestImplementation(libs.androidx.test.core)
@@ -220,6 +221,7 @@ dependencies {
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.org.json)
+    testImplementation(libs.bouncycastle.bcpkix)
     testRuntimeOnly(libs.junit.vintage)
     testRuntimeOnly(libs.junit.launcher)
     // Lint runs from its own classpath, which the root buildscript floors do not reach.
