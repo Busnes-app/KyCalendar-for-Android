@@ -45,4 +45,27 @@ class SyncSchedulingTest {
         runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 100) } }
         assertTrue(api.pulled.size in 2..4, "passes in 250 ms at a 100 ms interval: ${api.pulled.size}")
     }
+
+    @Test
+    fun theForegroundLoopStopsWhenSignedOut() = runBlocking {
+        val api = FakeApi()
+        val runner = SyncRunner(api, SyncEngine(api, MemoryStore(), { true }, { _, _ -> null }, { true }))
+        api.calendarList = ApiResult.Failed(401, "session_expired")
+        withTimeout(1_000) { SyncScheduling.foregroundLoop(runner, intervalMs = 10) } // returns, not times out
+    }
+
+    @Test
+    fun aPassThatThrowsDoesNotEndTheForegroundLoop() = runBlocking {
+        var calls = 0
+        val api = object : org.kysecurity.calendar.core.sync.SyncApi by FakeApi() {
+            override fun calendars(): ApiResult<List<String>> {
+                calls++
+                throw IllegalStateException("store failure")
+            }
+        }
+        val runner = SyncRunner(api, SyncEngine(api, MemoryStore(), { true }, { _, _ -> null }, { true }))
+        runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 50) } }
+            .onFailure { assertTrue(it is kotlinx.coroutines.TimeoutCancellationException, "the loop ended with $it") }
+        assertTrue(calls >= 3, "the loop stopped after a failing pass: $calls calls")
+    }
 }

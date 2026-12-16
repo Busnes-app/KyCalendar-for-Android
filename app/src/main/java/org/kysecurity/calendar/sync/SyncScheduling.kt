@@ -14,6 +14,7 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -70,10 +71,21 @@ object SyncScheduling {
         wm.cancelUniqueWork(WAKE_WORK)
     }
 
-    /** In the foreground: a pass on open, then every [intervalMs], until the caller is cancelled. */
+    /**
+     * In the foreground: a pass on open, then every [intervalMs], until the caller is cancelled or
+     * the session is gone ([SyncRunner.Outcome.SignedOut]). A pass that throws is retried at the
+     * next interval: one bad pass never takes the screen down.
+     */
     suspend fun foregroundLoop(runner: SyncRunner, intervalMs: Long = FOREGROUND_INTERVAL_MS) {
         while (coroutineContext.isActive) {
-            withContext(Dispatchers.IO) { runner.run() }
+            val outcome = try {
+                withContext(Dispatchers.IO) { runner.run() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                SyncRunner.Outcome.Retry
+            }
+            if (outcome == SyncRunner.Outcome.SignedOut) return
             delay(intervalMs)
         }
     }
