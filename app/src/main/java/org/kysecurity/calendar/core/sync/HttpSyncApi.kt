@@ -52,7 +52,7 @@ class HttpSyncApi(
     override fun calendars(): ApiResult<List<String>> =
         call("GET", emptyList()) { body ->
             val arr = JSONObject(body).getJSONArray("calendars")
-            (0 until arr.length()).map { arr.getJSONObject(it).getString("id").also { id -> require(id.isNotEmpty()) } }
+            (0 until arr.length()).map { arr.getJSONObject(it).strictString("id").also(::requireName) }
         }
 
     override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =

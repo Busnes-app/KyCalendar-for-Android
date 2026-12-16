@@ -77,8 +77,10 @@ class HttpSyncApiTest {
         assertEquals(ApiResult.Ok(listOf("cal_1", "cal_2")), api(origin).calendars())
         assertEquals("/api/e2ee/v1/calendars", seen.single().rawPath)
         assertNull(seen.single().headers[HttpSyncApi.PROOF_HEADER])
-        reply = Reply(200, """{"calendars":[{"id":""}]}""")
-        assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).calendars())
+        for (bad in listOf("""{"calendars":[{"id":""}]}""", """{"calendars":[{"id":".."}]}""", """{"calendars":[{"id":7}]}""")) {
+            reply = Reply(200, bad)
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).calendars(), bad)
+        }
     }
 
     @Test
