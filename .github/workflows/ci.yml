@@ -63,6 +63,7 @@ jobs:
           checkExportedComponentsKrotriFdroidDebug checkExportedComponentsKyFdroidDebug
           checkExportedComponentsKrotriPlayRelease checkExportedComponentsKrotriGithubRelease
           checkExportedComponentsKrotriFdroidRelease checkExportedComponentsKyFdroidRelease
+          checkExportedComponentsKrotriPlayStaging
       - name: dependency verification metadata is unchanged
         run: git diff --exit-code -- gradle/verification-metadata.xml
       - name: unit test report

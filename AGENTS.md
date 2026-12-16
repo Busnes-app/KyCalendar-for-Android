@@ -63,6 +63,21 @@ calendar provider.
 - **Exported components** are exactly `allowedExportedComponents` in `app/build.gradle.kts`, enforced
   by `checkExportedComponents<Variant>`.
 - **App Links only.** The app declares no custom URI scheme of its own (`SourceRulesTest`).
+- **Keyring handoff (Wave 3 §2.3, Android design §3.2):** copied from KyMessages-for-Android:
+  `core/keyring/` (`BrowserAllowList`, `CanonicalTranscript`, `KeyringOriginPolicy`,
+  `KeyringProtocol`, `KeyringUiState`), `core/crypto/XWing.kt`, `keyring/CustomTabsBrowserResolver.kt`,
+  `keyring/AndroidAppLinkPreflight.kt`, `KeyringCallbackActivity.kt`, `ui/KeyringLockScreen.kt` and
+  their vectors. Calendar's changes: `core/Hosts.kt` in place of Chat's `PairPayload` host helpers,
+  Calendar origins and the `kycalendar` client, a server-neutral `KeyringAdvert`, no Chat wrap
+  secrets, and no device-lock unlock path.
+  - `core/keyring/NativeSignIn.kt` accepts a callback only for the live pending flow (constant-time
+    `state`, exact host and path) and never touches the seed for anything else; the accepted
+    callback is held in memory once, for the exchange.
+  - `storage/PendingSeedStore.kt` is the pending-flow half of Chat's `KeyringSubkeyStore`: the
+    ephemeral seed and PKCE verifier sealed per flow under Keystore (`setUnlockedDeviceRequired`).
+    **Calendar never stores the keyring subkey**: there is no subkey cache anywhere.
+  - The `staging` build type pins `calendar.staging.krotri.app` and `id.staging.krotri.app`;
+    `checkExportedComponents<Variant>` fails if the callback App Link names any other host.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
@@ -89,7 +104,8 @@ calendar provider.
   ./gradlew \
     testKrotriPlayDebugUnitTest testKrotriGithubDebugUnitTest testKrotriFdroidDebugUnitTest testKyFdroidDebugUnitTest \
     lintKrotriPlayDebug lintKrotriGithubDebug lintKrotriFdroidDebug lintKyFdroidDebug \
-    checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease :app:assembleRelease
+    checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease \
+    checkExportedComponentsKrotriPlayStaging :app:assembleRelease
   ```
 - `app/lint.xml` documents every suppressed lint check.
 
