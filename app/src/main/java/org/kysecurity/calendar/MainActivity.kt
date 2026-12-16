@@ -24,7 +24,9 @@ import org.kysecurity.calendar.sync.SyncScheduling
 import org.kysecurity.calendar.core.DemoCalendar
 import org.kysecurity.calendar.ui.CalendarScreen
 import org.kysecurity.calendar.ui.DemoBanner
+import org.kysecurity.calendar.ui.EventDraftSaver
 import org.kysecurity.calendar.ui.EventEditorScreen
+import org.kysecurity.calendar.ui.nullable
 import org.kysecurity.calendar.ui.newDraft
 import org.kysecurity.calendar.ui.CalendarTheme
 import org.kysecurity.calendar.ui.SignInScreen
@@ -61,7 +63,7 @@ class MainActivity : ComponentActivity() {
                     val zone = remember { ZoneId.systemDefault() }
                     val samples = remember(today, zone) { DemoCalendar.occurrences(today, zone) }
                     // The demo shows the editor too; nothing in it can be saved (design §2).
-                    var editing by remember { mutableStateOf<org.kysecurity.calendar.core.view.EventDraft?>(null) }
+                    var editing by rememberSaveable(stateSaver = EventDraftSaver.nullable()) { mutableStateOf<org.kysecurity.calendar.core.view.EventDraft?>(null) }
                     val draft = editing
                     if (draft != null) {
                         EventEditorScreen(draft, canSave = false, onSave = {}, onCancel = { editing = null })

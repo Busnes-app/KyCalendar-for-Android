@@ -35,6 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,8 +74,9 @@ private enum class Picker { START_DATE, START_TIME, END_DATE, END_TIME, ZONE }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft) -> Unit, onCancel: () -> Unit) {
-    var draft by remember { mutableStateOf(initial) }
-    var picker by remember { mutableStateOf<Picker?>(null) }
+    // Saved across configuration changes (rotation, font scale, locale), so nothing typed is lost.
+    var draft by rememberSaveable(stateSaver = EventDraftSaver) { mutableStateOf(initial) }
+    var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
     val locale = LocalConfiguration.current.locales[0]
     val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
     val dateFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
@@ -308,3 +312,28 @@ fun newDraft(day: LocalDate, zone: ZoneId, now: java.time.ZonedDateTime = java.t
     val end = day.atTime(start).plusHours(1)
     return EventDraft(startDate = day, startTime = start, endDate = end.toLocalDate(), endTime = end.toLocalTime(), zone = zone)
 }
+
+/** Saves an [EventDraft] as plain values in the saved-instance state. */
+val EventDraftSaver: Saver<EventDraft, Any> = listSaver(
+    save = { d ->
+        listOf(
+            d.title, d.location, d.notes, d.allDay, d.startDate.toString(), d.startTime.toString(),
+            d.endDate.toString(), d.endTime.toString(), d.zone.id, d.repeat.name, d.weekdays.map { it.name },
+        )
+    },
+    restore = { v ->
+        EventDraft(
+            title = v[0] as String, location = v[1] as String, notes = v[2] as String, allDay = v[3] as Boolean,
+            startDate = LocalDate.parse(v[4] as String), startTime = LocalTime.parse(v[5] as String),
+            endDate = LocalDate.parse(v[6] as String), endTime = LocalTime.parse(v[7] as String),
+            zone = ZoneId.of(v[8] as String), repeat = RepeatPreset.valueOf(v[9] as String),
+            weekdays = (v[10] as List<*>).map { java.time.DayOfWeek.valueOf(it as String) }.toSet(),
+        )
+    },
+)
+
+/** A [Saver] for a nullable value: null saves as nothing. */
+fun <T : Any> Saver<T, Any>.nullable(): Saver<T?, Any> = Saver(
+    save = { v -> v?.let { with(this) { save(it) } } },
+    restore = { restore(it) },
+)

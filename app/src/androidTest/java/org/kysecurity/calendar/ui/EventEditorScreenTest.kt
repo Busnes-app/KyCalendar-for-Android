@@ -4,6 +4,9 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -80,5 +83,20 @@ class EventEditorScreenTest {
         show(canSave = true, initial = draft.copy(endTime = LocalTime.of(8, 0), repeat = RepeatPreset.NONE))
         compose.onNodeWithTag("editor-error-order").assertIsDisplayed()
         compose.onNodeWithTag("editor-save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aConfigurationChangeKeepsWhatWasTyped() {
+        val restorer = StateRestorationTester(compose)
+        restorer.setContent {
+            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
+                EventEditorScreen(draft, canSave = true, onSave = {}, onCancel = {})
+            }
+        }
+        compose.onNodeWithTag("editor-title").performTextInput("Standup")
+        compose.onNodeWithTag("repeat-WEEKLY").performClick()
+        restorer.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("editor-title").assert(hasText("Standup"))
+        compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").assertIsDisplayed()
     }
 }
