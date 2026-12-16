@@ -7,7 +7,15 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -28,7 +36,7 @@ import java.time.ZoneId
 @RunWith(AndroidJUnit4::class)
 class EventEditorScreenTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val draft = EventDraft(
         startDate = LocalDate.of(2026, 12, 21), startTime = LocalTime.of(9, 0),
@@ -98,5 +106,32 @@ class EventEditorScreenTest {
         restorer.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("editor-title").assert(hasText("Standup"))
         compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").assertIsDisplayed()
+    }
+
+    @Test
+    fun allDayIsOneLabelledSwitch() {
+        show(canSave = true)
+        compose.onNodeWithTag("editor-all-day")
+            .assert(hasText("All day"))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assert(isToggleable())
+            .assertIsOff()
+            .performClick()
+            .assertIsOn()
+        compose.onNodeWithTag("editor-start-time").assertDoesNotExist()
+    }
+
+    @Test
+    fun backLeavesTheEditorLikeCancel() {
+        var cancelled = false
+        compose.setContent {
+            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
+                EventEditorScreen(draft, canSave = true, onSave = {}, onCancel = { cancelled = true })
+            }
+        }
+        compose.onNodeWithTag("editor-title").performTextInput("Standup")
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertTrue("Back did not leave the editor through Cancel", cancelled)
     }
 }

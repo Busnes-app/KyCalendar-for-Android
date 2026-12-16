@@ -1,6 +1,9 @@
 package org.kysecurity.calendar.ui
 
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -82,6 +85,8 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
     val dateFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val timeFormat = remember(locale, use24Hour) { DateTimeFormatter.ofPattern(if (use24Hour) "HH:mm" else "h:mm a", locale) }
     val problems = draft.problems()
+    // System Back leaves the editor the way Cancel does, instead of finishing the activity.
+    BackHandler(onBack = onCancel)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -113,12 +118,15 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                     isError = DraftProblem.TITLE_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth().testTag("editor-title"),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 48.dp)) {
+                // The whole row is the switch, so TalkBack reads "All day, switch, on" (§10).
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = draft.allDay, role = Role.Switch, onValueChange = { draft = draft.copy(allDay = it) })
+                        .testTag("editor-all-day"),
+                ) {
                     Text(stringResource(R.string.editor_all_day), modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = draft.allDay, onCheckedChange = { draft = draft.copy(allDay = it) },
-                        modifier = Modifier.testTag("editor-all-day"),
-                    )
+                    Switch(checked = draft.allDay, onCheckedChange = null)
                 }
                 WhenRow(
                     stringResource(R.string.editor_starts), draft.startDate.format(dateFormat),
