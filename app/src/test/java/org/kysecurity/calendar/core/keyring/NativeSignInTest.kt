@@ -41,10 +41,18 @@ class NativeSignInTest {
         assertEquals(0, flows.cleared, "a forged callback touched the pending seed")
         assertNull(signIn.takeCallback())
 
-        assertTrue(signIn.deliverCallback("https://$host/auth/android/callback?code=the-code&state=$state"))
-        val got = signIn.takeCallback()
-        assertTrue(got is CallbackParseResult.Success && got.code == "the-code", "got $got")
+        val callback = "https://$host/auth/android/callback?code=the-code&state=$state"
+        assertTrue(signIn.deliverCallback(callback))
+        // The first matching callback spends the flow: the sealed seed is gone from disk at once.
+        assertEquals(1, flows.cleared, "the accepted flow stayed on disk")
+        assertFalse(signIn.deliverCallback(callback), "a second matching callback was accepted")
+        val got = signIn.takeCallback()!!
+        val result = got.result
+        assertTrue(result is CallbackParseResult.Success && result.code == "the-code", "got $result")
+        assertEquals("v", got.flow.codeVerifier)
+        assertTrue(got.flow.seed.all { it == 7.toByte() }, "the held flow lost its seed")
         assertNull(signIn.takeCallback(), "a callback was handed out twice")
+        assertFalse(signIn.deliverCallback(callback), "a replay after the hand-off was accepted")
     }
 
     @Test
@@ -61,7 +69,7 @@ class NativeSignInTest {
         val signIn = NativeSignIn(flows, host) { 1_000 }
         assertTrue(signIn.deliverCallback("https://$host/auth/android/callback?code=c&state=${"s".repeat(43)}"))
         signIn.cancel()
-        assertEquals(1, flows.cleared)
+        assertEquals(2, flows.cleared)
         assertNull(signIn.takeCallback())
     }
 }

@@ -4,6 +4,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Verified HTTPS App Link receiver for `https://<host>/auth/android/callback` (spec §2.3 step 6).
@@ -49,12 +53,16 @@ class KeyringCallbackActivity : ComponentActivity() {
         // Bring the app forward only once the callback is accepted. A forged or stale one is
         // ignored without touching the live seed, and the app stays where it was, so
         // MainActivity's resume can't consume the real pending sign-in (export-DoS guard).
-        if (app.signIn.deliverCallback(rawUri)) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            )
+        // Unwrapping the pending seed is Keystore work: keep it off the main thread.
+        lifecycleScope.launch {
+            val accepted = withContext(Dispatchers.Default) { app.signIn.deliverCallback(rawUri) }
+            if (accepted) {
+                startActivity(
+                    Intent(this@KeyringCallbackActivity, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            }
+            finish()
         }
-        finish()
     }
 }

@@ -71,10 +71,14 @@ calendar provider.
   Calendar origins and the `kycalendar` client, a server-neutral `KeyringAdvert`, no Chat wrap
   secrets, and no device-lock unlock path.
   - `core/keyring/NativeSignIn.kt` accepts a callback only for the live pending flow (constant-time
-    `state`, exact host and path) and never touches the seed for anything else; the accepted
-    callback is held in memory once, for the exchange.
+    `state`, exact host and path) and never touches the seed for anything else. The first matching
+    callback spends the flow: the sealed seed is deleted from disk at once and the flow is held only
+    in memory, with the callback, handed out once for the exchange; later callbacks are dropped.
+    `KeyringCallbackActivity` does this Keystore work off the main thread.
   - `storage/PendingSeedStore.kt` is the pending-flow half of Chat's `KeyringSubkeyStore`: the
     ephemeral seed and PKCE verifier sealed per flow under Keystore (`setUnlockedDeviceRequired`).
+    A failed save, and every clear, leaves no metadata, key alias or `.tmp` file behind
+    (`PendingSeedStoreTest`, instrumented).
     **Calendar never stores the keyring subkey**: there is no subkey cache anywhere.
   - The `staging` build type (Krotri only; Ky has no hosted cell) pins `HOSTED_ORIGIN`
     `https://calendar.staging.krotri.app` and `id.staging.krotri.app`, and runs the JVM unit tests

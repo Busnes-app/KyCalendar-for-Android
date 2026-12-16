@@ -77,6 +77,10 @@ class PendingSeedStore(
             val sealed = cipher(flowId).seal(secretJson, aad(flow.state, flow.keyringPk))
             atomicWrite(pendingMetaFile, meta)
             atomicWrite(pendingFile, sealed)
+        } catch (e: Exception) {
+            // Leave nothing half-written: no metadata, key alias or temporary file.
+            runCatching { clearLocked() }
+            throw e
         } finally {
             secretJson.fill(0)
         }
@@ -138,9 +142,11 @@ class PendingSeedStore(
         }.getOrNull()?.takeIf { it.isNotBlank() }
         pendingFile.delete()
         pendingMetaFile.delete()
+        tmp(pendingFile).delete()
+        tmp(pendingMetaFile).delete()
         runCatching { pendingKeys.aliases().forEach { runCatching { pendingKeys.delete(it) } } }
         val keysLeft = runCatching { pendingKeys.aliases().isNotEmpty() }.getOrDefault(true)
-        if (pendingFile.exists() || pendingMetaFile.exists() || keysLeft) {
+        if (pendingFile.exists() || pendingMetaFile.exists() || tmp(pendingFile).exists() || tmp(pendingMetaFile).exists() || keysLeft) {
             flowId?.let { id -> tombstones.edit(commit = true) { putStringSet(TOMBSTONES, tombstoned() + id) } }
             throw java.io.IOException("Could not delete the pending sign-in.")
         }
@@ -157,9 +163,11 @@ class PendingSeedStore(
     private fun aad(state: String, keyringPk: String): ByteArray =
         "keyring-pending-seed/v1|$state|$keyringPk".toByteArray(StandardCharsets.UTF_8)
 
+    private fun tmp(target: File) = File(dir, "${target.name}.tmp")
+
     private fun atomicWrite(target: File, bytes: ByteArray) {
         dir.mkdirs()
-        val tmp = File(dir, "${target.name}.tmp")
+        val tmp = tmp(target)
         FileOutputStream(tmp).use { fos ->
             fos.write(bytes)
             fos.fd.sync()
