@@ -1,0 +1,188 @@
+package org.kysecurity.calendar.core.sync
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** An in-memory [LocalStore]: the contract the Room store implements. */
+class MemoryStore : LocalStore {
+    val tokens = mutableMapOf<String, String>()
+    val rows = linkedMapOf<Pair<String, String>, StoredObject>()
+    val quarantined = mutableSetOf<Triple<String, String, String>>()
+    val ops = mutableListOf<OutboxOp>()
+    private var nextSeq = 1L
+
+    override fun syncToken(calendar: String) = tokens[calendar]
+    override fun setSyncToken(calendar: String, token: String?) {
+        if (token == null) tokens.remove(calendar) else tokens[calendar] = token
+    }
+    override fun putServed(obj: ServerObject) {
+        rows[obj.calendar to obj.name] = StoredObject(obj, verified = false)
+    }
+    override fun delete(calendar: String, name: String) {
+        rows.remove(calendar to name)
+    }
+    override fun clearCalendar(calendar: String) {
+        rows.keys.removeAll { it.first == calendar }
+    }
+    override fun get(calendar: String, name: String) = rows[calendar to name]
+    override fun unverified() = rows.values.filter { !it.verified }.map { it.obj }
+    override fun markVerified(calendar: String, name: String, etag: String) {
+        rows[calendar to name]?.takeIf { it.obj.etag == etag }?.let { rows[calendar to name] = it.copy(verified = true) }
+    }
+    override fun quarantine(obj: ServerObject) {
+        rows.remove(obj.calendar to obj.name)
+        quarantined += Triple(obj.calendar, obj.name, obj.etag)
+    }
+    override fun isQuarantined(calendar: String, name: String, etag: String) = Triple(calendar, name, etag) in quarantined
+    override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?): Long {
+        val seq = nextSeq++
+        ops += OutboxOp(seq, calendar, name, kind, ifMatch, body)
+        return seq
+    }
+    override fun outbox() = ops.sortedBy { it.seq }
+    override fun replaceOp(op: OutboxOp) {
+        ops.replaceAll { if (it.seq == op.seq) op else it }
+    }
+    override fun dropOp(seq: Long) {
+        ops.removeAll { it.seq == seq }
+    }
+}
+
+/** A scripted [SyncApi] that records every write in order. */
+class FakeApi : SyncApi {
+    val pages = ArrayDeque<ApiResult<ChangesPage>>()
+    val objects = mutableMapOf<String, ServerObject>()
+    val writes = mutableListOf<String>()
+    var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
+    private var etag = 100
+
+    fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1))
+
+    override fun changes(calendar: String, syncToken: String?) = pages.removeFirstOrNull() ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
+    override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
+        objects[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
+    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {
+        writes += "PUT $name if=$ifMatch body=${String(body)}"
+        writeAnswer(OutboxOp.Kind.PUT, name, ifMatch)?.let { return it }
+        val o = obj(name, "e${etag++}")
+        objects[name] = o
+        return ApiResult.Ok(o)
+    }
+    override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
+        writes += "DELETE $name if=$ifMatch"
+        writeAnswer(OutboxOp.Kind.DELETE, name, ifMatch)?.let { return it }
+        objects.remove(name)
+        return ApiResult.Ok(Unit)
+    }
+}
+
+class SyncEngineTest {
+    private val store = MemoryStore()
+    private val api = FakeApi()
+    private var unlocked = true
+    private var bad = setOf<String>()
+    private val engine = SyncEngine(api, store, { it.name !in bad }, { local, server -> "${String(local.body!!)}+on-${server.etag}".toByteArray() }, { unlocked })
+
+    @Test
+    fun lockedSyncOnlyReads() {
+        unlocked = false
+        api.objects["a"] = api.obj("a")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
+        assertTrue(engine.pull("cal"))
+        assertFalse(store.get("cal", "a")!!.verified, "a locked pull verified a row")
+        assertEquals(0, engine.verifyPending())
+        assertFalse(engine.edit("cal", "b", OutboxOp.Kind.PUT, null, "x".toByteArray()), "an edit was queued while locked")
+        store.enqueue("cal", "c", OutboxOp.Kind.PUT, null, "y".toByteArray())
+        assertEquals(SyncEngine.PushOutcome.Locked, engine.push())
+        assertTrue(api.writes.isEmpty(), "a locked push wrote: ${api.writes}")
+    }
+
+    @Test
+    fun failedVerificationQuarantinesForGood() {
+        api.objects["good"] = api.obj("good")
+        api.objects["bad"] = api.obj("bad")
+        bad = setOf("bad")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "good", false), Change(2, "bad", false)), "t1", false))
+        engine.pull("cal")
+        assertEquals(1, engine.verifyPending())
+        assertTrue(store.get("cal", "good")!!.verified)
+        assertNull(store.get("cal", "bad"), "a quarantined row is still shown")
+        // The same bytes served again stay out.
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(3, "bad", false)), "t2", false))
+        engine.pull("cal")
+        assertNull(store.get("cal", "bad"))
+    }
+
+    @Test
+    fun pagesAndDeletionsAndAnExpiredToken() {
+        api.objects["a"] = api.obj("a")
+        api.objects["b"] = api.obj("b")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", true))
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(2, "b", false)), "t2", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals("t2", store.syncToken("cal"))
+        assertEquals(setOf("a", "b"), store.rows.keys.map { it.second }.toSet())
+
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(3, "a", true)), "t3", false))
+        engine.pull("cal")
+        assertNull(store.get("cal", "a"))
+
+        // 410: the token is no good; drop the calendar's rows and read the feed from the start.
+        api.pages += ApiResult.Failed(410, "sync_token_expired")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(9, "b", false)), "fresh", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals("fresh", store.syncToken("cal"))
+        assertEquals(listOf("b"), store.rows.keys.map { it.second })
+    }
+
+    @Test
+    fun resetInProgressHoldsTheWholeOutboxInOrder() {
+        for (n in listOf("a", "b", "c")) assertTrue(engine.edit("cal", n, OutboxOp.Kind.PUT, null, n.toByteArray()))
+        api.writeAnswer = { _, _, _ -> ApiResult.Failed(409, SyncEngine.RESET_IN_PROGRESS) }
+        assertEquals(SyncEngine.PushOutcome.Held, engine.push())
+        assertEquals(listOf("PUT a if=null body=a"), api.writes, "a held outbox sent past its head")
+        assertEquals(listOf("a", "b", "c"), store.outbox().map { it.name })
+
+        api.writeAnswer = { _, _, _ -> null }
+        api.writes.clear()
+        assertEquals(SyncEngine.PushOutcome.Done, engine.push())
+        assertEquals(listOf("a", "b", "c"), api.writes.map { it.split(" ")[1] })
+        assertTrue(store.outbox().isEmpty())
+    }
+
+    @Test
+    fun aConflictIsRebasedAndSentBeforeAnythingBehindIt() {
+        api.objects["a"] = api.obj("a", "server-etag")
+        assertTrue(engine.edit("cal", "a", OutboxOp.Kind.PUT, "old-etag", "mine".toByteArray()))
+        assertTrue(engine.edit("cal", "b", OutboxOp.Kind.PUT, null, "b".toByteArray()))
+        var first = true
+        api.writeAnswer = { _, name, _ -> if (name == "a" && first) { first = false; ApiResult.Failed(412) } else null }
+        assertEquals(SyncEngine.PushOutcome.Done, engine.push())
+        assertEquals(
+            listOf("PUT a if=old-etag body=mine", "PUT a if=server-etag body=mine+on-server-etag", "PUT b if=null body=b"),
+            api.writes,
+        )
+    }
+
+    @Test
+    fun aConflictThatKeepsComingBackStopsThePush() {
+        api.objects["a"] = api.obj("a", "server-etag")
+        engine.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
+        engine.edit("cal", "b", OutboxOp.Kind.PUT, null, "b".toByteArray())
+        api.writeAnswer = { _, name, _ -> if (name == "a") ApiResult.Failed(412) else null }
+        assertEquals(SyncEngine.PushOutcome.Failed, engine.push())
+        assertFalse(api.writes.any { it.startsWith("PUT b") }, "an op behind a conflict was sent")
+        assertEquals(listOf("a", "b"), store.outbox().map { it.name })
+    }
+
+    @Test
+    fun aDeleteOfSomethingAlreadyGoneIsDone() {
+        engine.edit("cal", "gone", OutboxOp.Kind.DELETE, "e", null)
+        api.writeAnswer = { kind, _, _ -> if (kind == OutboxOp.Kind.DELETE) ApiResult.Failed(404) else null }
+        assertEquals(SyncEngine.PushOutcome.Done, engine.push())
+        assertTrue(store.outbox().isEmpty())
+    }
+}
