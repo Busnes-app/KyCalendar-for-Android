@@ -57,7 +57,7 @@ class HttpSyncApiTest {
     @Test
     fun `a read carries the bearer token, no cookie and no proof`() {
         val (origin, seen) = serve {
-            Reply(200, """{"changes":[{"seq":4,"name":"a.ics"},{"seq":5,"name":"b.ics","deleted":true}],"sync_token":"t2","has_more":true}""")
+            Reply(200, """{"changes":[{"seq":4,"name":"a.ics","deleted":false},{"seq":5,"name":"b.ics","deleted":true}],"sync_token":"t2","has_more":true}""")
         }
         val page = api(origin).changes("cal_1", "t1 +/&") as ApiResult.Ok
         assertEquals(ChangesPage(listOf(Change(4, "a.ics", false), Change(5, "b.ics", true)), "t2", true), page.value)
@@ -142,8 +142,17 @@ class HttpSyncApiTest {
         assertEquals(ApiResult.Failed(410, "sync_token_expired"), api(origin).changes("cal_1", "old"))
         reply = Reply(502, "<html>bad gateway</html>")
         assertEquals(ApiResult.Failed(502, null), api(origin).changes("cal_1", null))
-        reply = Reply(200, """{"changes":"nope"}""")
-        assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null))
+        for (page in listOf(
+            """{"changes":"nope"}""",
+            """{"changes":[],"sync_token":"t"}""",
+            """{"changes":[],"sync_token":"t","has_more":"false"}""",
+            """{"changes":[{"seq":1,"name":"a.ics"}],"sync_token":"t","has_more":false}""",
+        )) {
+            reply = Reply(200, page)
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null), page)
+        }
+        reply = Reply(202, "")
+        assertEquals(ApiResult.Failed(202, HttpSyncApi.BAD_RESPONSE), api(origin).deleteObject("cal_1", "a.ics", "\"e\""))
     }
 
     @Test

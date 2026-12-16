@@ -48,10 +48,10 @@ class HttpSyncApi(
             ChangesPage(
                 (0 until arr.length()).map { i ->
                     val c = arr.getJSONObject(i)
-                    Change(c.getLong("seq"), c.getString("name"), c.optBoolean("deleted"))
+                    Change(c.getLong("seq"), c.getString("name"), c.strictBoolean("deleted"))
                 },
                 j.getString("sync_token"),
-                j.optBoolean("has_more"),
+                j.strictBoolean("has_more"),
             )
         }
 
@@ -89,7 +89,8 @@ class HttpSyncApi(
     /** A delete always names the version it removes; without one it is never sent. */
     override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
         if (ifMatch == null) return ApiResult.Failed(428, PRECONDITION_REQUIRED)
-        return call("DELETE", listOf(calendar, "objects", name), header = "If-Match" to ifMatch) { }
+        // Only the documented 204 means the object is gone; any other success is not trusted.
+        return call("DELETE", listOf(calendar, "objects", name), header = "If-Match" to ifMatch, expect = 204) { }
     }
 
     private fun <T> call(
@@ -98,6 +99,7 @@ class HttpSyncApi(
         query: Pair<String, String>? = null,
         body: ByteArray? = null,
         header: Pair<String, String>? = null,
+        expect: Int? = null,
         parse: (String) -> T,
     ): ApiResult<T> {
         val bearer = token.token() ?: return ApiResult.Failed(401, SIGNED_OUT)
@@ -117,6 +119,7 @@ class HttpSyncApi(
             client.newCall(request.build()).execute().use { resp ->
                 val text = resp.body.string()
                 when {
+                    resp.isSuccessful && expect != null && resp.code != expect -> ApiResult.Failed(resp.code, BAD_RESPONSE)
                     resp.isSuccessful -> try {
                         ApiResult.Ok(parse(text))
                     } catch (_: Exception) {
@@ -131,6 +134,10 @@ class HttpSyncApi(
     }
 
     companion object {
+        /** A JSON boolean, never a default: a missing or mistyped flag is a malformed page. */
+        private fun JSONObject.strictBoolean(key: String): Boolean =
+            get(key) as? Boolean ?: throw org.json.JSONException("$key is not a boolean")
+
         const val PROOF_HEADER = "X-Ky-Device-Proof"
         const val SIGNED_OUT = "signed_out"
         const val NO_DEVICE_PROOF = "no_device_proof"
