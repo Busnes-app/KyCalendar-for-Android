@@ -117,6 +117,10 @@ calendar provider.
   the JVM) over expanded `Occurrence`s; the views never read a Calendar format. Every event is one
   semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
+  Synced events reach the views through `core/view/SyncedOccurrences`: each verified stored object's
+  skeleton is expanded by the Go core (`GoCoreExpander`, `Mobile.expandSkeleton`) over the visible
+  window and read strictly (`OccurrenceJson`); unverified and quarantined rows are never shown, one
+  bad object never hides the rest, and titles show a placeholder until content is opened.
 - **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
   commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
   gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never

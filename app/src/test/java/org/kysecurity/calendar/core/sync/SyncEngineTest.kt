@@ -29,6 +29,7 @@ class MemoryStore : LocalStore {
     }
     override fun get(calendar: String, name: String) = rows[calendar to name]
     override fun unverified() = rows.values.filter { !it.verified }.map { it.obj }
+    override fun verified(calendar: String) = rows.values.filter { it.verified && it.obj.calendar == calendar }.map { it.obj }
     override fun markVerified(calendar: String, name: String, etag: String) {
         rows[calendar to name]?.takeIf { it.obj.etag == etag }?.let { rows[calendar to name] = it.copy(verified = true) }
     }
