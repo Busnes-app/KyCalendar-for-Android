@@ -77,6 +77,9 @@ interface CalendarDao {
     @Query("SELECT * FROM objects WHERE NOT verified")
     fun unverified(): List<ObjectRow>
 
+    @Query("SELECT * FROM objects WHERE calendar = :calendar AND verified")
+    fun verified(calendar: String): List<ObjectRow>
+
     @Query("UPDATE objects SET verified = 1 WHERE calendar = :calendar AND name = :name AND etag = :etag")
     fun markVerified(calendar: String, name: String, etag: String)
 
@@ -138,6 +141,7 @@ class RoomLocalStore(private val dao: CalendarDao) : LocalStore {
     override fun clearCalendar(calendar: String) = dao.clearCalendar(calendar)
     override fun get(calendar: String, name: String) = dao.objectRow(calendar, name)?.let { StoredObject(it.served(), it.verified) }
     override fun unverified() = dao.unverified().map { it.served() }
+    override fun verified(calendar: String) = dao.verified(calendar).map { it.served() }
     override fun markVerified(calendar: String, name: String, etag: String) = dao.markVerified(calendar, name, etag)
     override fun quarantine(obj: ServerObject) = dao.quarantine(obj.row(verified = false))
     override fun isQuarantined(calendar: String, name: String, etag: String) = dao.quarantined(calendar, name, etag) > 0

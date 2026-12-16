@@ -43,6 +43,9 @@ interface LocalStore {
     fun clearCalendar(calendar: String)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
+
+    /** A calendar's verified rows: the only ones a view may show (design §5.1). */
+    fun verified(calendar: String): List<ServerObject>
     fun markVerified(calendar: String, name: String, etag: String)
 
     /**

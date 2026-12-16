@@ -82,4 +82,17 @@ class RoomLocalStoreTest {
         assertNull(store.get("cal", "a"))
         assertTrue(store.get("other", "x") != null)
     }
+
+    @Test
+    fun aCalendarsVerifiedRowsAreTheOnlyOnesAViewGets() {
+        store.putServed(obj("a", "e1"))
+        store.markVerified("cal", "a", "e1")
+        store.putServed(obj("b", "e1")) // not verified
+        store.putServed(ServerObject("other", "c", "e1", 1, "skel", byteArrayOf(1)))
+        store.markVerified("other", "c", "e1")
+        store.putServed(obj("q", "e1"))
+        store.markVerified("cal", "q", "e1")
+        store.quarantine(obj("q", "e1"))
+        assertEquals(listOf("a"), store.verified("cal").map { it.name })
+    }
 }
