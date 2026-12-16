@@ -43,7 +43,10 @@ interface LocalStore {
     fun unverified(): List<ServerObject>
     fun markVerified(calendar: String, name: String, etag: String)
 
-    /** Moves a row that failed verification out of sight: never shown, never sent back. */
+    /**
+     * Moves the version that failed verification out of sight: never shown, never sent back. A
+     * newer version of the same object stored since is kept.
+     */
     fun quarantine(obj: ServerObject)
     fun isQuarantined(calendar: String, name: String, etag: String): Boolean
 

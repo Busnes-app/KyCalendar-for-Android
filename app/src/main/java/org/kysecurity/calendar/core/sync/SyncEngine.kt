@@ -4,7 +4,7 @@ package org.kysecurity.calendar.core.sync
  * The offline sync loop (Calendar Android design §5.1, work item A-4).
  *
  * - **Pull** works whether or not the phone is locked: it only reads, storing rows exactly as
- *   served and unverified. A `410 sync_token_expired` drops the calendar's rows and token and
+ *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
  *   starts the feed again.
  * - **Verify** runs only while unlocked: a row that fails goes to quarantine and is never shown
  *   or sent back.
@@ -36,7 +36,9 @@ class SyncEngine(
                         }
                         when (val obj = api.getObject(calendar, change.name)) {
                             is ApiResult.Ok -> if (!store.isQuarantined(calendar, obj.value.name, obj.value.etag)) store.putServed(obj.value)
-                            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, change.name)
+                            // Gone since the feed listed it. Any other failure stops the pull before the
+                            // token moves, so the feed delivers this change again next time.
+                            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, change.name) else return false
                             ApiResult.Unreachable -> return false
                         }
                     }

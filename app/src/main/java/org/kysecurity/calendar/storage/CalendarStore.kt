@@ -65,6 +65,9 @@ interface CalendarDao {
     @Query("DELETE FROM objects WHERE calendar = :calendar AND name = :name")
     fun deleteObject(calendar: String, name: String)
 
+    @Query("DELETE FROM objects WHERE calendar = :calendar AND name = :name AND etag = :etag")
+    fun deleteVersion(calendar: String, name: String, etag: String)
+
     @Query("DELETE FROM objects WHERE calendar = :calendar")
     fun clearCalendar(calendar: String)
 
@@ -100,7 +103,8 @@ interface CalendarDao {
 
     @Transaction
     fun quarantine(obj: ObjectRow) {
-        deleteObject(obj.calendar, obj.name)
+        // Only the version that failed: a newer one stored since stays, to be verified itself.
+        deleteVersion(obj.calendar, obj.name, obj.etag)
         putQuarantine(QuarantineRow(obj.calendar, obj.name, obj.etag))
     }
 

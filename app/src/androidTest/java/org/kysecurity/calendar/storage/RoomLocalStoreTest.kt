@@ -47,6 +47,16 @@ class RoomLocalStoreTest {
     }
 
     @Test
+    fun quarantineKeepsANewerVersion() {
+        store.putServed(obj("x", "old"))
+        val failed = store.unverified().single()
+        store.putServed(obj("x", "new")) // a pull stored a newer version meanwhile
+        store.quarantine(failed)
+        assertEquals("new", store.get("cal", "x")!!.obj.etag)
+        assertTrue(store.isQuarantined("cal", "x", "old"))
+    }
+
+    @Test
     fun theOutboxKeepsItsOrder() {
         val a = store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
         val b = store.enqueue("cal", "b", OutboxOp.Kind.DELETE, "e", null)

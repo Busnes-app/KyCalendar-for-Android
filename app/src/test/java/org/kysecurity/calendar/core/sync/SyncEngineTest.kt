@@ -33,7 +33,7 @@ class MemoryStore : LocalStore {
         rows[calendar to name]?.takeIf { it.obj.etag == etag }?.let { rows[calendar to name] = it.copy(verified = true) }
     }
     override fun quarantine(obj: ServerObject) {
-        rows.remove(obj.calendar to obj.name)
+        if (rows[obj.calendar to obj.name]?.obj?.etag == obj.etag) rows.remove(obj.calendar to obj.name)
         quarantined += Triple(obj.calendar, obj.name, obj.etag)
     }
     override fun isQuarantined(calendar: String, name: String, etag: String) = Triple(calendar, name, etag) in quarantined
@@ -184,5 +184,19 @@ class SyncEngineTest {
         api.writeAnswer = { kind, _, _ -> if (kind == OutboxOp.Kind.DELETE) ApiResult.Failed(404) else null }
         assertEquals(SyncEngine.PushOutcome.Done, engine.push())
         assertTrue(store.outbox().isEmpty())
+    }
+
+    @Test
+    fun aFailedFetchStopsThePullBeforeTheTokenMoves() {
+        api.objects["a"] = api.obj("a")
+        store.setSyncToken("cal", "t0")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "missing-on-500", false), Change(2, "a", false)), "t1", false))
+        val failing = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
+                if (name == "missing-on-500") ApiResult.Failed(503) else api.getObject(calendar, name)
+        }
+        val e = SyncEngine(failing, store, { true }, { _, _ -> null }, { unlocked })
+        assertFalse(e.pull("cal"))
+        assertEquals("t0", store.syncToken("cal"), "the token moved past a change that wasn't applied")
     }
 }
