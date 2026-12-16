@@ -12,7 +12,10 @@ class SignInBrandConfigTest {
     fun brandFixesOriginNamesAndFooter() {
         when (BuildConfig.BRAND_PROFILE) {
             "krotri" -> {
-                assertEquals("https://calendar.krotri.app", BuildConfig.HOSTED_ORIGIN)
+                // The staging build signs in to the staging cell, every other Krotri build to production.
+                val cell = if (BuildConfig.IS_STAGING) "calendar.staging.krotri.app" else "calendar.krotri.app"
+                assertEquals("https://$cell", BuildConfig.HOSTED_ORIGIN)
+                assertEquals(if (BuildConfig.IS_STAGING) "https://id.staging.krotri.app" else "https://id.krotri.app", BuildConfig.HOSTED_ISSUER)
                 assertTrue(SignInConfig.hosted(BuildConfig.HOSTED_ORIGIN), "Krotri shows no server entry")
                 assertEquals("Krotri Calendar", BuildConfig.BRAND_NAME)
                 assertEquals("Krotri Account", BuildConfig.ACCOUNT_BRAND_NAME)

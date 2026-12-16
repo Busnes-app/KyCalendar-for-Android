@@ -72,6 +72,8 @@ fun com.android.build.api.dsl.ApplicationProductFlavor.applyBrand(profile: Strin
 // export exactly these; checkExportedComponents<Variant> fails on anything else.
 val allowedExportedComponents = setOf(
     "org.kysecurity.calendar.MainActivity", // launcher
+    // Verified https App Link for the keyring callback; checks state before touching the seed.
+    "org.kysecurity.calendar.KeyringCallbackActivity",
     // Third-party; callers need the platform DUMP permission.
     "androidx.profileinstaller.ProfileInstallReceiver",
 )
@@ -91,6 +93,10 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Wave 3 hosted keyring pins; the staging build type switches them to the staging cell.
+        buildConfigField("boolean", "IS_STAGING", "false")
+        buildConfigField("String", "HOSTED_ISSUER", "\"https://id.krotri.app\"")
+        manifestPlaceholders["keyringCallbackHost"] = "calendar.krotri.app"
     }
 
     buildFeatures {
@@ -116,16 +122,30 @@ android {
         create("play") {
             dimension = "channel"
             isDefault = true
+            buildConfigField("boolean", "IS_PLAY_CHANNEL", "true")
         }
         create("github") {
             dimension = "channel"
+            buildConfigField("boolean", "IS_PLAY_CHANNEL", "false")
         }
         create("fdroid") {
             dimension = "channel"
+            buildConfigField("boolean", "IS_PLAY_CHANNEL", "false")
         }
     }
 
     buildTypes {
+        // A debug build pinned to the staging cell, signed only with the staging certificate
+        // that calendar.staging.krotri.app's assetlinks.json lists (Wave 3 D5).
+        create("staging") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "IS_STAGING", "true")
+            buildConfigField("String", "HOSTED_ISSUER", "\"https://id.staging.krotri.app\"")
+            // Overrides the Krotri flavour's production origin; Ky has no staging variant.
+            buildConfigField("String", "HOSTED_ORIGIN", "\"https://calendar.staging.krotri.app\"")
+            manifestPlaceholders["keyringCallbackHost"] = "calendar.staging.krotri.app"
+        }
         release {
             // Release builds ship arm64-v8a only; debug builds also carry x86_64 for the emulator
             // (design §2). It takes effect once the Go core AAR adds native libraries.
@@ -186,6 +206,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.browser)
+    // X-Wing (ML-KEM-768 + X25519) and HKDF for the keyring handoff (Wave 3 §2.3).
+    implementation(libs.bouncycastle.bcprov)
 
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
@@ -193,6 +216,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
+    testImplementation(libs.org.json)
     testRuntimeOnly(libs.junit.vintage)
     testRuntimeOnly(libs.junit.launcher)
     // Lint runs from its own classpath, which the root buildscript floors do not reach.
@@ -203,14 +227,22 @@ dependencies {
 androidComponents.beforeVariants { variantBuilder ->
     val brand = variantBuilder.productFlavors.firstOrNull { it.first == "brand" }?.second
     val channel = variantBuilder.productFlavors.firstOrNull { it.first == "channel" }?.second
-    if (brand == "ky" && channel != "fdroid") {
+    // Staging is a hosted Krotri cell; the self-hosted Ky brand has none.
+    if (brand == "ky" && (channel != "fdroid" || variantBuilder.buildType == "staging")) {
         variantBuilder.enable = false
+    }
+    // JVM unit tests run on the staging build too, so its pinned origin is checked.
+    if (variantBuilder.buildType == "staging") {
+        (variantBuilder as com.android.build.api.variant.HasHostTestsBuilder)
+            .hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
     }
 }
 
 androidComponents.onVariants { variant ->
     val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
     val allowed = allowedExportedComponents
+    val expectedCallbackHost = if (variant.buildType == "staging") "calendar.staging.krotri.app" else "calendar.krotri.app"
+    val variantName = variant.name
     val gate = tasks.register("checkExportedComponents${variant.name.replaceFirstChar { it.uppercase() }}") {
         group = "verification"
         description = "Fails if the merged manifest exports a component outside the allowlist."
@@ -235,6 +267,24 @@ androidComponents.onVariants { variant ->
                     "Exported components must be exactly allowedExportedComponents in " +
                         "app/build.gradle.kts. Unexpected: ${exported - allowed}. " +
                         "Listed but not exported: ${allowed - exported}.",
+                )
+            }
+            // The keyring App Link must receive exactly this build's cell, never another.
+            val activities = root.getElementsByTagName("activity")
+            val callbackHosts = (0 until activities.length)
+                .map { activities.item(it) as org.w3c.dom.Element }
+                .filter { it.getAttributeNS(ns, "name") == "org.kysecurity.calendar.KeyringCallbackActivity" }
+                .flatMap { act ->
+                    val dataNodes = act.getElementsByTagName("data")
+                    (0 until dataNodes.length)
+                        .map { (dataNodes.item(it) as org.w3c.dom.Element).getAttributeNS(ns, "host") }
+                        .filter { it.isNotEmpty() }
+                }
+                .toSortedSet()
+            if (callbackHosts != sortedSetOf(expectedCallbackHost)) {
+                throw GradleException(
+                    "KeyringCallbackActivity App Link hosts for $variantName must be exactly " +
+                        "[$expectedCallbackHost], got $callbackHosts.",
                 )
             }
         }
