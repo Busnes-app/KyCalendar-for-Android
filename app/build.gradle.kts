@@ -138,6 +138,18 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = System.getenv("KY_RELEASE_STORE_FILE")
+            if (!storePath.isNullOrBlank()) {
+                storeFile = file(storePath)
+                storePassword = System.getenv("KY_RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("KY_RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("KY_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         // A debug build pinned to the staging cell, signed only with the staging certificate
         // that calendar.staging.krotri.app's assetlinks.json lists (Wave 3 D5).
@@ -157,6 +169,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (!System.getenv("KY_RELEASE_STORE_FILE").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

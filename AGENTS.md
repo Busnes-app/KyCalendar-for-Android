@@ -100,6 +100,13 @@ calendar provider.
     one database per account; it never holds opened content. Schemas are committed in
     `app/schemas/`. `RoomLocalStoreTest` (instrumented) holds it to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
+- **Release signing & store metadata:** `.github/workflows/release.yml` builds signed `krotriPlay`
+  AAB and `krotriGithub`/`krotriFdroid`/`kyFdroid` APKs on `v*` tags in the `release` environment
+  via env-backed `signingConfigs.release` (`KY_RELEASE_STORE_FILE`, `KY_RELEASE_STORE_PASSWORD`,
+  `KY_RELEASE_KEY_ALIAS`, `KY_RELEASE_KEY_PASSWORD`), running `checkGoCorePin`,
+  `checkExportedComponents*Release`, `arm64-v8a/libgojni.so`-only, and zero-Google checks.
+  Unsigned PR builds omit `KY_RELEASE_STORE_FILE`. Store listing, Data Safety, and reviewer
+  qualification notes live in `docs/play-store/` and `fastlane/metadata/android/en-US/`.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
   commit, then reruns that task list with an empty `GRADLE_USER_HOME`: a warm cache hides BOM and
