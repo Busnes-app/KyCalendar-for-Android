@@ -1,1 +1,1 @@
-End-to-end encrypted calendars and tasks that sync privately across devices.
+Private calendar preview with offline demo views and hardened local design.

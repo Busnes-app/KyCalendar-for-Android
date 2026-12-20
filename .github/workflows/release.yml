@@ -59,15 +59,13 @@ jobs:
             :app:bundleKrotriPlayRelease \
             :app:assembleKrotriGithubRelease \
             :app:assembleKrotriFdroidRelease \
-            :app:assembleKyFdroidRelease \
             checkExportedComponentsKrotriPlayRelease \
             checkExportedComponentsKrotriGithubRelease \
-            checkExportedComponentsKrotriFdroidRelease \
-            checkExportedComponentsKyFdroidRelease
+            checkExportedComponentsKrotriFdroidRelease
       - name: Verify zero Google code, arm64-v8a Go core, and no cert fixtures
         run: |
           set -euo pipefail
-          for variant in krotriPlay krotriGithub krotriFdroid kyFdroid; do
+          for variant in krotriPlay krotriGithub krotriFdroid; do
             mapping="app/build/outputs/mapping/${variant}Release/mapping.txt"
             test -f "$mapping"
             if grep -qE '^com\.google\.(firebase|android\.gms|mlkit)\.' "$mapping"; then
@@ -83,10 +81,18 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
-          for apk in sorted(Path('app/build/outputs/apk').glob('*/release/*.apk')):
-              with ZipFile(apk) as archive:
-                  fixtures = [p for p in archive.namelist() if Path(p).suffix in {'.pem', '.key', '.crt', '.p12', '.jks'}]
-                  assert not fixtures, f'{apk} carries test certificate fixtures: {fixtures}'
+          bundles = sorted(Path('app/build/outputs/bundle/krotriPlayRelease').glob('*.aab'))
+          apks = sorted(Path('app/build/outputs/apk').glob('*/release/*.apk'))
+          assert len(bundles) == 1, f'expected 1 Play AAB, got {bundles}'
+          assert len(apks) == 2, f'expected 2 Krotri APKs (github, fdroid), got {apks}'
+          for bundle in bundles:
+              with ZipFile(bundle) as archive:
+                  libs = [p for p in archive.namelist() if p.startswith('base/lib/')]
+                  assert libs == ['base/lib/arm64-v8a/libgojni.so'], f'{bundle} unexpected native libs: {libs}'
+          for artifact in bundles + apks:
+              with ZipFile(artifact) as archive:
+                  fixtures = [p for p in archive.namelist() if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+                  assert not fixtures, f'{artifact} carries test certificate fixtures: {fixtures}'
           PY
       - name: Collect artifacts and checksums
         run: |
@@ -95,7 +101,6 @@ jobs:
           cp app/build/outputs/bundle/krotriPlayRelease/*.aab "release-dist/krotri-calendar-${GITHUB_REF_NAME}-play.aab"
           cp app/build/outputs/apk/krotriGithub/release/*.apk "release-dist/krotri-calendar-${GITHUB_REF_NAME}-github.apk"
           cp app/build/outputs/apk/krotriFdroid/release/*.apk "release-dist/krotri-calendar-${GITHUB_REF_NAME}-fdroid.apk"
-          cp app/build/outputs/apk/kyFdroid/release/*.apk "release-dist/kycalendar-${GITHUB_REF_NAME}-fdroid.apk"
           (cd release-dist && sha256sum * > SHA256SUMS.txt)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.1.0

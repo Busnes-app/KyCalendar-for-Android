@@ -1,22 +1,16 @@
-# Google Play Data Safety — Krotri Calendar
+# Google Play Data Safety — Krotri Calendar (Current Preview Build)
 
-## Summary
+## Summary (Current Build)
 
-- **Does your app collect or share any of the required user data types?** Yes (encrypted calendar and task sync blobs and account session identifiers strictly to sync with the user's Krotri Calendar server; zero sharing with third parties).
-- **Is all of the user data collected by your app encrypted in transit?** Yes (HTTPS only with certificate-strength floor and system CAs; cleartext disabled).
-- **Do you provide a way for users to request that their data is deleted?** Yes (via Krotri Account settings and `https://krotri.com/privacy.html`, plus local sign-out wipe).
-
-## Data Types
-
-| Category | Type | Collected | Shared | Purpose | Ephemeral / Optional |
-|---|---|---|---|---|---|
-| Personal info | Account identifier | Yes | No | App functionality, Account management | Required for signed-in accounts (not used in Try demo) |
-| Calendar | Encrypted events and tasks | Yes | No | App functionality (end-to-end encrypted sync) | User-created |
-| App info and performance | Crash logs / diagnostics | No | No | — | Zero crash/analytics SDKs |
+- **Does your app collect or share any of the required user data types?** **No** — in the current build, sign-in is disabled and only offline in-memory **Try demo** mode is active. No account credentials, calendar entries, diagnostics, or device identifiers are collected, stored on disk, or transmitted.
+- **Does your app share user data with third parties?** No.
+- **Zero third-party SDKs:** No Google Play Services, Firebase, advertising, crash reporting, or analytics SDKs in any variant.
 
 ## Security Practices
 
-- End-to-end encrypted local Room store (`CalendarStore`) never writes events to the Android system Calendar Provider.
-- Zero Google Play Services, Firebase, advertising, or analytics SDKs in any variant.
-- `android:allowBackup="false"`, `android:fullBackupContent="false"`, and strict `data_extraction_rules.xml`.
+- In-memory demo mode (`DemoCalendar`) touches no network, disk, or Keystore (`SourceRulesTest`).
+- Never reads or writes Android's system Calendar Provider.
+- `android:allowBackup="false"`, `android:fullBackupContent="false"`, `android:usesCleartextTraffic="false"`, and strict `data_extraction_rules.xml`.
 - Recents thumbnails blocked on every screen (`setRecentsScreenshotEnabled(false)` on API 33+, `FLAG_SECURE` on API 31–32).
+
+> **Important:** Before publishing a build with native sign-in (`C-1`), device enrollment (`C-2`/`A-3`), and encrypted sync enabled, update this declaration in Play Console to disclose the account session identifier and end-to-end encrypted calendar/task sync data (encrypted in transit via HTTPS with certificate-strength floor, with account/data deletion via `https://krotri.com/privacy.html`).

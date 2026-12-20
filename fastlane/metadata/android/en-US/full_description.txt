@@ -1,7 +1,5 @@
-Krotri Calendar is a private, end-to-end encrypted calendar and tasks app built for Krotri accounts.
+Krotri Calendar is the native Android client for Krotri calendars and tasks, currently available as an offline preview build while account sign-in and end-to-end encrypted sync finish rollout.
 
-- Month, week, day, and agenda views with recurring events and tasks stored in Krotri Calendar's own encrypted local store.
-- Verified-origin HTTPS App Link keyring sign-in with strict TLS certificate strength enforcement.
-- Recents thumbnail protection on every screen, no cloud backups, and zero cleartext traffic.
-- Built-in offline Try demo mode.
-- Zero advertisements, zero analytics SDKs, and zero Google Play Services dependencies.
+- Offline Try demo mode with Month, Week, Day, and Agenda views over sample events and tasks kept strictly in memory.
+- Event and task editor preview screens with recurrence, all-day, time zone, and priority controls (saving arrives with device enrollment and encrypted sync).
+- Recents thumbnail protection on every screen, no cloud backups, no cleartext traffic, and zero Google Play Services, ads, or analytics SDKs.

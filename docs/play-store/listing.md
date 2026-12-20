@@ -1,4 +1,4 @@
-# Google Play Store Listing — Krotri Calendar
+# Google Play Store Listing — Krotri Calendar (Preview / Demo Build)
 
 - **App name:** Krotri Calendar
 - **Package ID:** `org.kysecurity.calendar`
@@ -10,15 +10,15 @@
 
 ## Short description (<= 80 chars)
 
-End-to-end encrypted calendars and tasks that sync privately across devices.
+Private calendar preview with offline demo views and hardened local design.
 
 ## Full description
 
-Krotri Calendar is a private, end-to-end encrypted calendar and tasks app built for Krotri accounts.
+Krotri Calendar is the native Android client for Krotri calendars and tasks, currently available as an offline preview build while account sign-in and end-to-end encrypted sync finish rollout.
 
-Key features:
-- Month, week, day, and agenda views with recurring events and tasks stored in Krotri Calendar's own encrypted local store (never copied into the system calendar provider).
-- Verified-origin HTTPS App Link keyring sign-in with strict TLS certificate strength enforcement.
-- Recents thumbnail protection on every screen, no cloud backups, and zero cleartext traffic.
-- Built-in offline Try demo mode so you can explore the views and editors before signing in.
-- Zero advertisements, zero analytics SDKs, and zero Google Play Services dependencies.
+What works in this build:
+- Offline Try demo mode with Month, Week, Day, and Agenda views over sample events and tasks kept strictly in memory (nothing is sent over the network or written to disk).
+- Event and task editor screens with recurrence, all-day, time zone, and priority controls (saving is disabled until phone enrollment and encrypted sync land in a follow-up update).
+- Hardened privacy defaults: recents thumbnails disabled on every screen, cloud backup disabled, cleartext traffic disabled, and zero Google Play Services, ads, or analytics SDKs.
+
+> **Release gate note:** Update this listing copy (and `fastlane/metadata/android/en-US/`) once native sign-in (`C-1`), device enrollment (`C-2`/`A-3`), saving, and encrypted sync are enabled before submitting to Production.
