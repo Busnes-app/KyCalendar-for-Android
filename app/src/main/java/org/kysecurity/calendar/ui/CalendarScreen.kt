@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -220,8 +221,11 @@ fun CalendarScreen(
                     anchorDay = day.toEpochDay()
                     viewName = CalendarView.DAY.name
                 }
-                CalendarView.WEEK, CalendarView.WORK_WEEK, CalendarView.DAY ->
+                // Keyed by view: a new view starts at its first day, never at the last one's
+                // sideways scroll (Work week scrolled to Friday would cut Week's start off).
+                CalendarView.WEEK, CalendarView.WORK_WEEK, CalendarView.DAY -> key(view) {
                     TimeGrid(visibleDays(view, anchor, firstDay), today, occurrences, labels)
+                }
                 CalendarView.AGENDA -> AgendaView(CalendarLayout.agenda(anchor, AGENDA_DAYS, zone, occurrences), labels)
             }
         }

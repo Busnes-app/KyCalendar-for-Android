@@ -13,7 +13,6 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -53,6 +52,8 @@ class CalendarReadabilityTest {
 
     // Friday 18 December: the last weekday column, scrolled to at large text.
     private val friday = at("f", "Review", 18, 9, 0, 60)
+    // Monday 14 December: the first weekday column.
+    private val monday = at("m", "Standup", 14, 9, 0, 60)
 
     private val events = listOf(
         Occurrence(
@@ -65,6 +66,7 @@ class CalendarReadabilityTest {
             Occurrence.Timed(LocalDateTime.of(2026, 12, 17, 9, 0).atZone(zone).toInstant(), LocalDateTime.of(2026, 12, 17, 11, 0).atZone(zone).toInstant()),
         ),
         friday,
+        monday,
     )
 
     // What the screen shows; a test changes it rather than setting content twice.
@@ -120,7 +122,7 @@ class CalendarReadabilityTest {
 
         // Agenda last, after Month, so its title lays out again.
         for (v in listOf(CalendarView.WEEK, CalendarView.WORK_WEEK, CalendarView.DAY, CalendarView.MONTH, CalendarView.AGENDA)) {
-            compose.onNodeWithTag("view-${v.name}").performScrollTo().performClick()
+            compose.onNodeWithTag("view-${v.name}").scrollIntoView().performClick()
             compose.waitForIdle()
             val title = CalendarTextMetrics["title"]
             assertNotNull("no title layout in ${v.name}", title)
@@ -146,7 +148,7 @@ class CalendarReadabilityTest {
     }
 
     private fun week(v: CalendarView = CalendarView.WEEK) {
-        compose.onNodeWithTag("view-${v.name}").performScrollTo().performClick()
+        compose.onNodeWithTag("view-${v.name}").scrollIntoView().performClick()
         compose.waitForIdle()
     }
 
@@ -155,7 +157,7 @@ class CalendarReadabilityTest {
         show(fontScale)
         week()
         val before = compose.onNodeWithTag("hour-9", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-        compose.onNodeWithTag("event-f").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("event-f").scrollIntoView().assertIsDisplayed()
         val after = compose.onNodeWithTag("hour-9", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("the hour gutter moved sideways: $before -> $after", abs((after.left - before.left).value) < 0.5f)
     }
@@ -190,6 +192,27 @@ class CalendarReadabilityTest {
         compose.onNodeWithTag("hour-6", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("hour-4", useUnmergedTree = true).assertIsNotDisplayed()
     }
+
+    /** A new view starts at its first day: Week never keeps Work week's sideways scroll to Friday. */
+    private fun aNewViewStartsAtItsFirstDay(fontScale: Float) {
+        show(fontScale)
+        fun mondayLeft() = compose.onNodeWithTag("event-m").assertExists().getUnclippedBoundsInRoot().left
+        week()
+        val fresh = mondayLeft()
+        week(CalendarView.WORK_WEEK)
+        val workWeek = mondayLeft()
+        compose.onNodeWithTag("event-f").scrollIntoView().assertIsDisplayed()
+        assertTrue("Work week did not scroll sideways to Friday", mondayLeft() < workWeek - 1.dp)
+        week()
+        val back = mondayLeft()
+        assertTrue("Week reopened scrolled sideways: Monday at $back, fresh at $fresh", abs((back - fresh).value) < 0.5f)
+    }
+
+    @Test
+    fun aNewViewStartsAtItsFirstDayAtOneAndAHalf() = aNewViewStartsAtItsFirstDay(1.5f)
+
+    @Test
+    fun aNewViewStartsAtItsFirstDayAtDouble() = aNewViewStartsAtItsFirstDay(2.0f)
 
     /** At 1x on 360 dp the five segments fit without scrolling, Month's start included. */
     @Test
