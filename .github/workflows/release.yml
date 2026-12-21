@@ -17,6 +17,8 @@ concurrency:
 env:
   EXPECTED_APP_ID: org.kysecurity.calendar
   BUILD_TOOLS_VERSION: 36.0.0
+  BUNDLETOOL_VERSION: 1.18.3
+  BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
 
 jobs:
   validate-and-build:
@@ -80,11 +82,17 @@ jobs:
             exit 1
           fi
 
-          # Ensure versionCode strictly increases and versionName does not go down vs latest release / prior v* tags.
+          # Only strict vX.Y.Z(.W) tags count; normalize 3-part versions to 4-part (0.1.2 == 0.1.2.0).
           python3 - "${VERSION}" "${version_code}" <<'PY'
           import re, subprocess, sys
 
-          cur_ver = tuple(int(p) for p in sys.argv[1].split('.'))
+          def norm_ver(s):
+              parts = [int(p) for p in s.split('.')]
+              if len(parts) == 3:
+                  parts.append(0)
+              return tuple(parts)
+
+          cur_ver = norm_ver(sys.argv[1])
           cur_code = int(sys.argv[2])
 
           tags_raw = subprocess.check_output(['git', 'tag', '-l', 'v*'], text=True).splitlines()
@@ -93,10 +101,10 @@ jobs:
           for t in tags_raw:
               m = semver_re.match(t.strip())
               if m:
-                  prior.append((tuple(int(p) for p in m.group(1).split('.')), t.strip()))
+                  prior.append((norm_ver(m.group(1)), t.strip()))
 
           if not prior:
-              print(f"No prior v* tags found; allowing initial release v{sys.argv[1]} (versionCode={cur_code}).")
+              print(f"No prior strict v* tags found; allowing initial release v{sys.argv[1]} (versionCode={cur_code}).")
               sys.exit(0)
 
           prior.sort(key=lambda item: item[0])
@@ -104,6 +112,11 @@ jobs:
           if cur_ver < latest_ver:
               raise SystemExit(
                   f"Release version {sys.argv[1]} goes backwards from latest release {latest_tag}."
+              )
+          if any(ver == cur_ver for ver, _ in prior):
+              same = [t for ver, t in prior if ver == cur_ver]
+              raise SystemExit(
+                  f"Release version {sys.argv[1]} is equivalent to existing release tag(s): {same}."
               )
 
           max_code = -1
@@ -122,7 +135,7 @@ jobs:
               raise SystemExit(
                   f"versionCode {cur_code} does not exceed previous maximum {max_code} (at {max_code_tag})."
               )
-          print(f"Monotonic check passed: v{sys.argv[1]} >= {latest_tag}, versionCode {cur_code} > {max_code}.")
+          print(f"Monotonic check passed: v{sys.argv[1]} > {latest_tag}, versionCode {cur_code} > {max_code}.")
           PY
 
           tag="v${VERSION}"
@@ -192,11 +205,6 @@ jobs:
               exit 1
             fi
           done
-          for apk in app/build/outputs/apk/*/release/*.apk; do
-            libs=$(unzip -Z1 "$apk" | grep '^lib/' || true)
-            echo "$libs" | grep -qx 'lib/arm64-v8a/libgojni.so' || { echo "$apk lacks the Go core: $libs" >&2; exit 1; }
-            if echo "$libs" | grep -v '^lib/arm64-v8a/'; then echo "$apk carries another ABI" >&2; exit 1; fi
-          done
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
@@ -206,14 +214,20 @@ jobs:
           assert len(apks) == 2, f'expected 2 Krotri APKs (github, fdroid), got {apks}'
           for bundle in bundles:
               with ZipFile(bundle) as archive:
-                  libs = [p for p in archive.namelist() if p.startswith('base/lib/')]
-                  assert 'base/lib/arm64-v8a/libgojni.so' in libs, f'{bundle} missing libgojni.so: {libs}'
-                  bad_abi = [p for p in libs if not p.startswith('base/lib/arm64-v8a/')]
-                  assert not bad_abi, f'{bundle} unexpected ABI native libs: {bad_abi}'
-          for artifact in bundles + apks:
-              with ZipFile(artifact) as archive:
-                  fixtures = [p for p in archive.namelist() if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
-                  assert not fixtures, f'{artifact} carries test certificate fixtures: {fixtures}'
+                  names = archive.namelist()
+                  assert len(names) == len(set(names)), f'{bundle} has duplicate ZIP entries'
+                  so_files = [p for p in names if p.endswith('.so') or '/lib/' in f'/{p}']
+                  assert so_files == ['base/lib/arm64-v8a/libgojni.so'], f'{bundle} unexpected native libs: {so_files}'
+                  fixtures = [p for p in names if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+                  assert not fixtures, f'{bundle} carries test certificate fixtures: {fixtures}'
+          for apk in apks:
+              with ZipFile(apk) as archive:
+                  names = archive.namelist()
+                  assert len(names) == len(set(names)), f'{apk} has duplicate ZIP entries'
+                  so_files = [p for p in names if p.endswith('.so') or '/lib/' in f'/{p}']
+                  assert so_files == ['lib/arm64-v8a/libgojni.so'], f'{apk} unexpected native libs: {so_files}'
+                  fixtures = [p for p in names if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+                  assert not fixtures, f'{apk} carries test certificate fixtures: {fixtures}'
           PY
       - name: Stage unsigned artifacts and checksums
         env:
@@ -258,7 +272,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Ensure pinned Android build-tools
+      - name: Ensure pinned Android build-tools and bundletool
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -266,11 +280,18 @@ jobs:
           if [ ! -d "${bt_dir}" ]; then
             sdkmanager="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
             test -x "${sdkmanager}"
-            yes | "${sdkmanager}" --install "build-tools;${BUILD_TOOLS_VERSION}" >/dev/null
+            # Avoid `yes | ...` under pipefail (SIGPIPE 141); check sdkmanager's own exit code.
+            printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "${sdkmanager}" --install "build-tools;${BUILD_TOOLS_VERSION}" >/dev/null
           fi
           for tool in aapt2 zipalign apksigner; do
             test -x "${bt_dir}/${tool}"
           done
+
+          bundletool_jar="${RUNNER_TEMP}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+          curl -fsSL \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar" \
+            -o "${bundletool_jar}"
+          printf '%s  %s\n' "${BUNDLETOOL_SHA256}" "${bundletool_jar}" | sha256sum -c -
       - name: Verify main ancestry, expected cert pin, and unsigned artifacts before loading key
         id: precheck
         env:
@@ -312,153 +333,140 @@ jobs:
           fi
           echo "expected_cert_sha256=${expected_sha256}" >> "$GITHUB_OUTPUT"
 
-          # Verify exact artifact set, checksums, manifest identity, non-debuggable, ABI, and fixtures.
+          # Self-contained pre-signing verifier (runs zero repository code; also testable against fixtures).
           bt_dir="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/${BUILD_TOOLS_VERSION}"
-          python3 - "${TAG}" "${VERSION}" "${VERSION_CODE}" "${EXPECTED_APP_ID}" "${bt_dir}/aapt2" <<'PY'
-          import os, re, subprocess, sys
+          bundletool_jar="${RUNNER_TEMP}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+          python3 - \
+            unsigned-dist \
+            "${TAG}" \
+            "${VERSION}" \
+            "${VERSION_CODE}" \
+            "${EXPECTED_APP_ID}" \
+            "${bt_dir}/aapt2" \
+            "${bundletool_jar}" <<'PY'
+          import hashlib, re, subprocess, sys, xml.etree.ElementTree as ET
           from pathlib import Path
           from zipfile import ZipFile
 
-          tag, version, version_code, app_id, aapt2 = sys.argv[1:6]
-          dist = Path('unsigned-dist')
-          expected_artifacts = [
-              f'krotri-calendar-{tag}-play-unsigned.aab',
-              f'krotri-calendar-{tag}-github-unsigned.apk',
-              f'krotri-calendar-{tag}-fdroid-unsigned.apk',
-          ]
-          expected_files = sorted(expected_artifacts + ['UNSIGNED_SHA256SUMS.txt'])
-          actual_entries = sorted(p.name for p in dist.iterdir())
-          if actual_entries != expected_files:
-              raise SystemExit(f'Unexpected files in unsigned-dist: {actual_entries} != {expected_files}')
-          for name in expected_files:
-              p = dist / name
-              if p.is_symlink() or not p.is_file():
-                  raise SystemExit(f'Expected regular file in unsigned-dist: {p}')
+          ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
+          FIXTURE_SUFFIXES = {'.pem', '.key', '.crt', '.p12', '.jks'}
 
-          # Verify UNSIGNED_SHA256SUMS.txt lists only the three expected artifacts and passes sha256sum -c.
-          sum_lines = [ln for ln in (dist / 'UNSIGNED_SHA256SUMS.txt').read_text().splitlines() if ln.strip()]
-          sum_files = sorted(ln.split(None, 1)[1].lstrip('*') for ln in sum_lines)
-          if sum_files != sorted(expected_artifacts):
-              raise SystemExit(f'UNSIGNED_SHA256SUMS.txt file mismatch: {sum_files}')
-          subprocess.run(['sha256sum', '-c', 'UNSIGNED_SHA256SUMS.txt'], cwd=dist, check=True)
+          def parse_bool_or_int(raw):
+              if raw is None:
+                  return False
+              s = raw.strip().lower()
+              if s in ('', 'false'):
+                  return False
+              if s == 'true':
+                  return True
+              try:
+                  return int(s, 0) != 0
+              except ValueError:
+                  raise SystemExit(f'Unrecognized debuggable attribute value: {raw!r}')
 
-          # Check APKs via pinned aapt2 + zip inspection.
-          for channel in ('github', 'fdroid'):
-              apk = dist / f'krotri-calendar-{tag}-{channel}-unsigned.apk'
-              badging = subprocess.check_output([aapt2, 'dump', 'badging', str(apk)], text=True)
-              m = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
-              if not m:
-                  raise SystemExit(f'Cannot parse aapt2 badging package header for {apk}')
-              if m.group(1) != app_id or m.group(2) != version_code or m.group(3) != version:
+          def check_zip_common(path: Path, expected_so, allowed_top_levels=None):
+              with ZipFile(path) as zf:
+                  names = zf.namelist()
+                  if len(names) != len(set(names)):
+                      seen = set()
+                      dups = sorted({n for n in names if n in seen or seen.add(n)})
+                      raise SystemExit(f'{path} contains duplicate ZIP entries: {dups}')
+                  if allowed_top_levels is not None:
+                      top_levels = {n.split('/', 1)[0] for n in names}
+                      unexpected_tops = sorted(top_levels - allowed_top_levels)
+                      if unexpected_tops:
+                          raise SystemExit(f'{path} contains unexpected top-level modules/entries: {unexpected_tops}')
+                  native_entries = [
+                      n for n in names
+                      if not n.endswith('/') and (n.endswith('.so') or '/lib/' in f'/{n}')
+                  ]
+                  if native_entries != expected_so:
+                      raise SystemExit(f'{path} unexpected native library entries: {native_entries} != {expected_so}')
+                  fixtures = [n for n in names if Path(n).suffix.lower() in FIXTURE_SUFFIXES]
+                  if fixtures:
+                      raise SystemExit(f'{path} carries test certificate fixtures: {fixtures}')
+
+          def verify_unsigned_dist(dist: Path, tag: str, version: str, version_code: str, app_id: str, aapt2: str, bundletool_jar: str):
+              expected_artifacts = [
+                  f'krotri-calendar-{tag}-play-unsigned.aab',
+                  f'krotri-calendar-{tag}-github-unsigned.apk',
+                  f'krotri-calendar-{tag}-fdroid-unsigned.apk',
+              ]
+              expected_files = sorted(expected_artifacts + ['UNSIGNED_SHA256SUMS.txt'])
+              actual_entries = sorted(p.name for p in dist.iterdir())
+              if actual_entries != expected_files:
+                  raise SystemExit(f'Unexpected files in {dist}: {actual_entries} != {expected_files}')
+              for name in expected_files:
+                  p = dist / name
+                  if p.is_symlink() or not p.is_file():
+                      raise SystemExit(f'Expected regular file in {dist}: {p}')
+
+              sum_lines = [ln for ln in (dist / 'UNSIGNED_SHA256SUMS.txt').read_text().splitlines() if ln.strip()]
+              recorded = {}
+              for ln in sum_lines:
+                  digest, fname = ln.split(None, 1)
+                  recorded[fname.lstrip('*')] = digest.lower()
+              if sorted(recorded.keys()) != sorted(expected_artifacts):
+                  raise SystemExit(f'UNSIGNED_SHA256SUMS.txt file mismatch: {sorted(recorded.keys())}')
+              for fname, expected_digest in recorded.items():
+                  actual_digest = hashlib.sha256((dist / fname).read_bytes()).hexdigest()
+                  if actual_digest != expected_digest:
+                      raise SystemExit(f'Checksum mismatch for {fname}: {actual_digest} != {expected_digest}')
+
+              # Verify APKs via pinned aapt2 + full ZIP inspection.
+              for channel in ('github', 'fdroid'):
+                  apk = dist / f'krotri-calendar-{tag}-{channel}-unsigned.apk'
+                  check_zip_common(apk, expected_so=['lib/arm64-v8a/libgojni.so'])
+                  badging = subprocess.check_output([aapt2, 'dump', 'badging', str(apk)], text=True)
+                  m = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
+                  if not m:
+                      raise SystemExit(f'Cannot parse aapt2 badging package header for {apk}')
+                  if m.group(1) != app_id or m.group(2) != version_code or m.group(3) != version:
+                      raise SystemExit(
+                          f'{apk} manifest mismatch: got ({m.group(1)}, {m.group(2)}, {m.group(3)}), '
+                          f'expected ({app_id}, {version_code}, {version})'
+                      )
+                  if re.search(r'^application-debuggable\b', badging, re.M):
+                      raise SystemExit(f'{apk} is marked debuggable in badging')
+                  xmltree = subprocess.check_output([aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', str(apk)], text=True)
+                  for dm in re.finditer(r'android:debuggable\([^)]*\)=\(type 0x[0-9a-fA-F]+\)([^\s]+)', xmltree):
+                      if parse_bool_or_int(dm.group(1)):
+                          raise SystemExit(f'{apk} has android:debuggable enabled ({dm.group(1)})')
+
+              # Verify Play AAB via pinned Google bundletool dump manifest + full ZIP inspection.
+              aab = dist / f'krotri-calendar-{tag}-play-unsigned.aab'
+              check_zip_common(
+                  aab,
+                  expected_so=['base/lib/arm64-v8a/libgojni.so'],
+                  allowed_top_levels={'BundleConfig.pb', 'BUNDLE-METADATA', 'base'},
+              )
+              manifest_xml = subprocess.check_output(
+                  ['java', '-jar', bundletool_jar, 'dump', 'manifest', '--bundle', str(aab)],
+                  text=True,
+              )
+              root = ET.fromstring(manifest_xml)
+              if root.tag != 'manifest':
+                  raise SystemExit(f'{aab} root manifest tag is {root.tag!r}, expected manifest')
+              found_pkg = root.attrib.get('package')
+              found_vc = root.attrib.get(f'{ANDROID_NS}versionCode')
+              found_vn = root.attrib.get(f'{ANDROID_NS}versionName')
+              if found_pkg != app_id or found_vc != version_code or found_vn != version:
                   raise SystemExit(
-                      f'{apk} manifest mismatch: got ({m.group(1)}, {m.group(2)}, {m.group(3)}), '
+                      f'{aab} manifest mismatch: got ({found_pkg}, {found_vc}, {found_vn}), '
                       f'expected ({app_id}, {version_code}, {version})'
                   )
-              if re.search(r'^application-debuggable\b', badging, re.M):
-                  raise SystemExit(f'{apk} is marked debuggable')
-              xmltree = subprocess.check_output([aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', str(apk)], text=True)
-              if re.search(r'android:debuggable\([^)]*\)=\(type 0x12\)0x(?!0+$)[0-9a-fA-F]+', xmltree):
-                  raise SystemExit(f'{apk} has android:debuggable=true in AndroidManifest.xml')
-              with ZipFile(apk) as zf:
-                  names = zf.namelist()
-                  libs = [n for n in names if n.startswith('lib/')]
-                  if libs != ['lib/arm64-v8a/libgojni.so']:
-                      raise SystemExit(f'{apk} unexpected native libs: {libs}')
-                  fixtures = [n for n in names if Path(n).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
-                  if fixtures:
-                      raise SystemExit(f'{apk} carries test certificate fixtures: {fixtures}')
+              apps = root.findall('application')
+              if len(apps) != 1:
+                  raise SystemExit(f'{aab} expected exactly 1 <application> element, found {len(apps)}')
+              if parse_bool_or_int(apps[0].attrib.get(f'{ANDROID_NS}debuggable')):
+                  raise SystemExit(f'{aab} has android:debuggable enabled')
+              print(f'Verified all 3 unsigned artifacts: {app_id} {version} ({version_code}), arm64-v8a only, non-debuggable.')
 
-          # Check Play AAB proto AndroidManifest.xml + zip inspection.
-          def read_varint(buf, i):
-              shift = val = 0
-              while True:
-                  b = buf[i]; i += 1
-                  val |= (b & 0x7f) << shift
-                  if not (b & 0x80):
-                      return val, i
-                  shift += 7
-
-          def iter_fields(buf):
-              i = 0
-              n = len(buf)
-              while i < n:
-                  t, i = read_varint(buf, i)
-                  f, w = t >> 3, t & 7
-                  if w == 0:
-                      v, i = read_varint(buf, i); yield f, w, v
-                  elif w == 1:
-                      yield f, w, buf[i:i+8]; i += 8
-                  elif w == 2:
-                      ln, i = read_varint(buf, i); yield f, w, buf[i:i+ln]; i += ln
-                  elif w == 5:
-                      yield f, w, buf[i:i+4]; i += 4
-                  else:
-                      raise ValueError(f'Unsupported protobuf wire type {w}')
-
-          def parse_xml_attr(buf):
-              name = value = ''
-              compiled_bool = None
-              for f, w, v in iter_fields(buf):
-                  if f == 2 and w == 2: name = v.decode('utf-8', 'replace')
-                  elif f == 3 and w == 2: value = v.decode('utf-8', 'replace')
-                  elif f == 6 and w == 2:
-                      for pf, pw, pv in iter_fields(v):
-                          if pf == 7 and pw == 2:
-                              for qf, qw, qv in iter_fields(pv):
-                                  if qf == 8 and qw == 0:
-                                      compiled_bool = (qv != 0)
-              return name, value, compiled_bool
-
-          aab = dist / f'krotri-calendar-{tag}-play-unsigned.aab'
-          with ZipFile(aab) as zf:
-              names = zf.namelist()
-              libs = [n for n in names if n.startswith('base/lib/')]
-              if libs != ['base/lib/arm64-v8a/libgojni.so']:
-                  raise SystemExit(f'{aab} unexpected native libs: {libs}')
-              fixtures = [n for n in names if Path(n).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
-              if fixtures:
-                  raise SystemExit(f'{aab} carries test certificate fixtures: {fixtures}')
-              manifest_raw = zf.read('base/manifest/AndroidManifest.xml')
-
-          found_pkg = found_vc = found_vn = None
-          debuggable = False
-          for f, w, v in iter_fields(manifest_raw):
-              if f == 1 and w == 2:
-                  el_name = ''
-                  attrs = []
-                  children = []
-                  for ef, ew, ev in iter_fields(v):
-                      if ef == 3 and ew == 2: el_name = ev.decode('utf-8', 'replace')
-                      elif ef == 4 and ew == 2: attrs.append(parse_xml_attr(ev))
-                      elif ef == 5 and ew == 2: children.append(ev)
-                  if el_name != 'manifest':
-                      raise SystemExit(f'{aab} root manifest element is {el_name!r}, expected manifest')
-                  for name, val, _ in attrs:
-                      if name == 'package': found_pkg = val
-                      elif name == 'versionCode': found_vc = val
-                      elif name == 'versionName': found_vn = val
-                  for ch in children:
-                      for cf, cw, cv in iter_fields(ch):
-                          if cf == 1 and cw == 2:
-                              cel = ''
-                              cattrs = []
-                              for sf, sw, sv in iter_fields(cv):
-                                  if sf == 3 and sw == 2: cel = sv.decode('utf-8', 'replace')
-                                  elif sf == 4 and sw == 2: cattrs.append(parse_xml_attr(sv))
-                              if cel == 'application':
-                                  for name, val, cbool in cattrs:
-                                      if name == 'debuggable' and (val.lower() == 'true' or cbool is True):
-                                          debuggable = True
-          if found_pkg != app_id or found_vc != version_code or found_vn != version:
-              raise SystemExit(
-                  f'{aab} manifest mismatch: got ({found_pkg}, {found_vc}, {found_vn}), '
-                  f'expected ({app_id}, {version_code}, {version})'
-              )
-          if debuggable:
-              raise SystemExit(f'{aab} has android:debuggable=true')
-          print(f'Verified all 3 unsigned artifacts: {app_id} {version} ({version_code}), arm64-v8a only, non-debuggable.')
+          verify_unsigned_dist(
+              Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+          )
           PY
-      - name: Sign Play bundle and GitHub/F-Droid APKs and verify certificate fingerprint
+      - name: Sign Play bundle and GitHub/F-Droid APKs and verify signatures and certificate fingerprint
         env:
           TAG: ${{ needs.validate-and-build.outputs.tag }}
           EXPECTED_CERT_SHA256: ${{ steps.precheck.outputs.expected_cert_sha256 }}
@@ -501,13 +509,50 @@ jobs:
             -digestalg SHA-256 \
             "${aab_out}" \
             "${KY_RELEASE_KEY_ALIAS}"
-          # Self-signed Android keys fail jarsigner -strict; match exact 'jar verified.' line and check cert SHA-256.
-          jarsigner -verify "${aab_out}" | grep -x 'jar verified.'
-          aab_fps=$(keytool -printcert -jarfile "${aab_out}" | awk '/SHA256:/ {gsub(/:/,"",$2); print tolower($2)}')
-          if [ "$(printf '%s\n' "${aab_fps}" | awk 'NF' | wc -l)" -ne 1 ] || [ "${aab_fps}" != "${EXPECTED_CERT_SHA256}" ]; then
-            echo "Signed AAB certificate SHA-256 '${aab_fps}' does not match expected '${EXPECTED_CERT_SHA256}'." >&2
-            exit 1
-          fi
+
+          # Verify AAB signature without -strict (self-signed key), reject any unsigned entry, and check cert SHA-256.
+          python3 - "${aab_out}" "${EXPECTED_CERT_SHA256}" <<'PY'
+          import re, subprocess, sys
+          from zipfile import ZipFile
+
+          aab_path, expected_fp = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output(['jarsigner', '-verify', '-verbose', aab_path], text=True)
+          lines = out.splitlines()
+          if 'jar verified.' not in [ln.strip() for ln in lines]:
+              raise SystemExit(f'{aab_path} did not report jar verified.')
+          if any('unsigned entries' in ln.lower() or '? = unsigned entry' in ln.lower() for ln in lines):
+              raise SystemExit(f'{aab_path} contains unsigned entries!')
+
+          with ZipFile(aab_path) as zf:
+              names = zf.namelist()
+              if len(names) != len(set(names)):
+                  raise SystemExit(f'Signed {aab_path} contains duplicate ZIP entries')
+              required_signed = {
+                  n for n in names
+                  if not n.endswith('/') and not n.startswith('META-INF/')
+              }
+
+          verified_entries = set()
+          for ln in lines:
+              m = re.match(r'^([a-zA-Z? ]{6})\s+\d+\s+[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+\d{4}\s+(.+)$', ln)
+              if not m:
+                  continue
+              flags, entry = m.group(1), m.group(2)
+              if '?' in flags:
+                  raise SystemExit(f'{aab_path} has unsigned entry: {entry}')
+              if 's' in flags and 'm' in flags:
+                  verified_entries.add(entry)
+
+          missing = sorted(required_signed - verified_entries)
+          if missing:
+              raise SystemExit(f'{aab_path} has entries not verified as signed+manifested: {missing}')
+
+          cert_out = subprocess.check_output(['keytool', '-printcert', '-jarfile', aab_path], text=True)
+          fps = [m.group(1).replace(':', '').lower() for m in re.finditer(r'SHA256:\s*([0-9A-Fa-f:]+)', cert_out)]
+          if fps != [expected_fp]:
+              raise SystemExit(f'{aab_path} certificate SHA-256 mismatch: {fps} != [{expected_fp}]')
+          print(f'Verified {aab_path}: {len(required_signed)} entries signed, 0 unsigned, cert SHA-256 matched.')
+          PY
 
           for channel in github fdroid; do
             unsigned_apk="unsigned-dist/krotri-calendar-${TAG}-${channel}-unsigned.apk"
@@ -543,7 +588,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.1.0
         with:
           subject-path: release-dist/*
-      - name: Create tag, stage draft release, verify assets, and publish
+      - name: Create tag, stage draft release, verify asset digests, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate-and-build.outputs.tag }}
@@ -578,32 +623,62 @@ jobs:
             exit 1
           fi
 
-          # Create a draft release bound to the verified tag, upload assets, verify them via API, then publish.
+          # Create a draft release bound to the verified tag, capture its exact ID, upload, verify digests/state, then publish.
           gh release create "${TAG}" \
             --repo "${REPO}" \
             --verify-tag \
             --draft \
             --title "Krotri Calendar ${TAG}" \
             --generate-notes
+          release_id=$(gh release view "${TAG}" --repo "${REPO}" --json databaseId --jq '.databaseId')
+          if ! [[ "${release_id}" =~ ^[0-9]+$ ]]; then
+            echo "Cannot determine numeric release ID for draft release ${TAG}." >&2
+            exit 1
+          fi
+
           gh release upload "${TAG}" release-dist/* --repo "${REPO}"
 
-          gh api "repos/${REPO}/releases?per_page=30" > "${RUNNER_TEMP}/releases.json"
-          release_id=$(python3 - "${RUNNER_TEMP}/releases.json" "${TAG}" release-dist <<'PY'
-          import json, sys
+          gh api "repos/${REPO}/releases/${release_id}" > "${RUNNER_TEMP}/draft-release.json"
+          python3 - "${RUNNER_TEMP}/draft-release.json" "${TAG}" release-dist <<'PY'
+          import hashlib, json, sys
           from pathlib import Path
 
-          releases = json.loads(Path(sys.argv[1]).read_text())
+          rel = json.loads(Path(sys.argv[1]).read_text())
           tag = sys.argv[2]
           dist = Path(sys.argv[3])
-          matches = [r for r in releases if r.get('tag_name') == tag and r.get('draft') is True]
-          if len(matches) != 1:
-              raise SystemExit(f'Expected exactly 1 draft release for {tag}, found {len(matches)}')
-          rel = matches[0]
-          expected = {p.name: p.stat().st_size for p in sorted(dist.iterdir()) if p.is_file()}
-          actual = {a['name']: a['size'] for a in rel.get('assets', [])}
-          if actual != expected:
-              raise SystemExit(f'Draft release assets mismatch: actual={actual} expected={expected}')
-          print(rel['id'])
+          if rel.get('draft') is not True:
+              raise SystemExit(f"Expected draft release before publish, got draft={rel.get('draft')}")
+          if rel.get('tag_name') != tag:
+              raise SystemExit(f"Draft release tag mismatch: {rel.get('tag_name')} != {tag}")
+
+          expected_names = sorted([
+              f'krotri-calendar-{tag}-play.aab',
+              f'krotri-calendar-{tag}-github.apk',
+              f'krotri-calendar-{tag}-fdroid.apk',
+              'SHA256SUMS.txt',
+          ])
+          expected = {}
+          for name in expected_names:
+              p = dist / name
+              if not p.is_file():
+                  raise SystemExit(f'Missing local release asset {p}')
+              data = p.read_bytes()
+              expected[name] = (len(data), f'sha256:{hashlib.sha256(data).hexdigest()}')
+
+          assets = rel.get('assets', [])
+          actual_names = sorted(a['name'] for a in assets)
+          if actual_names != expected_names:
+              raise SystemExit(f'Draft release asset names mismatch: {actual_names} != {expected_names}')
+          for asset in assets:
+              name = asset['name']
+              if asset.get('state') != 'uploaded':
+                  raise SystemExit(f"Asset {name} state is {asset.get('state')!r}, expected 'uploaded'")
+              exp_size, exp_digest = expected[name]
+              if asset.get('size') != exp_size:
+                  raise SystemExit(f"Asset {name} size {asset.get('size')} != {exp_size}")
+              if asset.get('digest') != exp_digest:
+                  raise SystemExit(f"Asset {name} digest {asset.get('digest')!r} != {exp_digest!r}")
+          print(f'Verified all 4 draft release assets (state=uploaded, exact sizes and sha256 digests).')
           PY
-          )
+
           gh api -X PATCH "repos/${REPO}/releases/${release_id}" -F draft=false >/dev/null

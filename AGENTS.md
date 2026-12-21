@@ -121,12 +121,13 @@ calendar provider.
   uploads and verifies asset names/sizes, and finally publishes the draft (`kyFdroid` is built and
   signed by the main F-Droid repository and is not published by this workflow).
   - **Halfway recovery (if `sign-and-publish` fails after creating the tag or draft release):**
-    do **not** manually publish a partial draft release or overwrite an existing published tag.
-    If the release is still a draft (unpublished) and no artifacts were distributed, delete the
-    unfinished draft release and delete the unpublished `refs/tags/v<version>` tag, fix the
-    underlying failure, and re-dispatch `release.yml` from `main`. If the tag or any asset was
-    already published publicly, leave it immutable and bump `versionCode` + `versionName` on
-    `main` for a fresh release.
+    once `refs/tags/v<version>` is created, it is public on GitHub. **Never** publish a partial
+    draft release. The release coordinator decides recovery:
+    1. If no release was published and nobody could have used the tag yet, the unfinished draft
+       release and `refs/tags/v<version>` may be deleted **once**, the underlying failure fixed,
+       and `release.yml` re-dispatched from `main`.
+    2. Otherwise (if the release was published or the tag may already have been observed/consumed),
+       leave the tag immutable and bump `versionCode` + `versionName` on `main` for a new release.
   - Local release builds can still optionally pass `KY_RELEASE_STORE_FILE` et al. via
     `signingConfigs.release`. Store listing, Data Safety, and reviewer qualification notes live in
     `docs/play-store/` and `fastlane/metadata/android/en-US/`.
