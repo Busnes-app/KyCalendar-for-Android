@@ -29,8 +29,8 @@ internal object TextBreaks {
 
 /**
  * How the calendar's text last laid out, by key, so Compose tests can check readability at every
- * font scale (no mid-word breaks, nothing clipped). Recording is a map write; nothing reads it in
- * the app.
+ * font scale (no mid-word breaks, nothing clipped). Only a test turns [recording] on; off, the
+ * default in the app, [record] keeps nothing, so the map never grows over a session.
  */
 internal object CalendarTextMetrics {
     data class Layout(
@@ -44,7 +44,15 @@ internal object CalendarTextMetrics {
 
     private val layouts = ConcurrentHashMap<String, Layout>()
 
+    @Volatile
+    var recording = false
+        set(on) {
+            field = on
+            if (!on) layouts.clear()
+        }
+
     fun record(key: String, text: String, r: TextLayoutResult) {
+        if (!recording) return
         val ellipsized = (0 until r.lineCount).any { r.isLineEllipsized(it) }
         layouts[key] = Layout(
             text = text,

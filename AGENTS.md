@@ -149,7 +149,8 @@ calendar provider.
     hour of an earlier event on a visible day.
   - Wrapped text goes through `ui/CalendarText.kt` `WordSafeText`: it breaks only between words
     (`TextBreaks`) and otherwise shows one ellipsized line. `CalendarTextMetrics` records each
-    layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0).
+    layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0) only while a
+    test turns `recording` on; the app never records.
 - **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
   commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
   gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never
