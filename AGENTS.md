@@ -100,16 +100,37 @@ calendar provider.
     one database per account; it never holds opened content. Schemas are committed in
     `app/schemas/`. `RoomLocalStoreTest` (instrumented) holds it to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
-- **Release signing & store metadata:** `.github/workflows/release.yml` builds signed Krotri
-  artifacts (`krotriPlay` AAB, `krotriGithub` APK, and `krotriFdroid` APK for our own F-Droid repo)
-  on `v*` tags in the `release` environment via env-backed `signingConfigs.release`
-  (`KY_RELEASE_STORE_FILE`, `KY_RELEASE_STORE_PASSWORD`, `KY_RELEASE_KEY_ALIAS`,
-  `KY_RELEASE_KEY_PASSWORD`), running `checkGoCorePin`, `checkExportedComponents*Release`,
-  `arm64-v8a/libgojni.so`-only ABI checks and fixture scans across both the `.aab` and APKs, and
-  zero-Google checks (`kyFdroid` is built and signed by the main F-Droid repository and is not
-  published by this workflow). Unsigned PR builds omit `KY_RELEASE_STORE_FILE`. Store listing,
-  Data Safety, and reviewer qualification notes live in `docs/play-store/` and
-  `fastlane/metadata/android/en-US/`.
+- **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
+  `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
+  protected by `concurrency: release`). The unsigned `validate-and-build` job checks out the exact
+  dispatched commit (`github.sha`), verifies `github.sha` is on `main`, checks `version` equals
+  `app/build.gradle.kts`'s `versionName`, verifies `versionCode` strictly exceeds and `versionName`
+  does not decrease below previous `v*` releases, confirms tag/release `v<version>` does not exist,
+  builds unsigned Krotri artifacts (`krotriPlay` AAB, `krotriGithub` APK, and `krotriFdroid` APK
+  for our own F-Droid repo), and runs `checkGoCorePin`, `checkExportedComponents*Release`,
+  zero-Google, `arm64-v8a`-only, and fixture checks. The separate `sign-and-publish` job runs in
+  `environment: release` with no repository checkout and pinned Android `build-tools` (`36.0.0`):
+  before loading any key it re-checks `main` ancestry, reads the expected signing certificate
+  SHA-256 from `gradle/release-signing-cert-sha256.txt` at `github.sha` (failing closed if unset),
+  and inspects the exact 3 unsigned artifacts (`applicationId`, `versionName`, `versionCode`,
+  non-debuggable, `arm64-v8a` only, no fixtures, checksums). It then verifies the keystore
+  certificate SHA-256 before signing, signs AAB (`jarsigner` + `jar verified.`) and APKs
+  (`zipalign -P 16` + `apksigner`), verifies the certificate SHA-256 on every signed file, attests
+  provenance for `github.sha`, re-checks `main` ancestry, creates `refs/tags/v<version>` at
+  `github.sha` via the Git Refs API and reads it back, creates a draft release (`--verify-tag --draft`),
+  uploads and verifies asset names/sizes, and finally publishes the draft (`kyFdroid` is built and
+  signed by the main F-Droid repository and is not published by this workflow).
+  - **Halfway recovery (if `sign-and-publish` fails after creating the tag or draft release):**
+    once `refs/tags/v<version>` is created, it is public on GitHub. **Never** publish a partial
+    draft release. The release coordinator decides recovery:
+    1. If no release was published and nobody could have used the tag yet, the unfinished draft
+       release and `refs/tags/v<version>` may be deleted **once**, the underlying failure fixed,
+       and `release.yml` re-dispatched from `main`.
+    2. Otherwise (if the release was published or the tag may already have been observed/consumed),
+       leave the tag immutable and bump `versionCode` + `versionName` on `main` for a new release.
+  - Local release builds can still optionally pass `KY_RELEASE_STORE_FILE` et al. via
+    `signingConfigs.release`. Store listing, Data Safety, and reviewer qualification notes live in
+    `docs/play-store/` and `fastlane/metadata/android/en-US/`.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
   commit, then reruns that task list with an empty `GRADLE_USER_HOME`: a warm cache hides BOM and
