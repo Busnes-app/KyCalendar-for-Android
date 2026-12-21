@@ -145,8 +145,8 @@ calendar provider.
   - Time grids size the hour gutter to the widest measured label, scale the hour height with the
     font, and keep day columns at least 44 dp × font scale. Beyond that only the days and their
     headings scroll sideways (one shared scroll state, reset when the view changes); the hour
-    gutter stays put. Day headings stack the weekday over the date. A grid opens at `CalendarLayout.openingMinute`: 8 AM, or the
-    hour of an earlier event on a visible day.
+    gutter stays put. Day headings stack the weekday over the date. A grid opens at
+    `CalendarLayout.openingMinute`: 8 AM, or the hour of an earlier event on a visible day.
   - Wrapped text goes through `ui/CalendarText.kt` `WordSafeText`: it breaks only between words
     (`TextBreaks`) and otherwise shows one ellipsized line. `CalendarTextMetrics` records each
     layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0) only while a
