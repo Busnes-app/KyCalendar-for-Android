@@ -42,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,6 +61,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
@@ -77,10 +77,14 @@ import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
 
-/** The four views of design §1.1. The agenda is the primary accessible view (§10). */
+/**
+ * The views of design §1.1, in picker order, plus the work week (Monday to Friday, owner
+ * 2026-12-21). The agenda is the primary accessible view (§10).
+ */
 enum class CalendarView(val label: Int) {
     MONTH(R.string.view_month),
     WEEK(R.string.view_week),
+    WORK_WEEK(R.string.view_work_week),
     DAY(R.string.view_day),
     AGENDA(R.string.view_agenda),
 }
@@ -90,13 +94,20 @@ internal fun step(view: CalendarView, anchor: LocalDate, forward: Boolean): Loca
     val n = if (forward) 1L else -1L
     return when (view) {
         CalendarView.MONTH -> anchor.plusMonths(n)
-        CalendarView.WEEK -> anchor.plusWeeks(n)
+        CalendarView.WEEK, CalendarView.WORK_WEEK -> anchor.plusWeeks(n)
         CalendarView.DAY -> anchor.plusDays(n)
         CalendarView.AGENDA -> anchor.plusDays(n * AGENDA_DAYS)
     }
 }
 
 internal const val AGENDA_DAYS = 14
+
+/** The days a time-grid view shows for [anchor]: Week's seven, Work week's five, Day's one. */
+internal fun visibleDays(view: CalendarView, anchor: LocalDate, firstDay: java.time.DayOfWeek): List<LocalDate> = when (view) {
+    CalendarView.WEEK -> CalendarLayout.week(anchor, firstDay)
+    CalendarView.WORK_WEEK -> CalendarLayout.workWeek(anchor, firstDay)
+    CalendarView.DAY, CalendarView.MONTH, CalendarView.AGENDA -> listOf(anchor)
+}
 
 private val HOUR_HEIGHT = 56.dp
 
@@ -114,8 +125,9 @@ fun CalendarScreen(
     onNewEvent: ((LocalDate) -> Unit)? = null,
     onNewTask: ((LocalDate) -> Unit)? = null,
 ) {
-    var viewIndex by rememberSaveable { mutableIntStateOf(CalendarView.AGENDA.ordinal) }
-    val view = CalendarView.entries[viewIndex]
+    // Saved by name, so adding a view never reopens another one after the state is restored.
+    var viewName by rememberSaveable { mutableStateOf(CalendarView.AGENDA.name) }
+    val view = viewFor(viewName)
     var anchorDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     val anchor = LocalDate.ofEpochDay(anchorDay)
     val locale = LocalConfiguration.current.locales[0]
@@ -175,24 +187,28 @@ fun CalendarScreen(
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.nav_next))
                 }
             }
-            ViewSwitcher(view) { viewIndex = it.ordinal }
+            ViewSwitcher(view) { viewName = it.name }
             HorizontalDivider()
             when (view) {
                 CalendarView.MONTH -> MonthView(anchor, today, firstDay, occurrences, labels) { day ->
                     anchorDay = day.toEpochDay()
-                    viewIndex = CalendarView.DAY.ordinal
+                    viewName = CalendarView.DAY.name
                 }
-                CalendarView.WEEK -> TimeGrid(CalendarLayout.week(anchor, firstDay), today, occurrences, labels)
-                CalendarView.DAY -> TimeGrid(listOf(anchor), today, occurrences, labels)
+                CalendarView.WEEK, CalendarView.WORK_WEEK, CalendarView.DAY ->
+                    TimeGrid(visibleDays(view, anchor, firstDay), today, occurrences, labels)
                 CalendarView.AGENDA -> AgendaView(CalendarLayout.agenda(anchor, AGENDA_DAYS, zone, occurrences), labels)
             }
         }
     }
 }
 
+/** A saved view name, read strictly: anything unknown opens the agenda. */
+internal fun viewFor(name: String): CalendarView =
+    CalendarView.entries.firstOrNull { it.name == name } ?: CalendarView.AGENDA
+
 private fun title(view: CalendarView, anchor: LocalDate, firstDay: java.time.DayOfWeek, locale: Locale): String = when (view) {
     CalendarView.MONTH -> DateTimeFormatter.ofPattern("LLLL yyyy", locale).format(YearMonth.from(anchor))
-    CalendarView.WEEK -> CalendarLayout.week(anchor, firstDay).let { w ->
+    CalendarView.WEEK, CalendarView.WORK_WEEK -> visibleDays(view, anchor, firstDay).let { w ->
         val f = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
         "${f.format(w.first())} – ${f.format(w.last())}"
     }
@@ -209,7 +225,10 @@ private fun ViewSwitcher(selected: CalendarView, onSelect: (CalendarView) -> Uni
                 onClick = { onSelect(v) },
                 shape = SegmentedButtonDefaults.itemShape(i, CalendarView.entries.size),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("view-${v.name}"),
-            ) { Text(stringResource(v.label), maxLines = 1) }
+                // Five views share a phone's width: the fill marks the chosen one, so the check
+                // icon's room goes to the label, which may take two lines at large font scales.
+                icon = {},
+            ) { Text(stringResource(v.label), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
         }
     }
 }
@@ -277,7 +296,7 @@ private fun MonthView(
     }
 }
 
-/** The week and day views: an all-day row, then a 24-hour grid with each event as one node (§10). */
+/** The week, work week and day views: an all-day row, then a 24-hour grid with each event as one node (§10). */
 @Composable
 private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<Occurrence>, labels: LabelContext) {
     val items = days.map { CalendarLayout.on(it, labels.zone, occurrences) }

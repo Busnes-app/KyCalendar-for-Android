@@ -38,6 +38,42 @@ class CalendarLayoutTest {
     }
 
     @Test
+    fun theWorkWeekIsMondayToFridayOfTheLocaleWeek() {
+        val mondayToFriday = listOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
+        // Every anchor of every first day gives five consecutive days, Monday to Friday.
+        for (firstDay in DayOfWeek.entries) {
+            for (offset in 0L until 14L) {
+                val anchor = LocalDate.of(2026, 12, 13).plusDays(offset)
+                val work = CalendarLayout.workWeek(anchor, firstDay)
+                assertEquals(mondayToFriday, work.map { it.dayOfWeek }, "$firstDay $anchor")
+                assertEquals(work.first().plusDays(4), work.last())
+                // The work week's Monday is the Monday of the locale's week holding the anchor.
+                assertTrue(work.first() in CalendarLayout.week(anchor, firstDay), "$firstDay $anchor")
+            }
+        }
+        val dec14 = (14..18).map { LocalDate.of(2026, 12, it) }
+        val dec21 = (21..25).map { LocalDate.of(2026, 12, it) }
+        // Tuesday 15 December 2026, any common first day: the week of Monday 14.
+        for (firstDay in listOf(DayOfWeek.SUNDAY, DayOfWeek.MONDAY, DayOfWeek.SATURDAY)) {
+            assertEquals(dec14, CalendarLayout.workWeek(day, firstDay))
+        }
+        // Sunday-first (en-US): Saturday shows the week just ended, Sunday the coming one.
+        assertEquals(dec14, CalendarLayout.workWeek(LocalDate.of(2026, 12, 19), DayOfWeek.SUNDAY))
+        assertEquals(dec21, CalendarLayout.workWeek(LocalDate.of(2026, 12, 20), DayOfWeek.SUNDAY))
+        // Monday-first (en-GB): the whole weekend shows the week just ended.
+        assertEquals(dec14, CalendarLayout.workWeek(LocalDate.of(2026, 12, 19), DayOfWeek.MONDAY))
+        assertEquals(dec14, CalendarLayout.workWeek(LocalDate.of(2026, 12, 20), DayOfWeek.MONDAY))
+        // Saturday-first: the whole weekend shows the coming week.
+        assertEquals(dec21, CalendarLayout.workWeek(LocalDate.of(2026, 12, 19), DayOfWeek.SATURDAY))
+        assertEquals(dec21, CalendarLayout.workWeek(LocalDate.of(2026, 12, 20), DayOfWeek.SATURDAY))
+        // Across the new year.
+        assertEquals(
+            listOf(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29), LocalDate.of(2026, 12, 30), LocalDate.of(2026, 12, 31), LocalDate.of(2027, 1, 1)),
+            CalendarLayout.workWeek(LocalDate.of(2027, 1, 1), DayOfWeek.MONDAY),
+        )
+    }
+
+    @Test
     fun aDayHoldsWhatTouchesItAllDayFirst() {
         val items = listOf(
             timed("late", "2026-12-15T15:00", "2026-12-15T16:00"),

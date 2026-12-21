@@ -6,6 +6,8 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -35,13 +37,15 @@ class CalendarScreenTest {
         Occurrence.Timed(LocalDateTime.of(2026, 12, 15, 10, 0).atZone(zone).toInstant(), LocalDateTime.of(2026, 12, 15, 10, 30).atZone(zone).toInstant()),
     )
     private val holiday = Occurrence("h", "Holiday", "Holidays", Occurrence.AllDay(today.plusDays(1), today.plusDays(2)))
+    // Saturday 19 December: in Week, never in Work week.
+    private val weekend = Occurrence("s", "Market", "Home", Occurrence.AllDay(today.plusDays(4), today.plusDays(5)))
 
     private fun show(fontScale: Float) {
         compose.setContent {
             val d = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(d.density, fontScale)) {
                 CalendarTheme(ThemeSelection(org.kysecurity.calendar.BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
-                    CalendarScreen(listOf(sync, holiday), today, zone, header = { Box {} })
+                    CalendarScreen(listOf(sync, holiday, weekend), today, zone, header = { Box {} })
                 }
             }
         }
@@ -60,6 +64,13 @@ class CalendarScreenTest {
 
         compose.onNodeWithTag("view-WEEK").performClick()
         compose.onNodeWithTag("event-h").assertIsDisplayed()
+        compose.onNodeWithTag("event-s").assertIsDisplayed()
+
+        // Work week is Week without the weekend: the weekday events, never Saturday's.
+        compose.onNodeWithTag("view-WORK_WEEK").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithTag("event-a").assertIsDisplayed()
+        compose.onNodeWithTag("event-h").assertIsDisplayed()
+        compose.onAllNodesWithTag("event-s").assertCountEquals(0)
 
         // A month day speaks its date and event count, and opens that day.
         compose.onNodeWithTag("view-MONTH").performClick()
