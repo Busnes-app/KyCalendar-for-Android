@@ -59,24 +59,26 @@ class CalendarScreenTest {
         compose.onNodeWithContentDescription("Work calendar", substring = true).assertIsDisplayed()
         compose.onNodeWithTag("agenda-${today.plusDays(1)}/h").assertIsDisplayed()
 
-        compose.onNodeWithTag("view-DAY").performClick()
-        compose.onNodeWithTag("event-a").assertIsDisplayed()
+        // The picker scrolls sideways only at large text, so a segment is brought into view when it can be.
+        compose.onNodeWithTag("view-DAY").scrollIntoView().performClick()
+        compose.onNodeWithTag("event-a").scrollIntoView().assertIsDisplayed()
 
-        compose.onNodeWithTag("view-WEEK").performClick()
-        compose.onNodeWithTag("event-h").assertIsDisplayed()
-        compose.onNodeWithTag("event-s").assertIsDisplayed()
+        compose.onNodeWithTag("view-WEEK").scrollIntoView().performClick()
+        compose.onNodeWithTag("event-h").assertExists()
+        // At large text the week's days scroll sideways, so Saturday may sit off screen.
+        compose.onNodeWithTag("event-s").assertExists()
 
         // Work week is Week without the weekend: the weekday events, never Saturday's.
-        compose.onNodeWithTag("view-WORK_WEEK").assertHeightIsAtLeast(48.dp).performClick()
-        compose.onNodeWithTag("event-a").assertIsDisplayed()
-        compose.onNodeWithTag("event-h").assertIsDisplayed()
+        compose.onNodeWithTag("view-WORK_WEEK").scrollIntoView().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithTag("event-a").scrollIntoView().assertIsDisplayed()
+        compose.onNodeWithTag("event-h").scrollIntoView().assertIsDisplayed()
         compose.onAllNodesWithTag("event-s").assertCountEquals(0)
 
         // A month day speaks its date and event count, and opens that day.
-        compose.onNodeWithTag("view-MONTH").performClick()
+        compose.onNodeWithTag("view-MONTH").scrollIntoView().performClick()
         compose.onNodeWithTag("day-$today").assert(hasContentDescription("1 event", substring = true))
         compose.onNodeWithTag("day-$today").performClick()
-        compose.onNodeWithTag("event-a").assertIsDisplayed()
+        compose.onNodeWithTag("event-a").scrollIntoView().assertIsDisplayed()
     }
 
     @Test

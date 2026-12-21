@@ -1,6 +1,7 @@
 package org.kysecurity.calendar.core.view
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.DayOfWeek
@@ -71,6 +72,33 @@ class CalendarLayoutTest {
             listOf(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29), LocalDate.of(2026, 12, 30), LocalDate.of(2026, 12, 31), LocalDate.of(2027, 1, 1)),
             CalendarLayout.workWeek(LocalDate.of(2027, 1, 1), DayOfWeek.MONDAY),
         )
+    }
+
+    @Test
+    fun theGridOpensAtEightOrTheFirstEventsHour() {
+        val week = (0L until 5L).map { day.plusDays(it) }
+        fun opening(vararg items: Occurrence) = CalendarLayout.openingMinute(week.map { CalendarLayout.on(it, zone, items.toList()) }, zone)
+        // Nothing planned, or only later: 8 AM.
+        assertEquals(8 * 60, opening())
+        assertEquals(8 * 60, opening(timed("late", "2026-12-15T10:00", "2026-12-15T11:00")))
+        assertEquals(8 * 60, opening(timed("eight", "2026-12-16T08:30", "2026-12-16T09:00")))
+        // An earlier event on any visible day opens on its hour.
+        assertEquals(6 * 60, opening(timed("gym", "2026-12-17T06:15", "2026-12-17T07:00"), timed("late", "2026-12-15T10:00", "2026-12-15T11:00")))
+        // All-day events do not move it; a night across midnight opens at midnight.
+        assertEquals(8 * 60, opening(allDay("trip", day)))
+        assertEquals(0, opening(timed("overnight", "2026-12-14T23:00", "2026-12-15T01:00")))
+        // A day outside the visible ones does not count.
+        assertEquals(8 * 60, opening(timed("next week", "2026-12-21T05:00", "2026-12-21T06:00")))
+    }
+
+    @Test
+    fun aTitleNamesTheYearOnlyOutsideThisYear() {
+        val today = LocalDate.of(2026, 12, 21)
+        assertFalse(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 25), today))
+        assertFalse(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 12, 28), LocalDate.of(2027, 1, 1), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2025, 12, 29), LocalDate.of(2026, 1, 2), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 3, 5), today))
     }
 
     @Test
