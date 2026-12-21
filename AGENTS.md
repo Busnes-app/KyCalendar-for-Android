@@ -128,22 +128,28 @@ calendar provider.
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
   view's time grid over `CalendarLayout.workWeek`: the Monday of the locale's week holding the
   anchor and the four days after it, so always Monday to Friday; it steps a week at a time. The
-  chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal.
-- **Readability (360 dp phone, font scales 1.0–2.0):** titles are the platform's localized date
-  ranges (`DateUtils.formatDateRange`: "Dec 21 – 25", the year only outside this year by
-  `CalendarLayout.titleNeedsYear`; TalkBack hears the whole range with its year), and from 1.5x
-  the title takes its own row. The view picker is a scrolling row of equal-height segments with
-  one-line labels in full. Time grids size the hour gutter to the widest measured label, scale the
-  hour height with the font, and keep day columns at least 44 dp × font scale, scrolling sideways
-  beyond that. Wrapped text goes through `ui/CalendarText.kt` `WordSafeText`: it breaks only between
-  words (`TextBreaks`) and otherwise shows one ellipsized line. `CalendarTextMetrics` records each
-  layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0). Every event is one
+  chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal. Every event is one
   semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
   Synced events reach the views through `core/view/SyncedOccurrences`: each verified stored object's
   skeleton is expanded by the Go core (`GoCoreExpander`, `Mobile.expandSkeleton`) over the visible
   window and read strictly (`OccurrenceJson`); unverified and quarantined rows are never shown, one
   bad object never hides the rest, and titles show a placeholder until content is opened.
+- **Readability (360 dp phone, font scales 1.0–2.0):**
+  - Titles are the platform's localized date ranges (`DateUtils.formatDateRange`: "Dec 21 – 25",
+    the year only outside this year by `CalendarLayout.titleNeedsYear`; TalkBack hears the whole
+    range with its year). From 1.5x the title takes its own row.
+  - The view picker is a row of equal-height segments with one-line labels in full. When all five
+    fit (1x on 360 dp) they fill the width in proportion to their measured labels; otherwise the
+    row scrolls, only as far as the chosen view needs.
+  - Time grids size the hour gutter to the widest measured label, scale the hour height with the
+    font, and keep day columns at least 44 dp × font scale. Beyond that only the days and their
+    headings scroll sideways (one shared scroll state); the hour gutter stays put. Day headings
+    stack the weekday over the date. A grid opens at `CalendarLayout.openingMinute`: 8 AM, or the
+    hour of an earlier event on a visible day.
+  - Wrapped text goes through `ui/CalendarText.kt` `WordSafeText`: it breaks only between words
+    (`TextBreaks`) and otherwise shows one ellipsized line. `CalendarTextMetrics` records each
+    layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0).
 - **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
   commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
   gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never

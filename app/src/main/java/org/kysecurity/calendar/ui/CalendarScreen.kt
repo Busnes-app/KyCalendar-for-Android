@@ -122,6 +122,9 @@ internal fun visibleDays(view: CalendarView, anchor: LocalDate, firstDay: java.t
 
 private val HOUR_HEIGHT = 56.dp
 
+/** A picker segment's padding either side of its label. */
+private val SEGMENT_PADDING = 8.dp
+
 /** The narrowest a time-grid day column gets at 1x text before the days scroll sideways. */
 private val MIN_COLUMN = 44.dp
 
@@ -262,51 +265,80 @@ private fun title(context: Context, view: CalendarView, anchor: LocalDate, first
 }
 
 /**
- * The view picker: one segment per view, each label on one line in full. Segments share the width
- * when every label fits and keep their labels' width otherwise, the row then scrolling sideways
- * (large text). Every segment has the row's height, so none is shorter or overflows the outline.
+ * The view picker: one segment per view, each label on one line in full. When every label fits
+ * (1x text on a 360 dp phone) the segments fill the width in proportion to their labels and nothing
+ * scrolls; otherwise each keeps its label's width and the row scrolls sideways, only as far as
+ * needed to show the chosen view, so the first segment starts in view on open. Every segment has
+ * the row's height, so none is shorter or overflows the outline.
  */
 @Composable
 private fun ViewSwitcher(selected: CalendarView, onSelect: (CalendarView) -> Unit) {
+    val views = CalendarView.entries
+    val labels = views.map { stringResource(it.label) }
+    val style = MaterialTheme.typography.labelLarge
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val pad = SEGMENT_PADDING
+    // Each segment's natural width: its label on one line plus the padding either side.
+    val natural = remember(labels, style, density) {
+        labels.map { l ->
+            with(density) { measurer.measure(l, style = style, maxLines = 1, softWrap = false, density = density).size.width.toDp() } + pad * 2
+        }
+    }
     val scroll = rememberScrollState()
-    val starts = remember { mutableStateMapOf<CalendarView, Int>() }
-    // Keep the chosen view in sight when the row scrolls, say after a restore at large text.
-    val selectedStart = starts[selected]
-    LaunchedEffect(selected, selectedStart) { if (selectedStart != null) scroll.animateScrollTo(selectedStart) }
+    val bounds = remember { mutableStateMapOf<CalendarView, IntRange>() }
     val outline = MaterialTheme.colorScheme.outline
     val shape = RoundedCornerShape(50)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        // The four 1 dp dividers come out of the share, so labels that fit never scroll.
-        val share = (maxWidth - (CalendarView.entries.size - 1).dp) / CalendarView.entries.size
+        val dividers = (views.size - 1).dp
+        val total = natural.fold(0.dp) { a, w -> a + w } + dividers
+        val fits = total <= maxWidth
+        val viewport = constraints.maxWidth
+        // Bring the chosen segment into view with the least scroll; at the start nothing moves.
+        val shown = bounds[selected]
+        LaunchedEffect(selected, shown, viewport) {
+            if (shown != null && !fits) {
+                val target = when {
+                    shown.first < scroll.value -> shown.first
+                    shown.last > scroll.value + viewport -> shown.last - viewport
+                    else -> scroll.value
+                }
+                scroll.animateScrollTo(target)
+            }
+        }
         Row(
-            Modifier.horizontalScroll(scroll)
+            (if (fits) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll))
                 .height(IntrinsicSize.Min)
                 .border(1.dp, outline, shape)
                 .clip(shape)
                 .selectableGroup(),
         ) {
-            CalendarView.entries.forEachIndexed { i, v ->
+            views.forEachIndexed { i, v ->
                 if (i > 0) Spacer(Modifier.width(1.dp).fillMaxHeight().background(outline))
                 val on = v == selected
+                // Sharing out the spare width in proportion keeps every label whole.
+                val width = if (fits) Modifier.weight(natural[i].value) else Modifier.widthIn(min = natural[i])
                 Box(
-                    Modifier.widthIn(min = share)
+                    width
                         .fillMaxHeight()
                         .heightIn(min = 48.dp)
-                        .onPlaced { starts[v] = it.positionInParent().x.roundToInt() }
+                        .onPlaced { c ->
+                            val x = c.positionInParent().x.roundToInt()
+                            bounds[v] = x..(x + c.size.width)
+                        }
                         .background(if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
                         .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(v) })
                         .testTag("view-${v.name}")
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = pad, vertical = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val label = stringResource(v.label)
                     Text(
-                        label,
-                        style = MaterialTheme.typography.labelLarge,
+                        labels[i],
+                        style = style,
                         color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
-                        onTextLayout = { CalendarTextMetrics.record("view-label-${v.name}", label, it) },
+                        onTextLayout = { CalendarTextMetrics.record("view-label-${v.name}", labels[i], it) },
                     )
                 }
             }
@@ -379,9 +411,11 @@ private fun MonthView(
 
 /**
  * The week, work week and day views: an all-day row, then a 24-hour grid with each event as one
- * node (§10). The hour gutter is as wide as its widest label, so "8 AM" never wraps; hours grow with
- * the font scale; and a day column never gets narrower than [MIN_COLUMN] scaled by it, the days
- * then scrolling sideways together with their headings.
+ * node (§10). The hour gutter is as wide as its widest label, so "8 AM" never wraps, and stays put:
+ * only the days scroll sideways, the headings and the grid together (one shared scroll state).
+ * Hours grow with the font scale; a day column never gets narrower than [MIN_COLUMN] scaled by
+ * it. Day headings stack the weekday over the date, so the date always shows. The grid opens at
+ * [CalendarLayout.openingMinute]: 8 AM, or the hour of an earlier event.
  */
 @Composable
 private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<Occurrence>, labels: LabelContext) {
@@ -401,23 +435,38 @@ private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<
     }
     val scale = maxOf(1f, density.fontScale)
     val hour = HOUR_HEIGHT * scale
+    val opening = CalendarLayout.openingMinute(items, labels.zone)
+    val scroll = rememberScrollState()
+    // Scrolled once laid out and again for each new set of days, so every week opens on its
+    // working hours at whatever height an hour has.
+    LaunchedEffect(days, hour, opening) { scroll.scrollTo(with(density) { (hour * (opening / 60f)).roundToPx() }) }
+    // One state for both sideways scrollers: the headings always sit over their columns.
+    val across = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val fit = (maxWidth - gutter) / days.size
         val column = maxOf(fit, MIN_COLUMN * scale)
-        val across = rememberScrollState()
-        Box(Modifier.fillMaxSize().horizontalScroll(across)) {
-            Column(Modifier.width(gutter + column * days.size).fillMaxHeight()) {
-                Row {
-                    Spacer(Modifier.width(gutter))
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.width(gutter))
+                Row(Modifier.weight(1f).horizontalScroll(across)) {
                     items.forEach { day ->
                         Column(Modifier.width(column).padding(1.dp)) {
                             if (days.size > 1) {
+                                val color = if (day.date == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 WordSafeText(
-                                    "${day.date.dayOfWeek.getDisplayName(TextStyle.SHORT, labels.locale)} ${day.date.dayOfMonth}",
+                                    day.date.dayOfWeek.getDisplayName(TextStyle.SHORT, labels.locale),
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
-                                    metricsKey = "day-head-${day.date}",
-                                    color = if (day.date == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    metricsKey = "day-name-${day.date}",
+                                    color = color,
+                                    modifier = Modifier.clearAndSetSemantics { },
+                                )
+                                WordSafeText(
+                                    day.date.dayOfMonth.toString(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    metricsKey = "day-number-${day.date}",
+                                    color = color,
                                     modifier = Modifier.clearAndSetSemantics { },
                                 )
                             }
@@ -425,23 +474,24 @@ private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<
                         }
                     }
                 }
-                HorizontalDivider()
-                val scroll = rememberScrollState(initial = with(density) { (hour * 8).roundToPx() })
-                Row(Modifier.fillMaxSize().verticalScroll(scroll)) {
-                    Column(Modifier.width(gutter)) {
-                        (0 until 24).forEach { h ->
-                            val text = hourLabel.format(LocalTime.of(h, 0))
-                            Text(
-                                text,
-                                style = hourStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                                onTextLayout = { CalendarTextMetrics.record("hour-$h", text, it) },
-                                modifier = Modifier.height(hour).padding(end = 4.dp).clearAndSetSemantics { },
-                            )
-                        }
+            }
+            HorizontalDivider()
+            Row(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                Column(Modifier.width(gutter)) {
+                    (0 until 24).forEach { h ->
+                        val text = hourLabel.format(LocalTime.of(h, 0))
+                        Text(
+                            text,
+                            style = hourStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            onTextLayout = { CalendarTextMetrics.record("hour-$h", text, it) },
+                            modifier = Modifier.height(hour).padding(end = 4.dp).clearAndSetSemantics { testTag = "hour-$h" },
+                        )
                     }
+                }
+                Row(Modifier.weight(1f).horizontalScroll(across)) {
                     items.forEach { day -> DayColumn(day, labels, hour, Modifier.width(column)) }
                 }
             }

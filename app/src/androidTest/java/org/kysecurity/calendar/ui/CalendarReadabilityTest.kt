@@ -3,8 +3,12 @@ package org.kysecurity.calendar.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,7 +33,8 @@ import kotlin.math.abs
 /**
  * Readability on a 360 dp phone (the Moto G Play) at font scales 1.0, 1.5 and 2.0: no word broken
  * across lines, nothing cut off without an ellipsis, a full week title, one-line hour labels and
- * picker labels, and picker segments of one height.
+ * picker labels, and picker segments of one height; the hour gutter pinned while days scroll,
+ * every date shown, the grid opening on the working day, and all five views in view at 1x.
  */
 @RunWith(AndroidJUnit4::class)
 class CalendarReadabilityTest {
@@ -39,6 +44,14 @@ class CalendarReadabilityTest {
     private val zone = ZoneId.of("Europe/London")
     // Tuesday 15 December 2026: titles this year carry no year.
     private val today = LocalDate.of(2026, 12, 15)
+    private fun at(key: String, title: String, day: Int, h: Int, m: Int, minutes: Long) = Occurrence(
+        key, title, "Work",
+        LocalDateTime.of(2026, 12, day, h, m).atZone(zone).let { Occurrence.Timed(it.toInstant(), it.plusMinutes(minutes).toInstant()) },
+    )
+
+    // Friday 18 December: the last weekday column, scrolled to at large text.
+    private val friday = at("f", "Review", 18, 9, 0, 60)
+
     private val events = listOf(
         Occurrence(
             "a", "Team sync", "Work",
@@ -49,16 +62,21 @@ class CalendarReadabilityTest {
             "q", "Quarterly planning review", "Work",
             Occurrence.Timed(LocalDateTime.of(2026, 12, 17, 9, 0).atZone(zone).toInstant(), LocalDateTime.of(2026, 12, 17, 11, 0).atZone(zone).toInstant()),
         ),
+        friday,
     )
+
+    // What the screen shows; a test changes it rather than setting content twice.
+    private val shown = mutableStateOf(emptyList<Occurrence>())
 
     private fun show(fontScale: Float) {
         CalendarTextMetrics.clear()
+        shown.value = events
         compose.setContent {
             val d = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(d.density, fontScale)) {
                 CalendarTheme(ThemeSelection(org.kysecurity.calendar.BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
-                    Box(Modifier.requiredWidth(360.dp)) {
-                        CalendarScreen(events, today, zone, header = { Box {} })
+                    Box(Modifier.requiredWidth(360.dp).testTag("screen")) {
+                        CalendarScreen(shown.value, today, zone, header = { Box {} })
                     }
                 }
             }
@@ -101,7 +119,8 @@ class CalendarReadabilityTest {
                 assertFalse("${v.name} title \"${title.text}\" names this year", title.text.contains("2026"))
             }
             CalendarTextMetrics.startingWith("event-title-").forEach { (k, l) -> assertReadable(k, l) }
-            CalendarTextMetrics.startingWith("day-head-").forEach { (k, l) -> assertReadable(k, l) }
+            CalendarTextMetrics.startingWith("day-name-").forEach { (k, l) -> assertReadable(k, l) }
+            CalendarTextMetrics.startingWith("day-number-").forEach { (k, l) -> assertReadable(k, l) }
             if (v == CalendarView.WEEK || v == CalendarView.WORK_WEEK || v == CalendarView.DAY) {
                 val hours = CalendarTextMetrics.startingWith("hour-")
                 assertEquals("hour labels", 24, hours.size)
@@ -113,6 +132,88 @@ class CalendarReadabilityTest {
             }
         }
     }
+
+    private fun week(v: CalendarView = CalendarView.WEEK) {
+        compose.onNodeWithTag("view-${v.name}").performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    /** The hours stay in view when the days scroll sideways (to Friday, at large text). */
+    private fun hoursStayPut(fontScale: Float) {
+        show(fontScale)
+        week()
+        val before = compose.onNodeWithTag("hour-9", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.onNodeWithTag("event-f").performScrollTo().assertIsDisplayed()
+        val after = compose.onNodeWithTag("hour-9", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the hour gutter moved sideways: $before -> $after", abs((after.left - before.left).value) < 0.5f)
+    }
+
+    /** Every day heading shows its date in full, on its own line under the weekday. */
+    private fun datesAlwaysShow(fontScale: Float) {
+        show(fontScale)
+        for (v in listOf(CalendarView.WEEK, CalendarView.WORK_WEEK)) {
+            week(v)
+            val numbers = CalendarTextMetrics.startingWith("day-number-")
+            assertTrue("no day numbers in ${v.name}", numbers.isNotEmpty())
+            numbers.forEach { (k, l) ->
+                assertEquals("$k shows its date", k.substringAfterLast('-').trimStart('0'), l.text)
+                assertEquals("$k lines", 1, l.lineCount)
+                assertFalse("$k \"${l.text}\" is ellipsized", l.ellipsized)
+                assertFalse("$k \"${l.text}\" is cut off", l.clipped)
+            }
+            CalendarTextMetrics.startingWith("day-name-").forEach { (k, l) -> assertReadable(k, l) }
+        }
+    }
+
+    /** The grid opens at 8 AM, or on the hour of an earlier event. */
+    private fun opensOnTheWorkingDay(fontScale: Float) {
+        show(fontScale)
+        week()
+        compose.onNodeWithTag("hour-8", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("hour-6", useUnmergedTree = true).assertIsNotDisplayed()
+
+        // An event at 6:15 on Wednesday moves the opening to 6 AM.
+        shown.value = events + at("gym", "Gym", 16, 6, 15, 45)
+        compose.waitForIdle()
+        compose.onNodeWithTag("hour-6", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("hour-4", useUnmergedTree = true).assertIsNotDisplayed()
+    }
+
+    /** At 1x on 360 dp the five segments fit without scrolling, Month's start included. */
+    @Test
+    fun thePickerFitsAtNormalFontScale() {
+        show(1.0f)
+        val screen = compose.onNodeWithTag("screen").getUnclippedBoundsInRoot()
+        CalendarView.entries.forEach { v ->
+            val b = compose.onNodeWithTag("view-${v.name}").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("${v.name} starts off screen: $b in $screen", b.left >= screen.left + 15.5.dp)
+            assertTrue("${v.name} ends off screen: $b in $screen", b.right <= screen.right - 15.5.dp)
+        }
+    }
+
+    @Test
+    fun hoursStayPutAtOneAndAHalf() = hoursStayPut(1.5f)
+
+    @Test
+    fun hoursStayPutAtDouble() = hoursStayPut(2.0f)
+
+    @Test
+    fun datesShowAtNormalFontScale() = datesAlwaysShow(1.0f)
+
+    @Test
+    fun datesShowAtOneAndAHalf() = datesAlwaysShow(1.5f)
+
+    @Test
+    fun datesShowAtDouble() = datesAlwaysShow(2.0f)
+
+    @Test
+    fun opensOnTheWorkingDayAtNormalFontScale() = opensOnTheWorkingDay(1.0f)
+
+    @Test
+    fun opensOnTheWorkingDayAtOneAndAHalf() = opensOnTheWorkingDay(1.5f)
+
+    @Test
+    fun opensOnTheWorkingDayAtDouble() = opensOnTheWorkingDay(2.0f)
 
     @Test
     fun atNormalFontScale() = readable(1.0f)

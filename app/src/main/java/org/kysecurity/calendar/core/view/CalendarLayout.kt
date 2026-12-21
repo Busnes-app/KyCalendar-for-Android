@@ -154,6 +154,20 @@ object CalendarLayout {
         return out
     }
 
+    /** The hour a time grid opens on when nothing earlier is planned. */
+    const val OPENING_MINUTE = 8 * 60
+
+    /**
+     * Where a time grid over [days] opens: [OPENING_MINUTE], or the hour of the earliest timed
+     * occurrence drawn on any of those days when that is earlier (an occurrence from the night
+     * before counts from midnight).
+     */
+    fun openingMinute(days: List<DayItems>, zone: ZoneId): Int {
+        val earliest = days.flatMap { place(it.date, zone, it.timed) }.minOfOrNull { it.topMinute }
+            ?: return OPENING_MINUTE
+        return minOf(OPENING_MINUTE, earliest / 60 * 60)
+    }
+
     /** The agenda: [days] days from [from], empty days left out. */
     fun agenda(from: LocalDate, days: Int, zone: ZoneId, occurrences: List<Occurrence>): List<DayItems> =
         (0L until days.toLong()).map { on(from.plusDays(it), zone, occurrences) }.filterNot { it.isEmpty }
