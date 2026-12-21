@@ -1,55 +1,82 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag on main to build and sign (e.g. v0.1.2)'
+        required: true
+        type: string
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
-  release:
-    name: signed release artifacts
+  validate-and-build:
+    name: validate tag and build unsigned artifacts
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: release
+    permissions:
+      contents: read
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
+      tag_sha: ${{ steps.gate.outputs.tag_sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out main for tag validation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           fetch-depth: 0
-          submodules: true
+          fetch-tags: true
+          submodules: false
           persist-credentials: false
-      - name: Validate release tag and main ancestry
+      - name: Validate release tag, versionName, and main ancestry before checkout
+        id: gate
         env:
-          TAG: ${{ github.ref_name }}
+          RUN_REF: ${{ github.ref }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          if [ "${RUN_REF}" != "refs/heads/main" ]; then
+            echo "Release workflow must be dispatched from refs/heads/main (got '${RUN_REF}')." >&2
+            exit 1
+          fi
           if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "Release tag '${TAG}' must match vX.Y.Z or vX.Y.Z.W." >&2
             exit 1
           fi
-          version_name=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
+          if ! tag_sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
+            echo "Release tag '${TAG}' does not exist or does not resolve to a commit." >&2
+            exit 1
+          fi
+          if ! git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+            echo "refs/remotes/origin/main is missing; refusing to release." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "${tag_sha}" refs/remotes/origin/main; then
+            echo "Tagged commit ${tag_sha} (${TAG}) is not on origin/main." >&2
+            exit 1
+          fi
+          version_name=$(git show "${tag_sha}:app/build.gradle.kts" | sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p')
           if [ -z "${version_name}" ] || [ "$(printf '%s\n' "${version_name}" | wc -l)" -ne 1 ]; then
-            echo "Cannot read unique versionName from app/build.gradle.kts." >&2
+            echo "Cannot read unique versionName from ${tag_sha}:app/build.gradle.kts." >&2
             exit 1
           fi
           if [ "${TAG}" != "v${version_name}" ]; then
-            echo "Release tag '${TAG}' does not match app/build.gradle.kts versionName '${version_name}'." >&2
+            echo "Release tag '${TAG}' does not match ${tag_sha}:app/build.gradle.kts versionName '${version_name}'." >&2
             exit 1
           fi
-          sha=$(git rev-parse HEAD)
-          if ! git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
-            echo "refs/remotes/origin/main is missing; refusing to sign." >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "${sha}" refs/remotes/origin/main; then
-            echo "Tagged commit ${sha} (${TAG}) is not on origin/main." >&2
-            exit 1
-          fi
-          echo "Verified ${TAG} matches versionName ${version_name} on origin/main (${sha})."
+          echo "Verified ${TAG} matches versionName ${version_name} on origin/main (${tag_sha})."
+          {
+            echo "tag=${TAG}"
+            echo "tag_sha=${tag_sha}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check out verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.tag_sha }}
+          submodules: true
+          persist-credentials: false
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -64,23 +91,7 @@ jobs:
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}" &&
           printf 'org.gradle.parallel=true\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n'
           > "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
-      - name: Decode signing keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.KY_RELEASE_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -z "${KEYSTORE_B64}" ]; then
-            echo "KY_RELEASE_KEYSTORE_BASE64 is required in the release environment." >&2
-            exit 1
-          fi
-          printf '%s' "${KEYSTORE_B64}" | base64 -d > "$RUNNER_TEMP/release.jks"
-          chmod 600 "$RUNNER_TEMP/release.jks"
-      - name: Build signed Play bundle and GitHub/F-Droid APKs
-        env:
-          KY_RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
-          KY_RELEASE_STORE_PASSWORD: ${{ secrets.KY_RELEASE_STORE_PASSWORD }}
-          KY_RELEASE_KEY_ALIAS: ${{ secrets.KY_RELEASE_KEY_ALIAS }}
-          KY_RELEASE_KEY_PASSWORD: ${{ secrets.KY_RELEASE_KEY_PASSWORD }}
+      - name: Build unsigned Play bundle and GitHub/F-Droid APKs
         run: |
           set -euo pipefail
           ./gradlew \
@@ -91,6 +102,7 @@ jobs:
             checkExportedComponentsKrotriPlayRelease \
             checkExportedComponentsKrotriGithubRelease \
             checkExportedComponentsKrotriFdroidRelease
+          git diff --exit-code -- gradle/verification-metadata.xml
       - name: Verify zero Google code, arm64-v8a Go core, and no cert fixtures
         run: |
           set -euo pipefail
@@ -125,13 +137,111 @@ jobs:
                   fixtures = [p for p in archive.namelist() if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
                   assert not fixtures, f'{artifact} carries test certificate fixtures: {fixtures}'
           PY
-      - name: Collect artifacts and checksums
+      - name: Stage unsigned artifacts and checksums
+        env:
+          TAG: ${{ steps.gate.outputs.tag }}
         run: |
           set -euo pipefail
+          mkdir -p unsigned-dist
+          cp app/build/outputs/bundle/krotriPlayRelease/*.aab "unsigned-dist/krotri-calendar-${TAG}-play-unsigned.aab"
+          cp app/build/outputs/apk/krotriGithub/release/*.apk "unsigned-dist/krotri-calendar-${TAG}-github-unsigned.apk"
+          cp app/build/outputs/apk/krotriFdroid/release/*.apk "unsigned-dist/krotri-calendar-${TAG}-fdroid-unsigned.apk"
+          (cd unsigned-dist && sha256sum * > UNSIGNED_SHA256SUMS.txt)
+      - name: Upload unsigned release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-release-artifacts
+          path: unsigned-dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-and-publish:
+    name: sign and publish release artifacts
+    needs: validate-and-build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    timeout-minutes: 15
+    steps:
+      - name: Download unsigned release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-release-artifacts
+          path: unsigned-dist
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Sign Play bundle and GitHub/F-Droid APKs without repository code
+        env:
+          TAG: ${{ needs.validate-and-build.outputs.tag }}
+          TAG_SHA: ${{ needs.validate-and-build.outputs.tag_sha }}
+          KEYSTORE_B64: ${{ secrets.KY_RELEASE_KEYSTORE_BASE64 }}
+          KY_RELEASE_STORE_PASSWORD: ${{ secrets.KY_RELEASE_STORE_PASSWORD }}
+          KY_RELEASE_KEY_ALIAS: ${{ secrets.KY_RELEASE_KEY_ALIAS }}
+          KY_RELEASE_KEY_PASSWORD: ${{ secrets.KY_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid release tag '${TAG}'." >&2
+            exit 1
+          fi
+          if ! [[ "${TAG_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid release commit SHA '${TAG_SHA}'." >&2
+            exit 1
+          fi
+          (cd unsigned-dist && sha256sum -c UNSIGNED_SHA256SUMS.txt)
+          if [ -z "${KEYSTORE_B64}" ] || [ -z "${KY_RELEASE_STORE_PASSWORD}" ] || [ -z "${KY_RELEASE_KEY_ALIAS}" ] || [ -z "${KY_RELEASE_KEY_PASSWORD}" ]; then
+            echo "All signing secrets are required in the release environment." >&2
+            exit 1
+          fi
+          keystore="${RUNNER_TEMP}/release.jks"
+          trap 'rm -f "${keystore}" "${RUNNER_TEMP}"/*.aligned.apk' EXIT
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${keystore}"
+          chmod 600 "${keystore}"
+
+          build_tools_dir=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools"/* | sort -V | tail -n 1)
+          zipalign="${build_tools_dir}/zipalign"
+          apksigner="${build_tools_dir}/apksigner"
+          test -x "${zipalign}"
+          test -x "${apksigner}"
+
           mkdir -p release-dist
-          cp app/build/outputs/bundle/krotriPlayRelease/*.aab "release-dist/krotri-calendar-${GITHUB_REF_NAME}-play.aab"
-          cp app/build/outputs/apk/krotriGithub/release/*.apk "release-dist/krotri-calendar-${GITHUB_REF_NAME}-github.apk"
-          cp app/build/outputs/apk/krotriFdroid/release/*.apk "release-dist/krotri-calendar-${GITHUB_REF_NAME}-fdroid.apk"
+          aab_out="release-dist/krotri-calendar-${TAG}-play.aab"
+          cp "unsigned-dist/krotri-calendar-${TAG}-play-unsigned.aab" "${aab_out}"
+          jarsigner \
+            -keystore "${keystore}" \
+            -storepass:env KY_RELEASE_STORE_PASSWORD \
+            -keypass:env KY_RELEASE_KEY_PASSWORD \
+            -digestalg SHA-256 \
+            "${aab_out}" \
+            "${KY_RELEASE_KEY_ALIAS}"
+          jarsigner -verify "${aab_out}"
+
+          for channel in github fdroid; do
+            unsigned_apk="unsigned-dist/krotri-calendar-${TAG}-${channel}-unsigned.apk"
+            aligned_apk="${RUNNER_TEMP}/krotri-calendar-${TAG}-${channel}.aligned.apk"
+            signed_apk="release-dist/krotri-calendar-${TAG}-${channel}.apk"
+            if "${zipalign}" -c -P 16 4 "${unsigned_apk}" >/dev/null 2>&1; then
+              cp "${unsigned_apk}" "${aligned_apk}"
+            else
+              "${zipalign}" -P 16 -f 4 "${unsigned_apk}" "${aligned_apk}"
+            fi
+            "${apksigner}" sign \
+              --ks "${keystore}" \
+              --ks-pass env:KY_RELEASE_STORE_PASSWORD \
+              --ks-key-alias "${KY_RELEASE_KEY_ALIAS}" \
+              --key-pass env:KY_RELEASE_KEY_PASSWORD \
+              --in "${aligned_apk}" \
+              --out "${signed_apk}"
+            "${apksigner}" verify --verbose "${signed_apk}"
+          done
+
+          rm -f "${keystore}"
           (cd release-dist && sha256sum * > SHA256SUMS.txt)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.1.0
@@ -140,7 +250,14 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate-and-build.outputs.tag }}
+          TAG_SHA: ${{ needs.validate-and-build.outputs.tag_sha }}
+          REPO: ${{ github.repository }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" release-dist/* \
-            --title "Krotri Calendar ${GITHUB_REF_NAME}" \
+          set -euo pipefail
+          gh release create "${TAG}" release-dist/* \
+            --repo "${REPO}" \
+            --verify-tag \
+            --title "Krotri Calendar ${TAG}" \
+            --notes "Built from verified commit \`${TAG_SHA}\` on \`main\`." \
             --generate-notes
