@@ -1,0 +1,2 @@
+- Added signed Play bundle and GitHub/F-Droid release workflow
+- Added Google Play listing, Data Safety, and reviewer qualification documentation

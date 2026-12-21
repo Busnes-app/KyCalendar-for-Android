@@ -1,0 +1,1 @@
+Private calendar preview with offline demo views and hardened local design.
