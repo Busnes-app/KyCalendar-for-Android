@@ -14,5 +14,5 @@
 
 ## Build & Signing Checklist
 
-- `krotriPlay` release bundle (`.aab`) and `krotriGithub`/`krotriFdroid` APKs are built and signed via `.github/workflows/release.yml` (tag `v*`, `environment: release`). `kyFdroid` is built and signed by the main F-Droid repository and is not published by this workflow.
+- `krotriPlay` release bundle (`.aab`) and `krotriGithub`/`krotriFdroid` APKs are built unsigned and then signed/tagged/published via `.github/workflows/release.yml` (`workflow_dispatch` on `main` with the `version` input; signing runs in `environment: release` without checking out repository code). `kyFdroid` is built and signed by the main F-Droid repository and is not published by this workflow.
 - `checkGoCorePin`, `checkExportedComponents`, `arm64-v8a/libgojni.so`-only ABI checks (on both `.aab` and APKs), fixture scans (on both `.aab` and APKs), and zero-Google checks all run in CI and release workflows.

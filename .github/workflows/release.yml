@@ -3,16 +3,20 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag on main to build and sign (e.g. v0.1.2)'
+      version:
+        description: 'App versionName on main to build, sign, and release (e.g. 0.1.2)'
         required: true
         type: string
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   validate-and-build:
-    name: validate tag and build unsigned artifacts
+    name: validate version and build unsigned artifacts
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -20,63 +24,64 @@ jobs:
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.gate.outputs.tag }}
-      tag_sha: ${{ steps.gate.outputs.tag_sha }}
     steps:
-      - name: Check out main for tag validation
+      - name: Check out exact dispatched commit on main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
-          fetch-depth: 0
-          fetch-tags: true
-          submodules: false
+          ref: ${{ github.sha }}
+          submodules: true
           persist-credentials: false
-      - name: Validate release tag, versionName, and main ancestry before checkout
+      - name: Validate release version and ensure tag/release do not exist
         id: gate
         env:
           RUN_REF: ${{ github.ref }}
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ "${RUN_REF}" != "refs/heads/main" ]; then
             echo "Release workflow must be dispatched from refs/heads/main (got '${RUN_REF}')." >&2
             exit 1
           fi
-          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "Release tag '${TAG}' must match vX.Y.Z or vX.Y.Z.W." >&2
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Release version '${VERSION}' must match X.Y.Z or X.Y.Z.W (without a leading 'v')." >&2
             exit 1
           fi
-          if ! tag_sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
-            echo "Release tag '${TAG}' does not exist or does not resolve to a commit." >&2
-            exit 1
-          fi
-          if ! git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
-            echo "refs/remotes/origin/main is missing; refusing to release." >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "${tag_sha}" refs/remotes/origin/main; then
-            echo "Tagged commit ${tag_sha} (${TAG}) is not on origin/main." >&2
-            exit 1
-          fi
-          version_name=$(git show "${tag_sha}:app/build.gradle.kts" | sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p')
+          version_name=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
           if [ -z "${version_name}" ] || [ "$(printf '%s\n' "${version_name}" | wc -l)" -ne 1 ]; then
-            echo "Cannot read unique versionName from ${tag_sha}:app/build.gradle.kts." >&2
+            echo "Cannot read unique versionName from app/build.gradle.kts." >&2
             exit 1
           fi
-          if [ "${TAG}" != "v${version_name}" ]; then
-            echo "Release tag '${TAG}' does not match ${tag_sha}:app/build.gradle.kts versionName '${version_name}'." >&2
+          if [ "${VERSION}" != "${version_name}" ]; then
+            echo "Release version '${VERSION}' does not match app/build.gradle.kts versionName '${version_name}'." >&2
             exit 1
           fi
-          echo "Verified ${TAG} matches versionName ${version_name} on origin/main (${tag_sha})."
-          {
-            echo "tag=${TAG}"
-            echo "tag_sha=${tag_sha}"
-          } >> "$GITHUB_OUTPUT"
-      - name: Check out verified release commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.gate.outputs.tag_sha }}
-          submodules: true
-          persist-credentials: false
+          tag="v${VERSION}"
+          tag_status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/ref/tags/${tag}")
+          if [ "${tag_status}" = "200" ]; then
+            echo "Release tag '${tag}' already exists; refusing to rebuild or overwrite." >&2
+            exit 1
+          elif [ "${tag_status}" != "404" ]; then
+            echo "Failed to check existing tag '${tag}' (HTTP ${tag_status})." >&2
+            exit 1
+          fi
+          rel_status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/releases/tags/${tag}")
+          if [ "${rel_status}" = "200" ]; then
+            echo "GitHub release '${tag}' already exists; refusing to overwrite." >&2
+            exit 1
+          elif [ "${rel_status}" != "404" ]; then
+            echo "Failed to check existing release '${tag}' (HTTP ${rel_status})." >&2
+            exit 1
+          fi
+          echo "Verified version ${VERSION} (tag ${tag}) on commit ${GITHUB_SHA}."
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -179,7 +184,6 @@ jobs:
       - name: Sign Play bundle and GitHub/F-Droid APKs without repository code
         env:
           TAG: ${{ needs.validate-and-build.outputs.tag }}
-          TAG_SHA: ${{ needs.validate-and-build.outputs.tag_sha }}
           KEYSTORE_B64: ${{ secrets.KY_RELEASE_KEYSTORE_BASE64 }}
           KY_RELEASE_STORE_PASSWORD: ${{ secrets.KY_RELEASE_STORE_PASSWORD }}
           KY_RELEASE_KEY_ALIAS: ${{ secrets.KY_RELEASE_KEY_ALIAS }}
@@ -188,10 +192,6 @@ jobs:
           set -euo pipefail
           if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "Invalid release tag '${TAG}'." >&2
-            exit 1
-          fi
-          if ! [[ "${TAG_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Invalid release commit SHA '${TAG_SHA}'." >&2
             exit 1
           fi
           (cd unsigned-dist && sha256sum -c UNSIGNED_SHA256SUMS.txt)
@@ -247,17 +247,26 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.1.0
         with:
           subject-path: release-dist/*
-      - name: Publish GitHub Release
+      - name: Create tag and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate-and-build.outputs.tag }}
-          TAG_SHA: ${{ needs.validate-and-build.outputs.tag_sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          tag_status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/ref/tags/${TAG}")
+          if [ "${tag_status}" = "200" ]; then
+            echo "Release tag '${TAG}' already exists; refusing to publish." >&2
+            exit 1
+          elif [ "${tag_status}" != "404" ]; then
+            echo "Failed to verify tag '${TAG}' absence (HTTP ${tag_status})." >&2
+            exit 1
+          fi
           gh release create "${TAG}" release-dist/* \
             --repo "${REPO}" \
-            --verify-tag \
+            --target "${GITHUB_SHA}" \
             --title "Krotri Calendar ${TAG}" \
-            --notes "Built from verified commit \`${TAG_SHA}\` on \`main\`." \
             --generate-notes

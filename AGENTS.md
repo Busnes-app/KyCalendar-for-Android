@@ -100,16 +100,22 @@ calendar provider.
     one database per account; it never holds opened content. Schemas are committed in
     `app/schemas/`. `RoomLocalStoreTest` (instrumented) holds it to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
-- **Release signing & store metadata:** `.github/workflows/release.yml` builds signed Krotri
-  artifacts (`krotriPlay` AAB, `krotriGithub` APK, and `krotriFdroid` APK for our own F-Droid repo)
-  on `v*` tags in the `release` environment via env-backed `signingConfigs.release`
-  (`KY_RELEASE_STORE_FILE`, `KY_RELEASE_STORE_PASSWORD`, `KY_RELEASE_KEY_ALIAS`,
-  `KY_RELEASE_KEY_PASSWORD`), running `checkGoCorePin`, `checkExportedComponents*Release`,
-  `arm64-v8a/libgojni.so`-only ABI checks and fixture scans across both the `.aab` and APKs, and
-  zero-Google checks (`kyFdroid` is built and signed by the main F-Droid repository and is not
-  published by this workflow). Unsigned PR builds omit `KY_RELEASE_STORE_FILE`. Store listing,
-  Data Safety, and reviewer qualification notes live in `docs/play-store/` and
-  `fastlane/metadata/android/en-US/`.
+- **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
+  `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand).
+  The unsigned `validate-and-build` job checks out the exact dispatched commit (`github.sha`),
+  verifies `version` matches `app/build.gradle.kts`'s `versionName` and that tag/release
+  `v<version>` does not yet exist, builds unsigned Krotri artifacts (`krotriPlay` AAB,
+  `krotriGithub` APK, and `krotriFdroid` APK for our own F-Droid repo), and runs `checkGoCorePin`,
+  `checkExportedComponents*Release`, `arm64-v8a/libgojni.so`-only ABI checks and fixture scans
+  across both the `.aab` and APKs, and zero-Google checks. The separate `sign-and-publish` job
+  runs in `environment: release` with no repository checkout, signs the uploaded AAB/APKs with
+  `jarsigner`/`apksigner` using the release environment secrets (`KY_RELEASE_KEYSTORE_BASE64`,
+  `KY_RELEASE_STORE_PASSWORD`, `KY_RELEASE_KEY_ALIAS`, `KY_RELEASE_KEY_PASSWORD`), attests build
+  provenance for the exact built commit, and creates tag `v<version>` + the GitHub Release via
+  `gh release create --target "$GITHUB_SHA"` (`kyFdroid` is built and signed by the main F-Droid
+  repository and is not published by this workflow). Local release builds can still optionally pass
+  `KY_RELEASE_STORE_FILE` et al. via `signingConfigs.release`. Store listing, Data Safety, and
+  reviewer qualification notes live in `docs/play-store/` and `fastlane/metadata/android/en-US/`.
 - **Dependency verification:** a dependency change regenerates `gradle/verification-metadata.xml`
   locally (`./gradlew --write-verification-metadata sha256` with the CI task list) in its own
   commit, then reruns that task list with an empty `GRADLE_USER_HOME`: a warm cache hides BOM and
