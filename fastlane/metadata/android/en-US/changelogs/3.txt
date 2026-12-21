@@ -1,1 +1,3 @@
-- Easier to read at large text sizes: short week titles, a scrolling view picker, and wider hour labels and day columns
+- Easier to read at large text sizes: short week titles, wider hour labels and day columns, and day headings that always show the date
+- Hours stay in view while the days scroll, and the day opens at 8 AM or your first event
+- The view picker fits all views at normal text size and never breaks a word

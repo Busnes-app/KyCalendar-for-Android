@@ -1,1 +1,0 @@
-- Hours stay in view while the days scroll, day headings always show the date, the day opens at 8 AM or your first event, and all views fit the picker at normal text size
