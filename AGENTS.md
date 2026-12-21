@@ -128,8 +128,16 @@ calendar provider.
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
   view's time grid over `CalendarLayout.workWeek`: the Monday of the locale's week holding the
   anchor and the four days after it, so always Monday to Friday; it steps a week at a time. The
-  chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal. The picker's
-  segments carry no check icon and their labels may take two lines, so five fit a phone. Every event is one
+  chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal.
+- **Readability (360 dp phone, font scales 1.0–2.0):** titles are the platform's localized date
+  ranges (`DateUtils.formatDateRange`: "Dec 21 – 25", the year only outside this year by
+  `CalendarLayout.titleNeedsYear`; TalkBack hears the whole range with its year), and from 1.5x
+  the title takes its own row. The view picker is a scrolling row of equal-height segments with
+  one-line labels in full. Time grids size the hour gutter to the widest measured label, scale the
+  hour height with the font, and keep day columns at least 44 dp × font scale, scrolling sideways
+  beyond that. Wrapped text goes through `ui/CalendarText.kt` `WordSafeText`: it breaks only between
+  words (`TextBreaks`) and otherwise shows one ellipsized line. `CalendarTextMetrics` records each
+  layout for `CalendarReadabilityTest` (instrumented, 360 dp at 1.0, 1.5 and 2.0). Every event is one
   semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
   Synced events reach the views through `core/view/SyncedOccurrences`: each verified stored object's

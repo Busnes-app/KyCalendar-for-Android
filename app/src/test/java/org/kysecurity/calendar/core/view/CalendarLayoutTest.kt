@@ -1,6 +1,7 @@
 package org.kysecurity.calendar.core.view
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.DayOfWeek
@@ -71,6 +72,16 @@ class CalendarLayoutTest {
             listOf(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29), LocalDate.of(2026, 12, 30), LocalDate.of(2026, 12, 31), LocalDate.of(2027, 1, 1)),
             CalendarLayout.workWeek(LocalDate.of(2027, 1, 1), DayOfWeek.MONDAY),
         )
+    }
+
+    @Test
+    fun aTitleNamesTheYearOnlyOutsideThisYear() {
+        val today = LocalDate.of(2026, 12, 21)
+        assertFalse(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 25), today))
+        assertFalse(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2026, 12, 28), LocalDate.of(2027, 1, 1), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2025, 12, 29), LocalDate.of(2026, 1, 2), today))
+        assertTrue(CalendarLayout.titleNeedsYear(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 3, 5), today))
     }
 
     @Test

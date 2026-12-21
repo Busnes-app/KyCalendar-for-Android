@@ -1,0 +1,1 @@
+- Easier to read at large text sizes: short week titles, a scrolling view picker, and wider hour labels and day columns

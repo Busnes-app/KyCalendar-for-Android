@@ -85,6 +85,13 @@ object CalendarLayout {
         return (0L until 5L).map { monday.plusDays(it) }
     }
 
+    /**
+     * Whether a title over [first]..[last] names the year: only when either date falls outside
+     * [today]'s year, so "Dec 21 – 25" this year and "Dec 28, 2026 – Jan 1, 2027" across one.
+     */
+    fun titleNeedsYear(first: LocalDate, last: LocalDate, today: LocalDate): Boolean =
+        first.year != today.year || last.year != today.year
+
     /** Everything that touches [date] in [zone]. A timed occurrence across midnight shows on both days. */
     fun on(date: LocalDate, zone: ZoneId, occurrences: List<Occurrence>): DayItems {
         val dayStart = date.atStartOfDay(zone).toInstant()
