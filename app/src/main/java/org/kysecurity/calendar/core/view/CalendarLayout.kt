@@ -51,7 +51,7 @@ data class DayItems(val date: LocalDate, val allDay: List<Occurrence>, val timed
  */
 data class Placed(val occurrence: Occurrence, val topMinute: Int, val bottomMinute: Int, val lane: Int, val lanes: Int)
 
-/** Layout for the month, week, day and agenda views (design §1.1). Pure: no Android types. */
+/** Layout for the month, week, work week, day and agenda views (design §1.1). Pure: no Android types. */
 object CalendarLayout {
     const val MINUTES_PER_DAY = 24 * 60
 
@@ -72,6 +72,17 @@ object CalendarLayout {
     fun week(anchor: LocalDate, firstDay: DayOfWeek): List<LocalDate> {
         val start = anchor.with(TemporalAdjusters.previousOrSame(firstDay))
         return (0L until 7L).map { start.plusDays(it) }
+    }
+
+    /**
+     * The work week holding [anchor]: the Monday of [week] (the locale's week, from [firstDay]) and
+     * the four days after it, so always Monday to Friday. With a Sunday first day a Saturday shows
+     * the week just ended and a Sunday the coming one, as the web calendar does; with a Monday
+     * first day the whole weekend shows the week just ended.
+     */
+    fun workWeek(anchor: LocalDate, firstDay: DayOfWeek): List<LocalDate> {
+        val monday = week(anchor, firstDay).first { it.dayOfWeek == DayOfWeek.MONDAY }
+        return (0L until 5L).map { monday.plusDays(it) }
     }
 
     /** Everything that touches [date] in [zone]. A timed occurrence across midnight shows on both days. */

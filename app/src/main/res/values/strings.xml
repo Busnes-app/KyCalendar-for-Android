@@ -11,6 +11,7 @@
     <string name="demo_exit">Exit demo</string>
     <string name="view_month">Month</string>
     <string name="view_week">Week</string>
+    <string name="view_work_week">Work week</string>
     <string name="view_day">Day</string>
     <string name="view_agenda">Agenda</string>
     <string name="nav_previous">Previous</string>

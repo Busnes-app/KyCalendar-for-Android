@@ -123,8 +123,13 @@ calendar provider.
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
   enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
-- **Calendar views:** month, week, day and agenda lay out from `core/view` (pure Kotlin, tested on
-  the JVM) over expanded `Occurrence`s; the views never read a Calendar format. Every event is one
+- **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in
+  picker order) lay out from `core/view` (pure Kotlin, tested on the JVM) over expanded
+  `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
+  view's time grid over `CalendarLayout.workWeek`: the Monday of the locale's week holding the
+  anchor and the four days after it, so always Monday to Friday; it steps a week at a time. The
+  chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal. The picker's
+  segments carry no check icon and their labels may take two lines, so five fit a phone. Every event is one
   semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
   Synced events reach the views through `core/view/SyncedOccurrences`: each verified stored object's
