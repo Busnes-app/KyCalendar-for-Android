@@ -14,6 +14,10 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  EXPECTED_APP_ID: org.kysecurity.calendar
+  BUILD_TOOLS_VERSION: 36.0.0
+
 jobs:
   validate-and-build:
     name: validate version and build unsigned artifacts
@@ -24,14 +28,18 @@ jobs:
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.gate.outputs.tag }}
+      version: ${{ steps.gate.outputs.version }}
+      version_code: ${{ steps.gate.outputs.version_code }}
     steps:
       - name: Check out exact dispatched commit on main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
           submodules: true
           persist-credentials: false
-      - name: Validate release version and ensure tag/release do not exist
+      - name: Validate main ancestry, monotonic version/versionCode, and tag absence
         id: gate
         env:
           RUN_REF: ${{ github.ref }}
@@ -48,6 +56,14 @@ jobs:
             echo "Release version '${VERSION}' must match X.Y.Z or X.Y.Z.W (without a leading 'v')." >&2
             exit 1
           fi
+
+          # Verify GITHUB_SHA is on main right now.
+          compare_status=$(gh api "repos/${REPO}/compare/${GITHUB_SHA}...main" --jq '.status')
+          if [ "${compare_status}" != "identical" ] && [ "${compare_status}" != "ahead" ]; then
+            echo "Dispatched commit ${GITHUB_SHA} is not on main (compare status: ${compare_status})." >&2
+            exit 1
+          fi
+
           version_name=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
           if [ -z "${version_name}" ] || [ "$(printf '%s\n' "${version_name}" | wc -l)" -ne 1 ]; then
             echo "Cannot read unique versionName from app/build.gradle.kts." >&2
@@ -57,6 +73,58 @@ jobs:
             echo "Release version '${VERSION}' does not match app/build.gradle.kts versionName '${version_name}'." >&2
             exit 1
           fi
+
+          version_code=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' app/build.gradle.kts)
+          if ! [[ "${version_code}" =~ ^[0-9]+$ ]] || [ "$(printf '%s\n' "${version_code}" | wc -l)" -ne 1 ]; then
+            echo "Cannot read unique numeric versionCode from app/build.gradle.kts." >&2
+            exit 1
+          fi
+
+          # Ensure versionCode strictly increases and versionName does not go down vs latest release / prior v* tags.
+          python3 - "${VERSION}" "${version_code}" <<'PY'
+          import re, subprocess, sys
+
+          cur_ver = tuple(int(p) for p in sys.argv[1].split('.'))
+          cur_code = int(sys.argv[2])
+
+          tags_raw = subprocess.check_output(['git', 'tag', '-l', 'v*'], text=True).splitlines()
+          semver_re = re.compile(r'^v([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)$')
+          prior = []
+          for t in tags_raw:
+              m = semver_re.match(t.strip())
+              if m:
+                  prior.append((tuple(int(p) for p in m.group(1).split('.')), t.strip()))
+
+          if not prior:
+              print(f"No prior v* tags found; allowing initial release v{sys.argv[1]} (versionCode={cur_code}).")
+              sys.exit(0)
+
+          prior.sort(key=lambda item: item[0])
+          latest_ver, latest_tag = prior[-1]
+          if cur_ver < latest_ver:
+              raise SystemExit(
+                  f"Release version {sys.argv[1]} goes backwards from latest release {latest_tag}."
+              )
+
+          max_code = -1
+          max_code_tag = None
+          for _, tag in prior:
+              gradle = subprocess.check_output(['git', 'show', f'refs/tags/{tag}:app/build.gradle.kts'], text=True)
+              codes = re.findall(r'^\s*versionCode\s*=\s*([0-9]+)\s*$', gradle, re.M)
+              if len(codes) != 1:
+                  raise SystemExit(f"Cannot read unique versionCode at {tag}; refusing to guess.")
+              code = int(codes[0])
+              if code > max_code:
+                  max_code = code
+                  max_code_tag = tag
+
+          if cur_code <= max_code:
+              raise SystemExit(
+                  f"versionCode {cur_code} does not exceed previous maximum {max_code} (at {max_code_tag})."
+              )
+          print(f"Monotonic check passed: v{sys.argv[1]} >= {latest_tag}, versionCode {cur_code} > {max_code}.")
+          PY
+
           tag="v${VERSION}"
           tag_status=$(curl -sS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -80,8 +148,13 @@ jobs:
             echo "Failed to check existing release '${tag}' (HTTP ${rel_status})." >&2
             exit 1
           fi
-          echo "Verified version ${VERSION} (tag ${tag}) on commit ${GITHUB_SHA}."
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          echo "Verified version ${VERSION} (tag ${tag}, versionCode ${version_code}) on commit ${GITHUB_SHA}."
+          {
+            echo "tag=${tag}"
+            echo "version=${VERSION}"
+            echo "version_code=${version_code}"
+          } >> "$GITHUB_OUTPUT"
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -151,7 +224,11 @@ jobs:
           cp app/build/outputs/bundle/krotriPlayRelease/*.aab "unsigned-dist/krotri-calendar-${TAG}-play-unsigned.aab"
           cp app/build/outputs/apk/krotriGithub/release/*.apk "unsigned-dist/krotri-calendar-${TAG}-github-unsigned.apk"
           cp app/build/outputs/apk/krotriFdroid/release/*.apk "unsigned-dist/krotri-calendar-${TAG}-fdroid-unsigned.apk"
-          (cd unsigned-dist && sha256sum * > UNSIGNED_SHA256SUMS.txt)
+          (cd unsigned-dist && sha256sum -- \
+            "krotri-calendar-${TAG}-play-unsigned.aab" \
+            "krotri-calendar-${TAG}-github-unsigned.apk" \
+            "krotri-calendar-${TAG}-fdroid-unsigned.apk" \
+            > UNSIGNED_SHA256SUMS.txt)
       - name: Upload unsigned release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -181,20 +258,216 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Sign Play bundle and GitHub/F-Droid APKs without repository code
+      - name: Ensure pinned Android build-tools
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          bt_dir="${sdk_root}/build-tools/${BUILD_TOOLS_VERSION}"
+          if [ ! -d "${bt_dir}" ]; then
+            sdkmanager="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+            test -x "${sdkmanager}"
+            yes | "${sdkmanager}" --install "build-tools;${BUILD_TOOLS_VERSION}" >/dev/null
+          fi
+          for tool in aapt2 zipalign apksigner; do
+            test -x "${bt_dir}/${tool}"
+          done
+      - name: Verify main ancestry, expected cert pin, and unsigned artifacts before loading key
+        id: precheck
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-and-build.outputs.tag }}
+          VERSION: ${{ needs.validate-and-build.outputs.version }}
+          VERSION_CODE: ${{ needs.validate-and-build.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid release version '${VERSION}'." >&2
+            exit 1
+          fi
+          if [ "${TAG}" != "v${VERSION}" ]; then
+            echo "Release tag '${TAG}' does not match version '${VERSION}'." >&2
+            exit 1
+          fi
+          if ! [[ "${VERSION_CODE}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid versionCode '${VERSION_CODE}'." >&2
+            exit 1
+          fi
+
+          # Re-verify GITHUB_SHA is still on main before loading any signing key.
+          compare_status=$(gh api "repos/${REPO}/compare/${GITHUB_SHA}...main" --jq '.status')
+          if [ "${compare_status}" != "identical" ] && [ "${compare_status}" != "ahead" ]; then
+            echo "Commit ${GITHUB_SHA} is no longer on main (compare status: ${compare_status})." >&2
+            exit 1
+          fi
+
+          # Read expected signing certificate SHA-256 directly from GITHUB_SHA without checking out repo code.
+          raw_pin=$(gh api \
+            -H "Accept: application/vnd.github.raw+json" \
+            "repos/${REPO}/contents/gradle/release-signing-cert-sha256.txt?ref=${GITHUB_SHA}")
+          expected_sha256=$(printf '%s\n' "${raw_pin}" | sed -e 's/#.*//' -e 's/[[:space:]]//g' | tr -d ':' | tr 'A-F' 'a-f' | awk 'NF')
+          if ! [[ "${expected_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "$(printf '%s\n' "${expected_sha256}" | wc -l)" -ne 1 ]; then
+            echo "gradle/release-signing-cert-sha256.txt at ${GITHUB_SHA} must contain exactly one 64-hex SHA-256 fingerprint; refusing to sign." >&2
+            exit 1
+          fi
+          echo "expected_cert_sha256=${expected_sha256}" >> "$GITHUB_OUTPUT"
+
+          # Verify exact artifact set, checksums, manifest identity, non-debuggable, ABI, and fixtures.
+          bt_dir="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/${BUILD_TOOLS_VERSION}"
+          python3 - "${TAG}" "${VERSION}" "${VERSION_CODE}" "${EXPECTED_APP_ID}" "${bt_dir}/aapt2" <<'PY'
+          import os, re, subprocess, sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          tag, version, version_code, app_id, aapt2 = sys.argv[1:6]
+          dist = Path('unsigned-dist')
+          expected_artifacts = [
+              f'krotri-calendar-{tag}-play-unsigned.aab',
+              f'krotri-calendar-{tag}-github-unsigned.apk',
+              f'krotri-calendar-{tag}-fdroid-unsigned.apk',
+          ]
+          expected_files = sorted(expected_artifacts + ['UNSIGNED_SHA256SUMS.txt'])
+          actual_entries = sorted(p.name for p in dist.iterdir())
+          if actual_entries != expected_files:
+              raise SystemExit(f'Unexpected files in unsigned-dist: {actual_entries} != {expected_files}')
+          for name in expected_files:
+              p = dist / name
+              if p.is_symlink() or not p.is_file():
+                  raise SystemExit(f'Expected regular file in unsigned-dist: {p}')
+
+          # Verify UNSIGNED_SHA256SUMS.txt lists only the three expected artifacts and passes sha256sum -c.
+          sum_lines = [ln for ln in (dist / 'UNSIGNED_SHA256SUMS.txt').read_text().splitlines() if ln.strip()]
+          sum_files = sorted(ln.split(None, 1)[1].lstrip('*') for ln in sum_lines)
+          if sum_files != sorted(expected_artifacts):
+              raise SystemExit(f'UNSIGNED_SHA256SUMS.txt file mismatch: {sum_files}')
+          subprocess.run(['sha256sum', '-c', 'UNSIGNED_SHA256SUMS.txt'], cwd=dist, check=True)
+
+          # Check APKs via pinned aapt2 + zip inspection.
+          for channel in ('github', 'fdroid'):
+              apk = dist / f'krotri-calendar-{tag}-{channel}-unsigned.apk'
+              badging = subprocess.check_output([aapt2, 'dump', 'badging', str(apk)], text=True)
+              m = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
+              if not m:
+                  raise SystemExit(f'Cannot parse aapt2 badging package header for {apk}')
+              if m.group(1) != app_id or m.group(2) != version_code or m.group(3) != version:
+                  raise SystemExit(
+                      f'{apk} manifest mismatch: got ({m.group(1)}, {m.group(2)}, {m.group(3)}), '
+                      f'expected ({app_id}, {version_code}, {version})'
+                  )
+              if re.search(r'^application-debuggable\b', badging, re.M):
+                  raise SystemExit(f'{apk} is marked debuggable')
+              xmltree = subprocess.check_output([aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', str(apk)], text=True)
+              if re.search(r'android:debuggable\([^)]*\)=\(type 0x12\)0x(?!0+$)[0-9a-fA-F]+', xmltree):
+                  raise SystemExit(f'{apk} has android:debuggable=true in AndroidManifest.xml')
+              with ZipFile(apk) as zf:
+                  names = zf.namelist()
+                  libs = [n for n in names if n.startswith('lib/')]
+                  if libs != ['lib/arm64-v8a/libgojni.so']:
+                      raise SystemExit(f'{apk} unexpected native libs: {libs}')
+                  fixtures = [n for n in names if Path(n).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+                  if fixtures:
+                      raise SystemExit(f'{apk} carries test certificate fixtures: {fixtures}')
+
+          # Check Play AAB proto AndroidManifest.xml + zip inspection.
+          def read_varint(buf, i):
+              shift = val = 0
+              while True:
+                  b = buf[i]; i += 1
+                  val |= (b & 0x7f) << shift
+                  if not (b & 0x80):
+                      return val, i
+                  shift += 7
+
+          def iter_fields(buf):
+              i = 0
+              n = len(buf)
+              while i < n:
+                  t, i = read_varint(buf, i)
+                  f, w = t >> 3, t & 7
+                  if w == 0:
+                      v, i = read_varint(buf, i); yield f, w, v
+                  elif w == 1:
+                      yield f, w, buf[i:i+8]; i += 8
+                  elif w == 2:
+                      ln, i = read_varint(buf, i); yield f, w, buf[i:i+ln]; i += ln
+                  elif w == 5:
+                      yield f, w, buf[i:i+4]; i += 4
+                  else:
+                      raise ValueError(f'Unsupported protobuf wire type {w}')
+
+          def parse_xml_attr(buf):
+              name = value = ''
+              compiled_bool = None
+              for f, w, v in iter_fields(buf):
+                  if f == 2 and w == 2: name = v.decode('utf-8', 'replace')
+                  elif f == 3 and w == 2: value = v.decode('utf-8', 'replace')
+                  elif f == 6 and w == 2:
+                      for pf, pw, pv in iter_fields(v):
+                          if pf == 7 and pw == 2:
+                              for qf, qw, qv in iter_fields(pv):
+                                  if qf == 8 and qw == 0:
+                                      compiled_bool = (qv != 0)
+              return name, value, compiled_bool
+
+          aab = dist / f'krotri-calendar-{tag}-play-unsigned.aab'
+          with ZipFile(aab) as zf:
+              names = zf.namelist()
+              libs = [n for n in names if n.startswith('base/lib/')]
+              if libs != ['base/lib/arm64-v8a/libgojni.so']:
+                  raise SystemExit(f'{aab} unexpected native libs: {libs}')
+              fixtures = [n for n in names if Path(n).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
+              if fixtures:
+                  raise SystemExit(f'{aab} carries test certificate fixtures: {fixtures}')
+              manifest_raw = zf.read('base/manifest/AndroidManifest.xml')
+
+          found_pkg = found_vc = found_vn = None
+          debuggable = False
+          for f, w, v in iter_fields(manifest_raw):
+              if f == 1 and w == 2:
+                  el_name = ''
+                  attrs = []
+                  children = []
+                  for ef, ew, ev in iter_fields(v):
+                      if ef == 3 and ew == 2: el_name = ev.decode('utf-8', 'replace')
+                      elif ef == 4 and ew == 2: attrs.append(parse_xml_attr(ev))
+                      elif ef == 5 and ew == 2: children.append(ev)
+                  if el_name != 'manifest':
+                      raise SystemExit(f'{aab} root manifest element is {el_name!r}, expected manifest')
+                  for name, val, _ in attrs:
+                      if name == 'package': found_pkg = val
+                      elif name == 'versionCode': found_vc = val
+                      elif name == 'versionName': found_vn = val
+                  for ch in children:
+                      for cf, cw, cv in iter_fields(ch):
+                          if cf == 1 and cw == 2:
+                              cel = ''
+                              cattrs = []
+                              for sf, sw, sv in iter_fields(cv):
+                                  if sf == 3 and sw == 2: cel = sv.decode('utf-8', 'replace')
+                                  elif sf == 4 and sw == 2: cattrs.append(parse_xml_attr(sv))
+                              if cel == 'application':
+                                  for name, val, cbool in cattrs:
+                                      if name == 'debuggable' and (val.lower() == 'true' or cbool is True):
+                                          debuggable = True
+          if found_pkg != app_id or found_vc != version_code or found_vn != version:
+              raise SystemExit(
+                  f'{aab} manifest mismatch: got ({found_pkg}, {found_vc}, {found_vn}), '
+                  f'expected ({app_id}, {version_code}, {version})'
+              )
+          if debuggable:
+              raise SystemExit(f'{aab} has android:debuggable=true')
+          print(f'Verified all 3 unsigned artifacts: {app_id} {version} ({version_code}), arm64-v8a only, non-debuggable.')
+          PY
+      - name: Sign Play bundle and GitHub/F-Droid APKs and verify certificate fingerprint
         env:
           TAG: ${{ needs.validate-and-build.outputs.tag }}
+          EXPECTED_CERT_SHA256: ${{ steps.precheck.outputs.expected_cert_sha256 }}
           KEYSTORE_B64: ${{ secrets.KY_RELEASE_KEYSTORE_BASE64 }}
           KY_RELEASE_STORE_PASSWORD: ${{ secrets.KY_RELEASE_STORE_PASSWORD }}
           KY_RELEASE_KEY_ALIAS: ${{ secrets.KY_RELEASE_KEY_ALIAS }}
           KY_RELEASE_KEY_PASSWORD: ${{ secrets.KY_RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "Invalid release tag '${TAG}'." >&2
-            exit 1
-          fi
-          (cd unsigned-dist && sha256sum -c UNSIGNED_SHA256SUMS.txt)
           if [ -z "${KEYSTORE_B64}" ] || [ -z "${KY_RELEASE_STORE_PASSWORD}" ] || [ -z "${KY_RELEASE_KEY_ALIAS}" ] || [ -z "${KY_RELEASE_KEY_PASSWORD}" ]; then
             echo "All signing secrets are required in the release environment." >&2
             exit 1
@@ -204,11 +477,19 @@ jobs:
           printf '%s' "${KEYSTORE_B64}" | base64 -d > "${keystore}"
           chmod 600 "${keystore}"
 
-          build_tools_dir=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools"/* | sort -V | tail -n 1)
-          zipalign="${build_tools_dir}/zipalign"
-          apksigner="${build_tools_dir}/apksigner"
-          test -x "${zipalign}"
-          test -x "${apksigner}"
+          # Verify the signing certificate SHA-256 fingerprint BEFORE signing any artifact.
+          keystore_fp=$(keytool -exportcert \
+            -keystore "${keystore}" \
+            -alias "${KY_RELEASE_KEY_ALIAS}" \
+            -storepass:env KY_RELEASE_STORE_PASSWORD | sha256sum | awk '{print tolower($1)}')
+          if [ "${keystore_fp}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "Keystore certificate SHA-256 '${keystore_fp}' does not match expected '${EXPECTED_CERT_SHA256}'; refusing to sign." >&2
+            exit 1
+          fi
+
+          bt_dir="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/${BUILD_TOOLS_VERSION}"
+          zipalign="${bt_dir}/zipalign"
+          apksigner="${bt_dir}/apksigner"
 
           mkdir -p release-dist
           aab_out="release-dist/krotri-calendar-${TAG}-play.aab"
@@ -220,7 +501,13 @@ jobs:
             -digestalg SHA-256 \
             "${aab_out}" \
             "${KY_RELEASE_KEY_ALIAS}"
-          jarsigner -verify "${aab_out}"
+          # Self-signed Android keys fail jarsigner -strict; match exact 'jar verified.' line and check cert SHA-256.
+          jarsigner -verify "${aab_out}" | grep -x 'jar verified.'
+          aab_fps=$(keytool -printcert -jarfile "${aab_out}" | awk '/SHA256:/ {gsub(/:/,"",$2); print tolower($2)}')
+          if [ "$(printf '%s\n' "${aab_fps}" | awk 'NF' | wc -l)" -ne 1 ] || [ "${aab_fps}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "Signed AAB certificate SHA-256 '${aab_fps}' does not match expected '${EXPECTED_CERT_SHA256}'." >&2
+            exit 1
+          fi
 
           for channel in github fdroid; do
             unsigned_apk="unsigned-dist/krotri-calendar-${TAG}-${channel}-unsigned.apk"
@@ -238,35 +525,85 @@ jobs:
               --key-pass env:KY_RELEASE_KEY_PASSWORD \
               --in "${aligned_apk}" \
               --out "${signed_apk}"
-            "${apksigner}" verify --verbose "${signed_apk}"
+            apk_certs=$("${apksigner}" verify --print-certs "${signed_apk}")
+            apk_fps=$(printf '%s\n' "${apk_certs}" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p' | tr 'A-F' 'a-f')
+            if [ "$(printf '%s\n' "${apk_fps}" | awk 'NF' | wc -l)" -ne 1 ] || [ "${apk_fps}" != "${EXPECTED_CERT_SHA256}" ]; then
+              echo "Signed ${channel} APK certificate SHA-256 '${apk_fps}' does not match expected '${EXPECTED_CERT_SHA256}'." >&2
+              exit 1
+            fi
           done
 
           rm -f "${keystore}"
-          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          (cd release-dist && sha256sum -- \
+            "krotri-calendar-${TAG}-play.aab" \
+            "krotri-calendar-${TAG}-github.apk" \
+            "krotri-calendar-${TAG}-fdroid.apk" \
+            > SHA256SUMS.txt)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.1.0
         with:
           subject-path: release-dist/*
-      - name: Create tag and publish GitHub Release
+      - name: Create tag, stage draft release, verify assets, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate-and-build.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag_status=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${REPO}/git/ref/tags/${TAG}")
-          if [ "${tag_status}" = "200" ]; then
-            echo "Release tag '${TAG}' already exists; refusing to publish." >&2
-            exit 1
-          elif [ "${tag_status}" != "404" ]; then
-            echo "Failed to verify tag '${TAG}' absence (HTTP ${tag_status})." >&2
+          # Re-verify GITHUB_SHA is still on main immediately before creating tag/release.
+          compare_status=$(gh api "repos/${REPO}/compare/${GITHUB_SHA}...main" --jq '.status')
+          if [ "${compare_status}" != "identical" ] && [ "${compare_status}" != "ahead" ]; then
+            echo "Commit ${GITHUB_SHA} is no longer on main before publish (compare status: ${compare_status})." >&2
             exit 1
           fi
-          gh release create "${TAG}" release-dist/* \
+
+          # Create the tag atomically via Git Refs API (fails with 422 if it already exists).
+          create_status=$(curl -sS -o "${RUNNER_TEMP}/ref-create.json" -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/refs" \
+            -d "{\"ref\":\"refs/tags/${TAG}\",\"sha\":\"${GITHUB_SHA}\"}")
+          if [ "${create_status}" != "201" ]; then
+            echo "Failed to create tag refs/tags/${TAG} at ${GITHUB_SHA} (HTTP ${create_status}):" >&2
+            cat "${RUNNER_TEMP}/ref-create.json" >&2
+            exit 1
+          fi
+
+          # Read the created tag back and confirm it points to GITHUB_SHA.
+          tag_type=$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq '.object.type')
+          tag_sha=$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq '.object.sha')
+          if [ "${tag_type}" != "commit" ] || [ "${tag_sha}" != "${GITHUB_SHA}" ]; then
+            echo "Created tag ${TAG} resolved to ${tag_type}:${tag_sha}, expected commit:${GITHUB_SHA}." >&2
+            exit 1
+          fi
+
+          # Create a draft release bound to the verified tag, upload assets, verify them via API, then publish.
+          gh release create "${TAG}" \
             --repo "${REPO}" \
-            --target "${GITHUB_SHA}" \
+            --verify-tag \
+            --draft \
             --title "Krotri Calendar ${TAG}" \
             --generate-notes
+          gh release upload "${TAG}" release-dist/* --repo "${REPO}"
+
+          gh api "repos/${REPO}/releases?per_page=30" > "${RUNNER_TEMP}/releases.json"
+          release_id=$(python3 - "${RUNNER_TEMP}/releases.json" "${TAG}" release-dist <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          releases = json.loads(Path(sys.argv[1]).read_text())
+          tag = sys.argv[2]
+          dist = Path(sys.argv[3])
+          matches = [r for r in releases if r.get('tag_name') == tag and r.get('draft') is True]
+          if len(matches) != 1:
+              raise SystemExit(f'Expected exactly 1 draft release for {tag}, found {len(matches)}')
+          rel = matches[0]
+          expected = {p.name: p.stat().st_size for p in sorted(dist.iterdir()) if p.is_file()}
+          actual = {a['name']: a['size'] for a in rel.get('assets', [])}
+          if actual != expected:
+              raise SystemExit(f'Draft release assets mismatch: actual={actual} expected={expected}')
+          print(rel['id'])
+          PY
+          )
+          gh api -X PATCH "repos/${REPO}/releases/${release_id}" -F draft=false >/dev/null
