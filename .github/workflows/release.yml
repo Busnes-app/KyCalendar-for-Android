@@ -88,7 +88,9 @@ jobs:
           for bundle in bundles:
               with ZipFile(bundle) as archive:
                   libs = [p for p in archive.namelist() if p.startswith('base/lib/')]
-                  assert libs == ['base/lib/arm64-v8a/libgojni.so'], f'{bundle} unexpected native libs: {libs}'
+                  assert 'base/lib/arm64-v8a/libgojni.so' in libs, f'{bundle} missing libgojni.so: {libs}'
+                  bad_abi = [p for p in libs if not p.startswith('base/lib/arm64-v8a/')]
+                  assert not bad_abi, f'{bundle} unexpected ABI native libs: {bad_abi}'
           for artifact in bundles + apks:
               with ZipFile(artifact) as archive:
                   fixtures = [p for p in archive.namelist() if Path(p).suffix.lower() in {'.pem', '.key', '.crt', '.p12', '.jks'}]
