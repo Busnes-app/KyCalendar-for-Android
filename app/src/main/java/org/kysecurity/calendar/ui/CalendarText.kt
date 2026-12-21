@@ -72,7 +72,9 @@ internal object CalendarTextMetrics {
 
 /**
  * Text that wraps only between words: up to [maxLines] lines, and when a word would have to break
- * (a word wider than the space), one line ending in an ellipsis instead.
+ * (a word wider than the space), one line ending in an ellipsis instead. The single line holds only
+ * at the width where the word failed: at any other width (an event's lane widening after a sync)
+ * the text wraps again and is checked afresh.
  */
 @Composable
 internal fun WordSafeText(
@@ -84,18 +86,25 @@ internal fun WordSafeText(
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
 ) {
-    var oneLine by remember(text, maxLines) { mutableStateOf(false) }
+    // The width, in pixels, at which a word last failed to fit; null while the text may wrap.
+    var oneLineAt by remember(text, maxLines) { mutableStateOf<Int?>(null) }
     Text(
         text,
         modifier = modifier,
         color = color,
         style = style,
         textAlign = textAlign,
-        maxLines = if (oneLine) 1 else maxLines,
+        maxLines = if (oneLineAt != null) 1 else maxLines,
         overflow = TextOverflow.Ellipsis,
         onTextLayout = { r ->
-            val ends = (0 until r.lineCount).map { r.getLineEnd(it) }
-            if (!oneLine && !TextBreaks.onlyBetweenWords(text, ends)) oneLine = true
+            val width = r.layoutInput.constraints.maxWidth
+            val at = oneLineAt
+            if (at == null) {
+                val ends = (0 until r.lineCount).map { r.getLineEnd(it) }
+                if (!TextBreaks.onlyBetweenWords(text, ends)) oneLineAt = width
+            } else if (at != width) {
+                oneLineAt = null
+            }
             CalendarTextMetrics.record(metricsKey, text, r)
         },
     )

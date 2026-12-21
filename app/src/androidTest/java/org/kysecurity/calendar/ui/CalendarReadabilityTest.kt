@@ -2,6 +2,7 @@ package org.kysecurity.calendar.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -213,6 +214,37 @@ class CalendarReadabilityTest {
 
     @Test
     fun aNewViewStartsAtItsFirstDayAtDouble() = aNewViewStartsAtItsFirstDay(2.0f)
+
+    /**
+     * A title that fell back to one line because a word did not fit wraps again when its space
+     * widens, as an event's lane does when a sync removes the event beside it.
+     */
+    @Test
+    fun aTitleWrapsAgainWhenItsSpaceWidens() {
+        CalendarTextMetrics.clear()
+        val width = mutableStateOf(40.dp)
+        compose.setContent {
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density, 1f)) {
+                CalendarTheme(ThemeSelection(org.kysecurity.calendar.BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
+                    Box(Modifier.requiredWidth(width.value)) {
+                        WordSafeText("Quarterly planning", MaterialTheme.typography.bodyMedium, maxLines = 2, metricsKey = "widens")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val narrow = CalendarTextMetrics["widens"]!!
+        assertEquals("a word wider than 40 dp gives one line", 1, narrow.lineCount)
+        assertTrue("the one line is ellipsized", narrow.ellipsized)
+
+        width.value = 110.dp
+        compose.waitForIdle()
+        val wide = CalendarTextMetrics["widens"]!!
+        assertEquals("at 110 dp the title wraps between its words", 2, wide.lineCount)
+        assertFalse("at 110 dp the title is not ellipsized", wide.ellipsized)
+        assertReadable("widens", wide)
+    }
 
     /** At 1x on 360 dp the five segments fit without scrolling, Month's start included. */
     @Test
