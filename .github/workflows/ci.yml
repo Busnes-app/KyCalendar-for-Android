@@ -133,16 +133,20 @@ jobs:
             echo "$libs" | grep -qx 'lib/arm64-v8a/libgojni.so' || { echo "$apk lacks the Go core: $libs" >&2; exit 1; }
             if echo "$libs" | grep -v '^lib/arm64-v8a/'; then echo "$apk carries another ABI" >&2; exit 1; fi
           done
-      - name: no certificate test fixtures in release APK
+      - name: no certificate test fixtures and canonical ZIP structure in release APKs
         run: |
           python3 - <<'PY'
+          import sys
           from pathlib import Path
           from zipfile import ZipFile
+          sys.path.insert(0, 'scripts')
+          import release_verify as rv
           apks = sorted(Path('app/build/outputs/apk').glob('*/release/*.apk'))
           expected = {'krotriPlay', 'krotriGithub', 'krotriFdroid', 'kyFdroid'}
           found = {apk.parents[1].name for apk in apks}
           assert found == expected and len(apks) == 4, f'expected release APKs for {expected}, found {apks}'
           for apk in apks:
+              rv.validate_canonical_zip(apk)
               with ZipFile(apk) as archive:
                   fixtures = [p for p in archive.namelist() if Path(p).suffix in {'.pem', '.key', '.crt', '.p12', '.jks'}]
                   assert not fixtures, f'{apk} carries test certificate fixtures: {fixtures}'
