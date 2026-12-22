@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test
 class NativeSignInTest {
     private class FakeFlows(var flow: PendingNativeFlow?) : PendingFlows {
         var cleared = 0
+        override fun save(flow: PendingNativeFlow) {
+            this.flow = flow
+        }
         override fun load(nowMs: Long): PendingNativeFlow? = flow?.takeIf { it.expiresAtMs > nowMs }?.let { it.copy(seed = it.seed.copyOf()) }
         override fun clear() {
             cleared++

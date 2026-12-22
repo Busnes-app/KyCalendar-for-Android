@@ -55,8 +55,10 @@ fun KeyringLockScreen(
     onPickBrowser: (AllowedBrowser) -> Unit,
     onOpenInstallUrl: (String) -> Unit,
     onOpenAppLinkSettings: (String) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
     onSignOut: () -> Unit,
+    /** False while no account is on this device: leaving the sign-in is then a cancel. */
+    signedIn: Boolean = true,
 ) {
     Surface(
         modifier = Modifier
@@ -290,7 +292,7 @@ fun KeyringLockScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(
+                        if (onOpenSettings != null) OutlinedButton(
                             onClick = onOpenSettings,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -312,7 +314,7 @@ fun KeyringLockScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.size(6.dp))
-                            Text(stringResource(R.string.action_sign_out))
+                            Text(stringResource(if (signedIn) R.string.action_sign_out else R.string.editor_cancel))
                         }
                     }
                 }

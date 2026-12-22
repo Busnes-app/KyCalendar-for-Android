@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.kysecurity.calendar.CalendarApp
 import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -35,6 +36,7 @@ fun interface SyncHost {
 object SyncScheduling {
     const val PERIODIC_WORK = "calendar-sync-periodic"
     const val WAKE_WORK = "calendar-sync-wake"
+    const val LOGOUT_WORK = "calendar-logout"
     const val PERIOD_HOURS = 6L
     const val FOREGROUND_INTERVAL_MS = 60_000L
 
@@ -62,6 +64,13 @@ object SyncScheduling {
     fun syncNow(context: Context) {
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(WAKE_WORK, ExistingWorkPolicy.KEEP, wakeRequest())
+    }
+
+    /** Tells the server about a sign-out made offline, once there is a network. */
+    fun logoutLater(context: Context) {
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            LOGOUT_WORK, ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<LogoutWorker>().setConstraints(network).build(),
+        )
     }
 
     /** At sign-out. */
@@ -93,6 +102,15 @@ object SyncScheduling {
     fun workerResult(outcome: SyncRunner.Outcome, attempt: Int): ListenableWorker.Result = when {
         outcome == SyncRunner.Outcome.Retry && attempt + 1 < MAX_ATTEMPTS -> ListenableWorker.Result.retry()
         else -> ListenableWorker.Result.success()
+    }
+}
+
+class LogoutWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val keeper = (applicationContext as? CalendarApp)?.hosted?.keeper ?: return Result.success()
+        val done = withContext(Dispatchers.IO) { keeper.flushLogouts() }
+        // The next start of the app tries again too.
+        return if (done || runAttemptCount + 1 >= SyncScheduling.MAX_ATTEMPTS) Result.success() else Result.retry()
     }
 }
 

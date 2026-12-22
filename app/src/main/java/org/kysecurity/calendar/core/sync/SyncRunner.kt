@@ -23,6 +23,10 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
         SignedOut,
     }
 
+    private companion object {
+        val ENDED = setOf(HttpSyncApi.SIGNED_OUT, "session_expired")
+    }
+
     private val running = ReentrantLock()
 
     fun run(): Outcome {
@@ -30,7 +34,9 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
         try {
             val calendars = when (val list = api.calendars()) {
                 is ApiResult.Ok -> list.value
-                is ApiResult.Failed -> return if (list.status == 401 || list.status == 403) Outcome.SignedOut else Outcome.Retry
+                // Only an answer that says so ends the session's work: a proxy or a server fault can
+                // send a plain 401 or 403, and those are tried again.
+                is ApiResult.Failed -> return if (list.status == 401 && list.code in ENDED) Outcome.SignedOut else Outcome.Retry
                 ApiResult.Unreachable -> return Outcome.Retry
             }
             store.putCalendars(calendars)

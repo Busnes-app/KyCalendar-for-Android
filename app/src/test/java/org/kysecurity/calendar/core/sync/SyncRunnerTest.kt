@@ -71,8 +71,13 @@ class SyncRunnerTest {
     fun failuresMapToRetryOrSignedOut() {
         api.calendarList = ApiResult.Failed(401, "session_expired")
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
-        api.calendarList = ApiResult.Failed(403, "device_revoked")
+        api.calendarList = ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT)
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        // A plain refusal, or a revocation nothing has confirmed, is tried again.
+        for (answer in listOf(ApiResult.Failed(401), ApiResult.Failed(401, "session_revoked"), ApiResult.Failed(403), ApiResult.Failed(403, "device_revoked"))) {
+            api.calendarList = answer
+            assertEquals(SyncRunner.Outcome.Retry, runner.run(), "$answer")
+        }
         assertTrue(api.pulled.isEmpty(), "a signed-out pass pulled")
         api.calendarList = ApiResult.Unreachable
         assertEquals(SyncRunner.Outcome.Retry, runner.run())

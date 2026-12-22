@@ -1,0 +1,255 @@
+package org.kysecurity.calendar.core.session
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.kysecurity.calendar.core.sync.ApiResult
+import org.kysecurity.calendar.core.sync.HttpSyncApi
+import org.kysecurity.calendar.core.sync.ServerCalendar
+import org.kysecurity.calendar.core.sync.SyncApi
+
+/** One small secret on disk, sealed. Android implements it under Keystore. */
+interface SealedFile {
+    /** Null when there is none; throws when there is one that can't be read. */
+    fun read(): ByteArray?
+    fun write(bytes: ByteArray)
+
+    /** Throws when the file is still there afterwards. */
+    fun delete()
+}
+
+/** Everything synced to this device. */
+fun interface LocalData {
+    /** Deletes it, and throws when any of it is still there afterwards. */
+    fun wipe()
+}
+
+sealed class SessionState {
+    /** Not read from disk yet. */
+    data object Loading : SessionState()
+
+    /** [revoked]: the server confirmed that this device's access was ended. */
+    data class SignedOut(val revoked: Boolean = false) : SessionState()
+    data object Active : SessionState()
+
+    /** Signed in, but nothing may be shown: [expired], or too long since the server accepted it. */
+    data class Paused(val expired: Boolean) : SessionState()
+
+    /** There is a session this device can't read now. Nothing is deleted unless the person signs out. */
+    data object Unreadable : SessionState()
+
+    /** A sign-out or revocation has begun and couldn't be finished; it is tried again. */
+    data object Ending : SessionState()
+}
+
+/**
+ * Owns the hosted session: what is kept, when access pauses and the only two ways data is deleted.
+ *
+ * - **Deletion** needs the person's own [signOut] or a revocation confirmed by two different
+ *   routes ([checked]). A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
+ *   deletes anything.
+ * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
+ *   access pauses until it does again. A clock set back pauses too.
+ * - **Sign-out** works offline. The local data goes first; the token waits in its own sealed file
+ *   until the server has ended it, for at most [LOGOUT_KEEP_MS].
+ *
+ * [current] never blocks. Everything else does disk or network work, off the main thread.
+ */
+class SessionKeeper(
+    private val origin: String,
+    private val sessionFile: SealedFile,
+    private val logoutFile: SealedFile,
+    private val data: LocalData,
+    private val logout: (token: String) -> Boolean,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+    private val logoutLock = Any()
+
+    @Volatile
+    private var saved: SavedSession? = null
+    private var savedAtMs = 0L
+    private val mutableState = MutableStateFlow<SessionState>(SessionState.Loading)
+    val state: StateFlow<SessionState> = mutableState
+
+    /** The session requests may use, or null: signed out, ending or expired. */
+    fun current(): HostedSession? = saved?.takeIf { !it.ending && !it.expired }?.session
+
+    /** Reads the session once; a failed read or an unfinished ending is tried again on each call. */
+    fun load(): SessionState = synchronized(lock) {
+        when (mutableState.value) {
+            SessionState.Loading, SessionState.Unreadable -> read()
+            SessionState.Ending -> end(revoked = false)
+            else -> refresh()
+        }
+        mutableState.value
+    }
+
+    private fun read() {
+        val found = try {
+            sessionFile.read()?.let(SavedSession::decode)
+        } catch (_: Exception) {
+            mutableState.value = SessionState.Unreadable
+            return
+        }
+        when {
+            found == null -> mutableState.value = SessionState.SignedOut()
+            // Another build's account: its token must not reach this build's server.
+            found.session.origin != origin -> mutableState.value = SessionState.Unreadable
+            else -> {
+                saved = found
+                savedAtMs = found.confirmedAtMs
+                if (found.ending) end(revoked = false) else refresh()
+            }
+        }
+    }
+
+    private fun refresh() {
+        val s = saved ?: return
+        val age = clock() - s.confirmedAtMs
+        mutableState.value = when {
+            s.expired -> SessionState.Paused(expired = true)
+            age !in 0..GRACE_MS -> SessionState.Paused(expired = false)
+            else -> SessionState.Active
+        }
+    }
+
+    /**
+     * Keeps a completed sign-in. The same account's data stays and its earlier token is ended.
+     * Another account's sign-in is refused: its data is never replaced without a sign-out.
+     */
+    fun signedIn(session: HostedSession) {
+        load()
+        synchronized(lock) {
+            val before = saved
+            if (mutableState.value == SessionState.Unreadable || mutableState.value == SessionState.Ending) throw SignInException(SignInFailure.OTHER_ACCOUNT)
+            if (before != null && !before.session.sameAccount(session)) throw SignInException(SignInFailure.OTHER_ACCOUNT)
+            val next = SavedSession(session, clock())
+            try {
+                sessionFile.write(next.encode())
+            } catch (_: Exception) {
+                throw SignInException(SignInFailure.STORAGE)
+            }
+            saved = next
+            savedAtMs = next.confirmedAtMs
+            refresh()
+            if (before != null) runCatching { queueLogout(before.session) }
+        }
+    }
+
+    /** Ends a session that was started but not kept. */
+    fun discard(session: HostedSession) {
+        runCatching { queueLogout(session) }.onFailure { logout(session.token) }
+        flushLogouts()
+    }
+
+    /**
+     * [api] with every calendar list read as a check of the session. A list the server gives
+     * confirms it. One `session_revoked` answer isn't enough to end it: a second route must agree.
+     */
+    fun checked(api: SyncApi): SyncApi = object : SyncApi by api {
+        override fun calendars(): ApiResult<List<ServerCalendar>> {
+            val used = current() ?: return SIGNED_OUT
+            val list = api.calendars()
+            when {
+                list is ApiResult.Ok -> confirmed(used)
+                list.says(SESSION_REVOKED) -> if (api.wraps().says(SESSION_REVOKED)) revoked(used)
+                list.says(SESSION_EXPIRED) -> expired(used)
+                else -> synchronized(lock) { refresh() }
+            }
+            return if (current() == null) SIGNED_OUT else list
+        }
+    }
+
+    private fun ApiResult<*>.says(code: String) = this is ApiResult.Failed && status == 401 && this.code == code
+
+    /** Runs [change] unless the session [used] for the request has been replaced or ended since. */
+    private fun ifStill(used: HostedSession, change: (SavedSession) -> Unit) = synchronized(lock) {
+        saved?.takeIf { it.session === used && !it.ending }?.let(change)
+        Unit
+    }
+
+    private fun confirmed(used: HostedSession) = ifStill(used) {
+        val now = clock()
+        val next = it.copy(confirmedAtMs = now)
+        saved = next
+        // Written at most every few minutes: losing the last one only pauses access sooner.
+        if (now - savedAtMs !in 0..WRITE_EVERY_MS && runCatching { sessionFile.write(next.encode()) }.isSuccess) savedAtMs = now
+        refresh()
+    }
+
+    private fun expired(used: HostedSession) = ifStill(used) {
+        val next = it.copy(expired = true)
+        saved = next
+        runCatching { sessionFile.write(next.encode()) }
+        refresh()
+    }
+
+    private fun revoked(used: HostedSession) = ifStill(used) { end(revoked = true) }
+
+    /**
+     * The person's own sign-out: this device's data goes now, whatever the network does. False when
+     * the server still has to be told.
+     */
+    fun signOut(): Boolean {
+        var unqueued: HostedSession? = null
+        synchronized(lock) {
+            if (mutableState.value == SessionState.Loading) read()
+            saved?.takeIf { !it.ending }?.session?.let { s -> runCatching { queueLogout(s) }.onFailure { unqueued = s } }
+            end(revoked = false)
+        }
+        unqueued?.let { logout(it.token) }
+        return flushLogouts()
+    }
+
+    /** Marks the end first, so that a crash can't bring the session back, then deletes everything. */
+    private fun end(revoked: Boolean) {
+        saved?.takeIf { !it.ending }?.copy(ending = true)?.let {
+            saved = it
+            runCatching { sessionFile.write(it.encode()) }
+        }
+        mutableState.value = try {
+            data.wipe()
+            sessionFile.delete()
+            saved = null
+            SessionState.SignedOut(revoked)
+        } catch (_: Exception) {
+            SessionState.Ending
+        }
+    }
+
+    private fun queueLogout(session: HostedSession) = synchronized(logoutLock) {
+        // An unreadable queue is replaced: its tokens are lost either way, and this one isn't yet.
+        val queued = runCatching { queuedLogouts() }.getOrDefault(emptyList())
+        logoutFile.write(PendingLogout.encode(queued + PendingLogout(session.origin, session.token, clock())))
+    }
+
+    /** Tells the server about sign-outs it hasn't heard of. True when none is left. */
+    fun flushLogouts(): Boolean = try {
+        // The requests run outside the lock: a slow server never holds up a sign-out.
+        val done = queuedLogouts().filter { clock() - it.sinceMs > LOGOUT_KEEP_MS || (it.origin == origin && logout(it.token)) }
+            .map { it.token }.toSet()
+        synchronized(logoutLock) {
+            val queued = queuedLogouts()
+            val left = queued.filter { it.token !in done }
+            if (left.isEmpty()) logoutFile.delete() else if (left.size < queued.size) logoutFile.write(PendingLogout.encode(left))
+            left.isEmpty()
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun queuedLogouts() = synchronized(logoutLock) { logoutFile.read()?.let(PendingLogout::decode).orEmpty() }
+
+    companion object {
+        /** How long an outage is tolerated before access pauses (owner rule). */
+        const val GRACE_MS = 24L * 60 * 60 * 1000
+
+        /** The server's own cap on a native session's life: an older token has ended by itself. */
+        const val LOGOUT_KEEP_MS = 30L * 24 * 60 * 60 * 1000
+        const val WRITE_EVERY_MS = 5L * 60 * 1000
+
+        const val SESSION_REVOKED = "session_revoked"
+        const val SESSION_EXPIRED = "session_expired"
+        private val SIGNED_OUT = ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT)
+    }
+}

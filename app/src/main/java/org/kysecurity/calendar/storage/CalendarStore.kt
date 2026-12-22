@@ -239,9 +239,12 @@ abstract class CalendarDatabase : RoomDatabase() {
     abstract fun dao(): CalendarDao
 
     companion object {
+        /** Every store's file name starts with this; sign-out deletes them all by it. */
+        const val PREFIX = "calendar-"
+
         /** The store for one signed-in account, in the app's credential-encrypted data directory. */
         fun open(context: Context, account: String): CalendarDatabase =
-            Room.databaseBuilder(context, CalendarDatabase::class.java, "calendar-$account.db")
+            Room.databaseBuilder(context, CalendarDatabase::class.java, "$PREFIX$account.db")
                 .addMigrations(MIGRATION_1_2)
                 .build()
     }

@@ -9,6 +9,12 @@ import org.kysecurity.calendar.ui.SignInConfig
 /** Runs once per variant: each brand's built-in sign-in and footer settings (design §2). */
 class SignInBrandConfigTest {
     @Test
+    fun onlyTheStagingBuildOffersSignIn() {
+        assertEquals(BuildConfig.IS_STAGING, SignInConfig.offered(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING))
+        assertFalse(SignInConfig.offered("https://calendar.krotri.app", staging = false))
+    }
+
+    @Test
     fun brandFixesOriginNamesAndFooter() {
         when (BuildConfig.BRAND_PROFILE) {
             "krotri" -> {

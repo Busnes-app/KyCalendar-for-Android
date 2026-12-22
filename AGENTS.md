@@ -50,10 +50,11 @@ calendar provider.
   `krotri-brand-assets/mobile/android/calendar`), operator line "Krotri, built on Ky Technologies.",
   built-in origin `https://calendar.krotri.app` (`BuildConfig.HOSTED_ORIGIN`) and no server address
   entry. `ky` reads `app/brand-build.json`: `KyCalendar`, `KyIdentity`, Busnes palettes, the Ky
-  placeholder icon in `app/src/main/res/`, "Built on Ky Technologies." and server address entry.
+  placeholder icon in `app/src/main/res/`, "Built on Ky Technologies."; its server address entry comes with its sign-in.
   Refresh both JSONs from ky-ui `origin/main` with `scripts/brand.mjs` (command in
   `app/build.gradle.kts`).
-- **Signed-out screen:** brand name, sign-in (disabled until native sign-in lands, C-1), offline
+- **Signed-out screen:** brand name, sign-in (staging build only, `SignInConfig.offered`; every other
+  build says it comes later and shows no button), offline
   **Try demo** (`core/DemoCalendar.kt`: in memory only, no network, disk or Keystore) and the shared
   `ui/LegalFooter.kt` (EULA on Krotri only, privacy policy, operator line). The `KR-` store-review
   code arrives with native sign-in.
@@ -89,6 +90,21 @@ calendar provider.
     (`testKrotriPlayStagingUnitTest`); `checkExportedComponents<Variant>` fails if the callback App
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
+- **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
+  - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
+    the handoff packet all succeed for the same account. Any later failure ends the new session on
+    the server too. The app key is zeroed as soon as it has opened; no account key is ever stored.
+  - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
+    person's own sign-out or a confirmed revocation: `401 session_revoked` from two routes
+    (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`), a plain `401`, a
+    `5xx`, no network or an unreadable answer or file deletes nothing. `/api/auth/me` can't confirm
+    a revocation: it answers `200` either way.
+  - Access pauses 24 hours after the server last accepted the session, or when the clock is before
+    that time, and returns with the next valid answer. `session_expired` pauses until the same
+    account signs in again; another account is refused until the person signs out.
+  - Sign-out marks the session as ending, deletes the stores and the session, and then tells the
+    server; an unfinished one is resumed at the next start. The token waits in its own sealed file
+    (`LogoutWorker`), for at most 30 days.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
@@ -177,6 +193,8 @@ calendar provider.
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
   enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
+  Each pass starts with a session check (`SessionKeeper.checked`). Until the Go core can open an
+  object, the staging build's runner verifies nothing, so no synced row is shown.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in
   picker order) lay out from `core/view` (pure Kotlin, tested on the JVM) over expanded
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
