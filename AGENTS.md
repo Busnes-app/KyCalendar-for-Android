@@ -31,7 +31,8 @@ calendar provider.
   sync client, reminders, CI and store metadata.
 - `Busnes-app/KyCalendar` owns the wire formats, the Calendar client core (Go, shipped to Android as
   a `gomobile bind` AAR) and the design spec
-  (`docs/superpowers/specs/2026-12-15-calendar-android-design.md`). Kotlin never reimplements a
+  (`docs/superpowers/specs/2026-12-15-calendar-android-design.md`, on its unmerged branch
+  `spec/calendar-android`, not on `main`). Kotlin never reimplements a
   Calendar format.
 - `Busnes-app/KyIdentity-server` owns sign-in, the keyring handoff and the `acr` contract.
 
@@ -75,6 +76,9 @@ calendar provider.
     callback spends the flow: the sealed seed is deleted from disk at once and the flow is held only
     in memory, with the callback, handed out once for the exchange; later callbacks are dropped.
     `KeyringCallbackActivity` does this Keystore work off the main thread.
+  - Calendar's slot envelope is sealed under the label `kycalendar`, purpose `slot-seed`
+    (`KeyringProtocol.openSlotSeed`). `slot-seed-vector.json` is made with the web's own
+    `keyring.js` by `scripts/slot-seed-vector.mjs`; remake it if the web's envelope changes.
   - `storage/PendingSeedStore.kt` is the pending-flow half of Chat's `KeyringSubkeyStore`: the
     ephemeral seed and PKCE verifier sealed per flow under Keystore (`setUnlockedDeviceRequired`).
     A failed save, and every clear, leaves no metadata, key alias or `.tmp` file behind

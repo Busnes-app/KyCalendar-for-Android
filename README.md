@@ -4,9 +4,10 @@ Native Android client (`org.kysecurity.calendar`) for end-to-end encrypted
 [KyCalendar](https://github.com/Busnes-app/KyCalendar) calendars, built with Material 3 and Jetpack
 Compose.
 
-This is pre-release software under active development. The design lives in KyCalendar's
-`docs/superpowers/specs/2026-12-15-calendar-android-design.md`. Report bugs or request features in
-[Issues](https://github.com/Busnes-app/KyCalendar-for-Android/issues).
+This is pre-release software under active development. The draft design is
+[2026-12-15-calendar-android-design.md](https://github.com/Busnes-app/KyCalendar/blob/spec/calendar-android/docs/superpowers/specs/2026-12-15-calendar-android-design.md)
+on KyCalendar's `spec/calendar-android` branch, not yet merged to `main`. Report bugs or request
+features in [Issues](https://github.com/Busnes-app/KyCalendar-for-Android/issues).
 
 ## Build flavours
 

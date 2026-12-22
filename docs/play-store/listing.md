@@ -17,7 +17,7 @@ Private calendar preview with offline demo views and hardened local design.
 Krotri Calendar is the native Android client for Krotri calendars and tasks, currently available as an offline preview build while account sign-in and end-to-end encrypted sync finish rollout.
 
 What works in this build:
-- Offline Try demo mode with Month, Week, Day, and Agenda views over sample events and tasks kept strictly in memory (nothing is sent over the network or written to disk).
+- Offline Try demo mode with Month, Week, Work week (Monday to Friday), Day, and Agenda views over sample events and tasks kept strictly in memory (nothing is sent over the network or written to disk).
 - Event and task editor screens with recurrence, all-day, time zone, and priority controls (saving is disabled until phone enrollment and encrypted sync land in a follow-up update).
 - Hardened privacy defaults: recents thumbnails disabled on every screen, cloud backup disabled, cleartext traffic disabled, and zero Google Play Services, ads, or analytics SDKs.
 
