@@ -7,8 +7,62 @@ data class Change(val seq: Long, val name: String, val deleted: Boolean)
 data class ChangesPage(val changes: List<Change>, val syncToken: String, val hasMore: Boolean)
 
 /**
+ * One calendar as the server lists it (`GET /api/e2ee/v1/calendars`). [sealedMetadata] holds its
+ * name, sealed; null when the server has none. [kind], [role] and [components] keep the server's
+ * own words, so a value this app doesn't know is stored rather than guessed at.
+ */
+data class ServerCalendar(
+    val id: String,
+    val kind: String,
+    val role: String,
+    val color: String,
+    val components: List<String>,
+    val sealedMetadata: ByteArray?,
+    val rotateRequired: Boolean,
+    val subscribed: Boolean,
+    val archived: Boolean,
+) {
+    /** The account's own live calendar: the only kind the first release reads. */
+    val own: Boolean get() = role == "owner" && kind == "personal" && !archived
+}
+
+/** A signed append-only chain: the account's own, or ([perCalendar]) one of a calendar's. */
+enum class ChainKind(val wire: String, val perCalendar: Boolean) {
+    BUNDLE("bundle", false),
+    DEVICE("device", false),
+    SLOT("slot", false),
+
+    /** The keys this account has confirmed; each record carries a sealed copy of the pins. */
+    PINS("pins", false),
+    CALENDAR("calendar", true),
+    GRANT("grant", true),
+}
+
+/** One signed chain record as served. [seal] is present on [ChainKind.PINS] only. */
+data class ChainRecord(val seq: Long, val record: ByteArray, val seal: PinSeal? = null)
+
+/** The pins as sealed under version [accountKeyVersion] of the account key. */
+data class PinSeal(val sealed: ByteArray, val accountKeyVersion: Long)
+
+/**
+ * A calendar key version wrapped to this account: ciphertext plus the signed record of who
+ * wrapped it. [former] marks a wrap kept from a membership that has ended.
+ */
+data class CalendarWrap(
+    val calendar: String,
+    val version: Long,
+    val wrapRecord: ByteArray,
+    val wrappedSeed: ByteArray,
+    val former: Boolean,
+)
+
+/** A server worker's key, wrapped to version [keyVersion] of the calendar key (feeds, rooms, bookings). */
+data class WorkerKey(val id: String, val keyVersion: Long, val wrapped: ByteArray)
+
+/**
  * A sealed object exactly as the server serves it (design §5.2: rows kept "as served"). The
  * skeleton is the readable part (EE3); [sealed] is opened only in memory, only after verification.
+ * [uid], [component] and [workerKeys] are inputs to opening it.
  */
 data class ServerObject(
     val calendar: String,
@@ -17,7 +71,13 @@ data class ServerObject(
     val partsVersion: Long,
     val skeleton: String,
     val sealed: ByteArray,
+    val uid: String,
+    val component: String,
+    val workerKeys: List<WorkerKey> = emptyList(),
 )
+
+/** What a write answers: the version now stored. The server sends nothing else back. */
+data class Written(val etag: String, val partsVersion: Long)
 
 /** A stored object: as served, plus whether this device has verified it (design §5.1). */
 data class StoredObject(val obj: ServerObject, val verified: Boolean)

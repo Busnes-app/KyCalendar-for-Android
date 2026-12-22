@@ -4,14 +4,21 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.kysecurity.calendar.core.sync.CalendarWrap
+import org.kysecurity.calendar.core.sync.ChainKind
+import org.kysecurity.calendar.core.sync.ChainRecord
 import org.kysecurity.calendar.core.sync.OutboxOp
+import org.kysecurity.calendar.core.sync.PinSeal
+import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
+import org.kysecurity.calendar.core.sync.WorkerKey
 
 /** The Room store holds the LocalStore contract the sync engine relies on (design §5.1, §5.2). */
 @RunWith(AndroidJUnit4::class)
@@ -22,7 +29,7 @@ class RoomLocalStoreTest {
     @After
     fun close() = db.close()
 
-    private fun obj(name: String, etag: String) = ServerObject("cal", name, etag, 1, "skel", byteArrayOf(1, 2))
+    private fun obj(name: String, etag: String) = ServerObject("cal", name, etag, 1, "skel", byteArrayOf(1, 2), "u-$name", "VEVENT", listOf(WorkerKey("w", 3, byteArrayOf(9))))
 
     @Test
     fun rowsAreKeptAsServedAndVerifiedOnlyForTheirEtag() {
@@ -35,6 +42,40 @@ class RoomLocalStoreTest {
         store.putServed(obj("a", "e2"))
         assertFalse("a new version kept the old verification", store.get("cal", "a")!!.verified)
         assertEquals(listOf("e2"), store.unverified().map { it.etag })
+    }
+
+    @Test
+    fun whatOpeningNeedsReadsBack() {
+        store.putServed(obj("a", "e1"))
+        val got = store.get("cal", "a")!!.obj
+        assertEquals("u-a" to "VEVENT", got.uid to got.component)
+        assertEquals("w" to 3L, got.workerKeys.single().let { it.id to it.keyVersion })
+        assertArrayEquals(byteArrayOf(9), got.workerKeys.single().wrapped)
+
+        store.appendChain(ChainKind.PINS, null, listOf(ChainRecord(1, byteArrayOf(1), PinSeal(byteArrayOf(2), 4))))
+        store.appendChain(ChainKind.CALENDAR, "cal", listOf(ChainRecord(1, byteArrayOf(5)), ChainRecord(2, byteArrayOf(6))))
+        store.appendChain(ChainKind.CALENDAR, "cal", listOf(ChainRecord(2, byteArrayOf(7))))
+        assertEquals(2L, store.chainHead(ChainKind.CALENDAR, "cal"))
+        assertEquals(0L, store.chainHead(ChainKind.CALENDAR, "other"))
+        assertArrayEquals("a stored record was replaced", byteArrayOf(6), store.chain(ChainKind.CALENDAR, "cal")[1].record)
+        assertEquals(4L, store.chain(ChainKind.PINS, null).single().seal!!.accountKeyVersion)
+
+        store.putWraps(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)))
+        store.putWraps(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = true)))
+        store.putWraps(emptyList())
+        assertTrue(store.wraps("cal").single().former)
+    }
+
+    @Test
+    fun anUnlistedCalendarKeepsItsRows() {
+        val cal = ServerCalendar("cal", "personal", "owner", "#112233", listOf("VEVENT"), byteArrayOf(1), rotateRequired = false, subscribed = false, archived = false)
+        store.putCalendars(listOf(cal, cal.copy(id = "b", sealedMetadata = null)))
+        assertEquals(listOf("b", "cal"), store.calendars().map { it.id })
+        assertEquals(listOf("VEVENT"), store.calendars()[1].components)
+        store.putServed(obj("a", "e1"))
+        store.putCalendars(emptyList())
+        assertTrue(store.calendars().isEmpty())
+        assertTrue(store.get("cal", "a") != null)
     }
 
     @Test
@@ -75,7 +116,7 @@ class RoomLocalStoreTest {
         store.setSyncToken("cal", "t1")
         assertEquals("t1", store.syncToken("cal"))
         store.putServed(obj("a", "e1"))
-        store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf()))
+        store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
         store.clearCalendar("cal")
         store.setSyncToken("cal", null)
         assertNull(store.syncToken("cal"))
@@ -88,7 +129,7 @@ class RoomLocalStoreTest {
         store.putServed(obj("a", "e1"))
         store.markVerified("cal", "a", "e1")
         store.putServed(obj("b", "e1")) // not verified
-        store.putServed(ServerObject("other", "c", "e1", 1, "skel", byteArrayOf(1)))
+        store.putServed(ServerObject("other", "c", "e1", 1, "skel", byteArrayOf(1), "u", "VEVENT"))
         store.markVerified("other", "c", "e1")
         store.putServed(obj("q", "e1"))
         store.markVerified("cal", "q", "e1")

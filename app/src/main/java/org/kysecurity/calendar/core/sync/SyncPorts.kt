@@ -5,12 +5,26 @@ package org.kysecurity.calendar.core.sync
  * transport adds it. Reads while the phone is locked go without one.
  */
 interface SyncApi {
-    /** The IDs of the calendars this account can read. */
-    fun calendars(): ApiResult<List<String>>
+    /** The calendars this account can read, its own and shared ones. */
+    fun calendars(): ApiResult<List<ServerCalendar>>
+
+    /**
+     * The records of a chain that follow [after] (0 for the start), at most [CHAIN_PAGE]; fewer
+     * mean the chain ends there. [calendar] is given for a per-calendar kind only.
+     */
+    fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>>
+
+    /** Every calendar key wrapped to this account. */
+    fun wraps(): ApiResult<List<CalendarWrap>>
     fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
-    fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject>
+    fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written>
     fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit>
+
+    companion object {
+        /** Records asked for in one chain request. */
+        const val CHAIN_PAGE = 64
+    }
 }
 
 /** Checks a served object against the signed chains (the Go core, design §3.1). */
@@ -34,6 +48,26 @@ fun interface LockState {
 
 /** The offline store (Room in the app). Every call is one transaction. */
 interface LocalStore {
+    /**
+     * Records the server's current list. A calendar the list leaves out is only marked unlisted:
+     * its rows and keys stay, since one answer is no proof that access ended.
+     */
+    fun putCalendars(calendars: List<ServerCalendar>)
+
+    /** The calendars of the latest list. */
+    fun calendars(): List<ServerCalendar>
+
+    /** Adds and updates wraps; one the server stops listing is kept. */
+    fun putWraps(wraps: List<CalendarWrap>)
+    fun wraps(calendar: String): List<CalendarWrap>
+
+    /** The last stored record's number, 0 for none. */
+    fun chainHead(kind: ChainKind, calendar: String?): Long
+
+    /** Appends records; one already stored is never replaced. */
+    fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>)
+    fun chain(kind: ChainKind, calendar: String?): List<ChainRecord>
+
     fun syncToken(calendar: String): String?
     fun setSyncToken(calendar: String, token: String?)
 

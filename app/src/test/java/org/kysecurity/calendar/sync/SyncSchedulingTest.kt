@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.FakeApi
+import org.kysecurity.calendar.core.sync.ServerCalendar
+import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
@@ -40,8 +43,8 @@ class SyncSchedulingTest {
     @Test
     fun theForegroundLoopSyncsOnOpenAndThenOnItsInterval() = runBlocking {
         val api = FakeApi()
-        val runner = SyncRunner(api, SyncEngine(api, MemoryStore(), { true }, { _, _ -> null }, { true }))
-        api.calendarList = ApiResult.Ok(listOf("cal"))
+        val runner = runner(api)
+        api.calendarList = ApiResult.Ok(listOf(calendar("cal")))
         runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 100) } }
         assertTrue(api.pulled.size in 2..4, "passes in 250 ms at a 100 ms interval: ${api.pulled.size}")
     }
@@ -49,7 +52,7 @@ class SyncSchedulingTest {
     @Test
     fun theForegroundLoopStopsWhenSignedOut() = runBlocking {
         val api = FakeApi()
-        val runner = SyncRunner(api, SyncEngine(api, MemoryStore(), { true }, { _, _ -> null }, { true }))
+        val runner = runner(api)
         api.calendarList = ApiResult.Failed(401, "session_expired")
         withTimeout(1_000) { SyncScheduling.foregroundLoop(runner, intervalMs = 10) } // returns, not times out
     }
@@ -57,15 +60,17 @@ class SyncSchedulingTest {
     @Test
     fun aPassThatThrowsDoesNotEndTheForegroundLoop() = runBlocking {
         var calls = 0
-        val api = object : org.kysecurity.calendar.core.sync.SyncApi by FakeApi() {
-            override fun calendars(): ApiResult<List<String>> {
+        val api = object : SyncApi by FakeApi() {
+            override fun calendars(): ApiResult<List<ServerCalendar>> {
                 calls++
                 throw IllegalStateException("store failure")
             }
         }
-        val runner = SyncRunner(api, SyncEngine(api, MemoryStore(), { true }, { _, _ -> null }, { true }))
+        val runner = runner(api)
         runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 50) } }
             .onFailure { assertTrue(it is kotlinx.coroutines.TimeoutCancellationException, "the loop ended with $it") }
         assertTrue(calls >= 3, "the loop stopped after a failing pass: $calls calls")
     }
+
+    private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { true }, { _, _ -> null }, { true }), it) }
 }

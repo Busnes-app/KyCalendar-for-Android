@@ -14,6 +14,25 @@ class MemoryStore : LocalStore {
     val ops = mutableListOf<OutboxOp>()
     private var nextSeq = 1L
 
+    val calendarRows = linkedMapOf<String, ServerCalendar>()
+    var listed = emptySet<String>()
+    val wrapRows = linkedMapOf<Pair<String, Long>, CalendarWrap>()
+    val chains = mutableMapOf<Pair<ChainKind, String?>, List<ChainRecord>>()
+
+    override fun putCalendars(calendars: List<ServerCalendar>) {
+        calendars.associateByTo(calendarRows) { it.id }
+        listed = calendars.map { it.id }.toSet()
+    }
+    override fun calendars() = calendarRows.values.filter { it.id in listed }
+    override fun putWraps(wraps: List<CalendarWrap>) {
+        wraps.associateByTo(wrapRows) { it.calendar to it.version }
+    }
+    override fun wraps(calendar: String) = wrapRows.values.filter { it.calendar == calendar }
+    override fun chainHead(kind: ChainKind, calendar: String?) = chain(kind, calendar).lastOrNull()?.seq ?: 0
+    override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) {
+        chains[kind to calendar] = (chain(kind, calendar) + records).distinctBy { it.seq }
+    }
+    override fun chain(kind: ChainKind, calendar: String?) = chains[kind to calendar].orEmpty()
     override fun syncToken(calendar: String) = tokens[calendar]
     override fun setSyncToken(calendar: String, token: String?) {
         if (token == null) tokens.remove(calendar) else tokens[calendar] = token
@@ -59,22 +78,32 @@ class FakeApi : SyncApi {
     val writes = mutableListOf<String>()
     var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
     private var etag = 100
-    var calendarList: ApiResult<List<String>> = ApiResult.Ok(listOf("cal"))
+    var calendarList: ApiResult<List<ServerCalendar>> = ApiResult.Ok(listOf(calendar("cal")))
+    val chains = mutableMapOf<Pair<ChainKind, String?>, List<ChainRecord>>()
+    var wrapList: ApiResult<List<CalendarWrap>> = ApiResult.Ok(emptyList())
+    val chainReads = mutableListOf<String>()
+    var chainAnswer: (ChainKind, String?) -> ApiResult<List<ChainRecord>>? = { _, _ -> null }
     val pulled = mutableListOf<String>()
 
     override fun calendars() = calendarList
+    override fun wraps() = wrapList
+    override fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>> {
+        chainReads += "${calendar ?: "me"}/${kind.wire}>$after"
+        chainAnswer(kind, calendar)?.let { return it }
+        return ApiResult.Ok(chains[kind to calendar].orEmpty().filter { it.seq > after }.take(SyncApi.CHAIN_PAGE))
+    }
 
-    fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1))
+    fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1), "uid-$name", "VEVENT")
 
     override fun changes(calendar: String, syncToken: String?) = pulled.add(calendar).let { pages.removeFirstOrNull() } ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
         objects[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
-    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {
+    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
         writes += "PUT $name if=$ifMatch body=${String(body)}"
         writeAnswer(OutboxOp.Kind.PUT, name, ifMatch)?.let { return it }
         val o = obj(name, "e${etag++}")
         objects[name] = o
-        return ApiResult.Ok(o)
+        return ApiResult.Ok(Written(o.etag, o.partsVersion))
     }
     override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
         writes += "DELETE $name if=$ifMatch"
@@ -83,6 +112,11 @@ class FakeApi : SyncApi {
         return ApiResult.Ok(Unit)
     }
 }
+
+fun calendar(id: String, role: String = "owner", kind: String = "personal", archived: Boolean = false) =
+    ServerCalendar(id, kind, role, "", listOf("VEVENT"), byteArrayOf(5), rotateRequired = false, subscribed = false, archived = archived)
+
+fun records(seqs: LongRange) = seqs.map { ChainRecord(it, "r$it".toByteArray()) }
 
 class SyncEngineTest {
     private val store = MemoryStore()
@@ -206,6 +240,53 @@ class SyncEngineTest {
         assertEquals(SyncEngine.PushOutcome.Failed, e.push())
         assertEquals(0, merged, "a quarantined copy reached the merger")
         assertEquals(listOf("PUT a if=old body=mine"), api.writes)
+    }
+
+    @Test
+    fun aWrittenObjectIsStoredAsTheServerServesIt() {
+        engine.edit("cal", "a", OutboxOp.Kind.PUT, null, "x".toByteArray())
+        assertEquals(SyncEngine.PushOutcome.Done, engine.push())
+        val stored = store.get("cal", "a")!!
+        assertEquals(api.objects["a"], stored.obj)
+        assertFalse(stored.verified, "a row was trusted because this device wrote it")
+    }
+
+    @Test
+    fun keysArePulledPageByPageFromTheStoredHead() {
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..130L)
+        api.chains[ChainKind.DEVICE to null] = records(1L..2L)
+        api.wrapList = ApiResult.Ok(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)))
+        assertTrue(engine.pullKeys(listOf("cal")))
+        assertEquals((1L..130L).toList(), store.chain(ChainKind.CALENDAR, "cal").map { it.seq })
+        assertEquals(listOf("cal/calendar>0", "cal/calendar>64", "cal/calendar>128"), api.chainReads.filter { "calendar>" in it })
+        assertEquals(1, store.wraps("cal").size)
+        assertEquals(setOf("me/bundle", "me/device", "me/slot", "me/pins", "cal/calendar", "cal/grant"), api.chainReads.map { it.substringBefore('>') }.toSet())
+
+        api.chainReads.clear()
+        api.chains[ChainKind.DEVICE to null] = records(1L..3L)
+        assertTrue(engine.pullKeys(listOf("cal")))
+        assertTrue("me/device>2" in api.chainReads && "cal/calendar>130" in api.chainReads, "${api.chainReads}")
+        assertEquals(listOf(1L, 2L, 3L), store.chain(ChainKind.DEVICE, null).map { it.seq })
+    }
+
+    @Test
+    fun oneFailedKeyReadKeepsTheRestAndEverythingStored() {
+        api.chains[ChainKind.DEVICE to null] = records(1L..2L)
+        api.chains[ChainKind.GRANT to "cal"] = records(1L..1L)
+        assertTrue(engine.pullKeys(listOf("cal")))
+        api.chains[ChainKind.GRANT to "cal"] = records(1L..2L)
+        api.chainAnswer = { kind, _ -> if (kind == ChainKind.DEVICE) ApiResult.Failed(403) else null }
+        api.wrapList = ApiResult.Unreachable
+        assertFalse(engine.pullKeys(listOf("cal")))
+        assertEquals(2, store.chain(ChainKind.DEVICE, null).size, "a refused read dropped stored records")
+        assertEquals(2, store.chain(ChainKind.GRANT, "cal").size, "one failure stopped the other chains")
+    }
+
+    @Test
+    fun aChainLongerThanTheCoreAcceptsIsNotFollowed() {
+        api.chains[ChainKind.SLOT to null] = records(1L..5000L)
+        assertFalse(engine.pullKeys(emptyList()))
+        assertEquals(SyncEngine.MAX_CHAIN, store.chain(ChainKind.SLOT, null).size)
     }
 
     @Test
