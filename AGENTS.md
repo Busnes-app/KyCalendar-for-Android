@@ -108,26 +108,47 @@ calendar provider.
   does not decrease below previous `v*` releases, confirms tag/release `v<version>` does not exist,
   builds unsigned Krotri artifacts (`krotriPlay` AAB, `krotriGithub` APK, and `krotriFdroid` APK
   for our own F-Droid repo), and runs `checkGoCorePin`, `checkExportedComponents*Release`,
-  zero-Google, `arm64-v8a`-only, and fixture checks. The separate `sign-and-publish` job runs in
-  `environment: release` with no repository checkout and pinned Android `build-tools` (`36.0.0`):
-  before loading any key it re-checks `main` ancestry, reads the expected signing certificate
-  SHA-256 from `gradle/release-signing-cert-sha256.txt` at `github.sha` (failing closed if unset),
-  and inspects the exact 3 unsigned artifacts (`applicationId`, `versionName`, `versionCode`,
-  non-debuggable, `arm64-v8a` only, no fixtures, checksums). It then verifies the keystore
-  certificate SHA-256 before signing, signs AAB (`jarsigner` + `jar verified.`) and APKs
-  (`zipalign -P 16` + `apksigner`), verifies the certificate SHA-256 on every signed file, attests
-  provenance for `github.sha`, re-checks `main` ancestry, creates `refs/tags/v<version>` at
-  `github.sha` via the Git Refs API and reads it back, creates a draft release (`--verify-tag --draft`),
-  uploads and verifies asset names/sizes, and finally publishes the draft (`kyFdroid` is built and
-  signed by the main F-Droid repository and is not published by this workflow).
-  - **Halfway recovery (if `sign-and-publish` fails after creating the tag or draft release):**
-    once `refs/tags/v<version>` is created, it is public on GitHub. **Never** publish a partial
-    draft release. The release coordinator decides recovery:
-    1. If no release was published and nobody could have used the tag yet, the unfinished draft
-       release and `refs/tags/v<version>` may be deleted **once**, the underlying failure fixed,
-       and `release.yml` re-dispatched from `main`.
-    2. Otherwise (if the release was published or the tag may already have been observed/consumed),
-       leave the tag immutable and bump `versionCode` + `versionName` on `main` for a new release.
+  zero-Google, `arm64-v8a`-only, and fixture checks. A dedicated read-only `inspect-unsigned` job
+  (`permissions: { contents: read }`, no `id-token`, no signing environment, no repository checkout)
+  downloads the unsigned bundle and APKs, validates each archive's canonical ZIP structure
+  (full entry decompression + CRC-32 with fixed entry-count, size, and compression-ratio limits;
+  refusing prepended/trailing data, archive comments, unexplained gaps, ZIP64, local/central
+  header mismatches, encryption, methods other than stored/deflated, unsafe names, and case-only
+  collisions outside `aapt2 optimize`'s mixed-case short names under `res/`), inspects them with
+  pinned `aapt2` (`build-tools` `36.0.0`) and SHA-256-pinned Google `bundletool` (`applicationId`,
+  `versionName`, `versionCode`, non-debuggable, `arm64-v8a`-only native libs, no extra modules,
+  no fixtures, checksums, and manifest `org.kysecurity.release.brand` /
+  `org.kysecurity.release.channel` consistency across the three variants — note this manifest
+  label check catches mislabelled or swapped files and does **not** prove which flavor produced
+  the code against a compromised build dependency, which is mitigated by
+  `gradle/verification-metadata.xml`, commit-pinned Actions, and review), and outputs the three
+  verified SHA-256 digests. The separate `sign-and-publish` job runs in `environment: release`
+  with no repository checkout and pinned Android `build-tools` (`36.0.0`, `zipalign`/`apksigner`
+  only — no `bundletool` or `aapt2` parsing): before loading any key it re-checks `main`
+  ancestry, reads the expected signing certificate SHA-256 from
+  `gradle/release-signing-cert-sha256.txt` at `github.sha` (failing closed if unset), and
+  verifies that the exact unsigned files match the three SHA-256 digests from `inspect-unsigned`
+  before atomically staging them into `verified-unsigned/`. It then verifies the keystore
+  certificate SHA-256 before signing, signs the AAB (`jarsigner -sigfile RELEASE` +
+  `jar verified.`) and APKs (`zipalign -P 16` + `apksigner` v2/v3 only, `--v1-signing-enabled
+  false`), verifies the certificate SHA-256 on every signed file, verifies via a single entry
+  point that every ZIP entry's name and decompressed content SHA-256 is unchanged across all
+  three signed artifacts (allowing only `META-INF/MANIFEST.MF`, `META-INF/RELEASE.SF`, and one
+  of `META-INF/RELEASE.{RSA,EC,DSA}` on the Play AAB and zero added ZIP entries on APKs, while
+  rejecting duplicate entry names), attests provenance for `github.sha`, re-checks `main`
+  ancestry, creates `refs/tags/v<version>` at `github.sha` via the Git Refs API and reads it
+  back, creates a draft release (`--verify-tag --draft`), uploads and verifies asset
+  names/sizes/digests, and finally publishes the draft (`kyFdroid` is built and signed by the
+  main F-Droid repository and is not published by this workflow). The canonical verification
+  logic lives in `scripts/release_verify.py` and is tested against hostile fixtures (and checked
+  for exact heredoc + call-site parity with `release.yml`) in CI via
+  `scripts/test_release_verify.py`.
+  - **Halfway recovery (if `sign-and-publish` fails after attesting or creating the tag or draft release):**
+    a failed release can leave a public provenance record behind, which is harmless and stays. Once
+    `refs/tags/v<version>` is created, it is public on GitHub and **must never be deleted or moved**.
+    **Never** publish a partial draft release (delete only the unfinished draft release if needed).
+    Fix the underlying failure, leave the tag immutable, and bump `versionCode` + `versionName` on
+    `main` for a new release.
   - Local release builds can still optionally pass `KY_RELEASE_STORE_FILE` et al. via
     `signingConfigs.release`. Store listing, Data Safety, and reviewer qualification notes live in
     `docs/play-store/` and `fastlane/metadata/android/en-US/`.
