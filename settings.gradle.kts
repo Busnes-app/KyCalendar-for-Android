@@ -11,18 +11,20 @@ pluginManagement {
         // runners (HTTP 429), and after one refusal Gradle disables the repository for the whole
         // build. The mirror serves Central's own bytes, and gradle/verification-metadata.xml checks
         // every one, so it can't substitute content. Central itself stays as the fallback.
-        val centralMirror = maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") {
             name = "MavenCentralMirror"
         }
-        val central = mavenCentral()
-        // Kotlin plugin markers come from Maven Central (or its mirror) only. The plugin portal
-        // serves its own, different bytes for the same marker coordinates
-        // (org.jetbrains.kotlin.plugin.compose), so letting it answer made verification flip.
-        exclusiveContent {
-            forRepositories(centralMirror, central)
-            filter { includeGroupByRegex("org\\.jetbrains\\.kotlin.*") }
+        mavenCentral()
+        // Exclude Kotlin plugin markers from the plugin portal so they resolve only from Maven
+        // Central (or its mirror) above. The plugin portal serves its own, different bytes for
+        // the same marker coordinates (org.jetbrains.kotlin.plugin.compose), which would flip
+        // checksum verification. Filtering the portal (rather than using exclusiveContent on the
+        // mirror/Central) keeps the mirror serving all other plugin-classpath dependencies too.
+        gradlePluginPortal {
+            content {
+                excludeGroupByRegex("org\\.jetbrains\\.kotlin.*")
+            }
         }
-        gradlePluginPortal()
     }
 }
 dependencyResolutionManagement {
