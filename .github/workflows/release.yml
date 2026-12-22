@@ -17,8 +17,6 @@ concurrency:
 env:
   EXPECTED_APP_ID: org.kysecurity.calendar
   BUILD_TOOLS_VERSION: 36.0.0
-  BUNDLETOOL_VERSION: 1.18.3
-  BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
 
 jobs:
   validate-and-build:
@@ -251,17 +249,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  sign-and-publish:
-    name: sign and publish release artifacts
+  inspect-unsigned:
+    name: inspect unsigned artifacts
     needs: validate-and-build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: release
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    timeout-minutes: 15
+      contents: read
+    timeout-minutes: 10
+    env:
+      BUNDLETOOL_VERSION: 1.18.3
+      BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+    outputs:
+      play_aab_sha256: ${{ steps.inspect.outputs.play_aab_sha256 }}
+      github_apk_sha256: ${{ steps.inspect.outputs.github_apk_sha256 }}
+      fdroid_apk_sha256: ${{ steps.inspect.outputs.fdroid_apk_sha256 }}
     steps:
       - name: Download unsigned release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -272,7 +274,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Ensure pinned Android build-tools and bundletool
+      - name: Ensure pinned Android build-tools (aapt2) and bundletool
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -283,20 +285,16 @@ jobs:
             # Avoid `yes | ...` under pipefail (SIGPIPE 141); check sdkmanager's own exit code.
             printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "${sdkmanager}" --install "build-tools;${BUILD_TOOLS_VERSION}" >/dev/null
           fi
-          for tool in aapt2 zipalign apksigner; do
-            test -x "${bt_dir}/${tool}"
-          done
+          test -x "${bt_dir}/aapt2"
 
           bundletool_jar="${RUNNER_TEMP}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
           curl -fsSL \
             "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar" \
             -o "${bundletool_jar}"
           printf '%s  %s\n' "${BUNDLETOOL_SHA256}" "${bundletool_jar}" | sha256sum -c -
-      - name: Verify main ancestry, expected cert pin, and unsigned artifacts before loading key
-        id: precheck
+      - name: Inspect unsigned artifacts and emit verified SHA-256 digests
+        id: inspect
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
           TAG: ${{ needs.validate-and-build.outputs.tag }}
           VERSION: ${{ needs.validate-and-build.outputs.version }}
           VERSION_CODE: ${{ needs.validate-and-build.outputs.version_code }}
@@ -315,25 +313,7 @@ jobs:
             exit 1
           fi
 
-          # Re-verify GITHUB_SHA is still on main before loading any signing key.
-          compare_status=$(gh api "repos/${REPO}/compare/${GITHUB_SHA}...main" --jq '.status')
-          if [ "${compare_status}" != "identical" ] && [ "${compare_status}" != "ahead" ]; then
-            echo "Commit ${GITHUB_SHA} is no longer on main (compare status: ${compare_status})." >&2
-            exit 1
-          fi
-
-          # Read expected signing certificate SHA-256 directly from GITHUB_SHA without checking out repo code.
-          raw_pin=$(gh api \
-            -H "Accept: application/vnd.github.raw+json" \
-            "repos/${REPO}/contents/gradle/release-signing-cert-sha256.txt?ref=${GITHUB_SHA}")
-          expected_sha256=$(printf '%s\n' "${raw_pin}" | sed -e 's/#.*//' -e 's/[[:space:]]//g' | tr -d ':' | tr 'A-F' 'a-f' | awk 'NF')
-          if ! [[ "${expected_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "$(printf '%s\n' "${expected_sha256}" | wc -l)" -ne 1 ]; then
-            echo "gradle/release-signing-cert-sha256.txt at ${GITHUB_SHA} must contain exactly one 64-hex SHA-256 fingerprint; refusing to sign." >&2
-            exit 1
-          fi
-          echo "expected_cert_sha256=${expected_sha256}" >> "$GITHUB_OUTPUT"
-
-          # Self-contained pre-signing verifier (runs zero repository code; also testable against fixtures).
+          # Self-contained pre-signing verifier (runs zero repository code, with read-only permissions and no secrets).
           bt_dir="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/${BUILD_TOOLS_VERSION}"
           bundletool_jar="${RUNNER_TEMP}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
           python3 - \
@@ -343,7 +323,8 @@ jobs:
             "${VERSION_CODE}" \
             "${EXPECTED_APP_ID}" \
             "${bt_dir}/aapt2" \
-            "${bundletool_jar}" <<'PY'
+            "${bundletool_jar}" \
+            "${GITHUB_OUTPUT}" <<'PY'
           import hashlib, re, subprocess, sys, xml.etree.ElementTree as ET
           from pathlib import Path
           from zipfile import ZipFile
@@ -387,11 +368,12 @@ jobs:
                       raise SystemExit(f'{path} carries test certificate fixtures: {fixtures}')
 
           def verify_unsigned_dist(dist: Path, tag: str, version: str, version_code: str, app_id: str, aapt2: str, bundletool_jar: str):
-              expected_artifacts = [
-                  f'krotri-calendar-{tag}-play-unsigned.aab',
-                  f'krotri-calendar-{tag}-github-unsigned.apk',
-                  f'krotri-calendar-{tag}-fdroid-unsigned.apk',
-              ]
+              artifact_keys = {
+                  'play_aab_sha256': f'krotri-calendar-{tag}-play-unsigned.aab',
+                  'github_apk_sha256': f'krotri-calendar-{tag}-github-unsigned.apk',
+                  'fdroid_apk_sha256': f'krotri-calendar-{tag}-fdroid-unsigned.apk',
+              }
+              expected_artifacts = list(artifact_keys.values())
               expected_files = sorted(expected_artifacts + ['UNSIGNED_SHA256SUMS.txt'])
               actual_entries = sorted(p.name for p in dist.iterdir())
               if actual_entries != expected_files:
@@ -408,10 +390,12 @@ jobs:
                   recorded[fname.lstrip('*')] = digest.lower()
               if sorted(recorded.keys()) != sorted(expected_artifacts):
                   raise SystemExit(f'UNSIGNED_SHA256SUMS.txt file mismatch: {sorted(recorded.keys())}')
-              for fname, expected_digest in recorded.items():
+              verified_digests = {}
+              for out_key, fname in artifact_keys.items():
                   actual_digest = hashlib.sha256((dist / fname).read_bytes()).hexdigest()
-                  if actual_digest != expected_digest:
-                      raise SystemExit(f'Checksum mismatch for {fname}: {actual_digest} != {expected_digest}')
+                  if actual_digest != recorded[fname]:
+                      raise SystemExit(f'Checksum mismatch for {fname}: {actual_digest} != {recorded[fname]}')
+                  verified_digests[out_key] = actual_digest
 
               # Verify APKs via pinned aapt2 + full ZIP inspection.
               for channel in ('github', 'fdroid'):
@@ -461,9 +445,157 @@ jobs:
               if parse_bool_or_int(apps[0].attrib.get(f'{ANDROID_NS}debuggable')):
                   raise SystemExit(f'{aab} has android:debuggable enabled')
               print(f'Verified all 3 unsigned artifacts: {app_id} {version} ({version_code}), arm64-v8a only, non-debuggable.')
+              return verified_digests
 
-          verify_unsigned_dist(
+          digests = verify_unsigned_dist(
               Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+          )
+          with open(sys.argv[8], 'a', encoding='utf-8') as out:
+              for key, val in digests.items():
+                  out.write(f'{key}={val}\n')
+          PY
+
+  sign-and-publish:
+    name: sign and publish release artifacts
+    needs:
+      - validate-and-build
+      - inspect-unsigned
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    timeout-minutes: 15
+    steps:
+      - name: Download unsigned release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-release-artifacts
+          path: unsigned-dist
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Ensure pinned Android build-tools (zipalign and apksigner)
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          bt_dir="${sdk_root}/build-tools/${BUILD_TOOLS_VERSION}"
+          if [ ! -d "${bt_dir}" ]; then
+            sdkmanager="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+            test -x "${sdkmanager}"
+            # Avoid `yes | ...` under pipefail (SIGPIPE 141); check sdkmanager's own exit code.
+            printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "${sdkmanager}" --install "build-tools;${BUILD_TOOLS_VERSION}" >/dev/null
+          fi
+          for tool in zipalign apksigner; do
+            test -x "${bt_dir}/${tool}"
+          done
+      - name: Verify main ancestry, expected cert pin, and inspected SHA-256 digests before loading key
+        id: precheck
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-and-build.outputs.tag }}
+          VERSION: ${{ needs.validate-and-build.outputs.version }}
+          VERSION_CODE: ${{ needs.validate-and-build.outputs.version_code }}
+          PLAY_AAB_SHA256: ${{ needs.inspect-unsigned.outputs.play_aab_sha256 }}
+          GITHUB_APK_SHA256: ${{ needs.inspect-unsigned.outputs.github_apk_sha256 }}
+          FDROID_APK_SHA256: ${{ needs.inspect-unsigned.outputs.fdroid_apk_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid release version '${VERSION}'." >&2
+            exit 1
+          fi
+          if [ "${TAG}" != "v${VERSION}" ]; then
+            echo "Release tag '${TAG}' does not match version '${VERSION}'." >&2
+            exit 1
+          fi
+          if ! [[ "${VERSION_CODE}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid versionCode '${VERSION_CODE}'." >&2
+            exit 1
+          fi
+
+          # Re-verify GITHUB_SHA is still on main before loading any signing key.
+          compare_status=$(gh api "repos/${REPO}/compare/${GITHUB_SHA}...main" --jq '.status')
+          if [ "${compare_status}" != "identical" ] && [ "${compare_status}" != "ahead" ]; then
+            echo "Commit ${GITHUB_SHA} is no longer on main (compare status: ${compare_status})." >&2
+            exit 1
+          fi
+
+          # Read expected signing certificate SHA-256 directly from GITHUB_SHA without checking out repo code.
+          raw_pin=$(gh api \
+            -H "Accept: application/vnd.github.raw+json" \
+            "repos/${REPO}/contents/gradle/release-signing-cert-sha256.txt?ref=${GITHUB_SHA}")
+          expected_sha256=$(printf '%s\n' "${raw_pin}" | sed -e 's/#.*//' -e 's/[[:space:]]//g' | tr -d ':' | tr 'A-F' 'a-f' | awk 'NF')
+          if ! [[ "${expected_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "$(printf '%s\n' "${expected_sha256}" | wc -l)" -ne 1 ]; then
+            echo "gradle/release-signing-cert-sha256.txt at ${GITHUB_SHA} must contain exactly one 64-hex SHA-256 fingerprint; refusing to sign." >&2
+            exit 1
+          fi
+          echo "expected_cert_sha256=${expected_sha256}" >> "$GITHUB_OUTPUT"
+
+          # Verify the exact unsigned files match the SHA-256 digests produced by the read-only inspect-unsigned job,
+          # and stage the verified bytes into verified-unsigned/ for signing (no bundletool/aapt2 parsing in this job).
+          python3 - \
+            unsigned-dist \
+            verified-unsigned \
+            "${TAG}" \
+            "${PLAY_AAB_SHA256}" \
+            "${GITHUB_APK_SHA256}" \
+            "${FDROID_APK_SHA256}" <<'PY'
+          import hashlib, re, sys
+          from pathlib import Path
+
+          HEX64 = re.compile(r'^[0-9a-f]{64}$')
+
+          def verify_and_stage_inspected_digests(dist: Path, staged: Path, tag: str, play_sha: str, github_sha: str, fdroid_sha: str):
+              expected_digests = {
+                  f'krotri-calendar-{tag}-play-unsigned.aab': play_sha,
+                  f'krotri-calendar-{tag}-github-unsigned.apk': github_sha,
+                  f'krotri-calendar-{tag}-fdroid-unsigned.apk': fdroid_sha,
+              }
+              for fname, digest in expected_digests.items():
+                  if not HEX64.match(digest):
+                      raise SystemExit(f'Invalid inspected SHA-256 digest for {fname}: {digest!r}')
+
+              expected_files = sorted(list(expected_digests.keys()) + ['UNSIGNED_SHA256SUMS.txt'])
+              actual_entries = sorted(p.name for p in dist.iterdir())
+              if actual_entries != expected_files:
+                  raise SystemExit(f'Unexpected files in {dist}: {actual_entries} != {expected_files}')
+              for name in expected_files:
+                  p = dist / name
+                  if p.is_symlink() or not p.is_file():
+                      raise SystemExit(f'Expected regular file in {dist}: {p}')
+
+              sum_lines = [ln for ln in (dist / 'UNSIGNED_SHA256SUMS.txt').read_text().splitlines() if ln.strip()]
+              recorded = {}
+              for ln in sum_lines:
+                  digest, fname = ln.split(None, 1)
+                  recorded[fname.lstrip('*')] = digest.lower()
+              if recorded != expected_digests:
+                  raise SystemExit(
+                      f'UNSIGNED_SHA256SUMS.txt does not match inspect-unsigned digests: {recorded} != {expected_digests}'
+                  )
+
+              verified_bytes = {}
+              for fname, expected_digest in expected_digests.items():
+                  data = (dist / fname).read_bytes()
+                  actual_digest = hashlib.sha256(data).hexdigest()
+                  if actual_digest != expected_digest:
+                      raise SystemExit(
+                          f'Refusing to sign {fname}: SHA-256 {actual_digest} != inspected digest {expected_digest}'
+                      )
+                  verified_bytes[fname] = data
+
+              staged.mkdir(parents=True, exist_ok=True)
+              for fname, data in verified_bytes.items():
+                  (staged / fname).write_bytes(data)
+              print(f'Verified all 3 unsigned artifacts match inspect-unsigned SHA-256 digests and staged into {staged}.')
+
+          verify_and_stage_inspected_digests(
+              Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
           )
           PY
       - name: Sign Play bundle and GitHub/F-Droid APKs and verify signatures and certificate fingerprint
@@ -501,7 +633,7 @@ jobs:
 
           mkdir -p release-dist
           aab_out="release-dist/krotri-calendar-${TAG}-play.aab"
-          cp "unsigned-dist/krotri-calendar-${TAG}-play-unsigned.aab" "${aab_out}"
+          cp "verified-unsigned/krotri-calendar-${TAG}-play-unsigned.aab" "${aab_out}"
           jarsigner \
             -keystore "${keystore}" \
             -storepass:env KY_RELEASE_STORE_PASSWORD \
@@ -555,7 +687,7 @@ jobs:
           PY
 
           for channel in github fdroid; do
-            unsigned_apk="unsigned-dist/krotri-calendar-${TAG}-${channel}-unsigned.apk"
+            unsigned_apk="verified-unsigned/krotri-calendar-${TAG}-${channel}-unsigned.apk"
             aligned_apk="${RUNNER_TEMP}/krotri-calendar-${TAG}-${channel}.aligned.apk"
             signed_apk="release-dist/krotri-calendar-${TAG}-${channel}.apk"
             if "${zipalign}" -c -P 16 4 "${unsigned_apk}" >/dev/null 2>&1; then
