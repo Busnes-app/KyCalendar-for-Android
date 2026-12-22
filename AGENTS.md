@@ -111,30 +111,33 @@ calendar provider.
   zero-Google, `arm64-v8a`-only, and fixture checks. A dedicated read-only `inspect-unsigned` job
   (`permissions: { contents: read }`, no `id-token`, no signing environment, no repository checkout)
   downloads the unsigned bundle and APKs, inspects them with pinned `aapt2` (`build-tools` `36.0.0`)
-  and SHA-256-pinned Google `bundletool` (`applicationId`, `versionName`, `versionCode`,
-  non-debuggable, `arm64-v8a` only, no duplicate ZIP entries or extra modules, no fixtures,
-  checksums), and outputs the three verified SHA-256 digests. The separate `sign-and-publish` job
-  runs in `environment: release` with no repository checkout and pinned Android `build-tools`
-  (`36.0.0`, `zipalign`/`apksigner` only — no `bundletool` or `aapt2` parsing): before loading any
-  key it re-checks `main` ancestry, reads the expected signing certificate SHA-256 from
-  `gradle/release-signing-cert-sha256.txt` at `github.sha` (failing closed if unset), and verifies
-  that the exact unsigned files match the three SHA-256 digests from `inspect-unsigned` before
-  staging them for signing. It then verifies the keystore
-  certificate SHA-256 before signing, signs AAB (`jarsigner` + `jar verified.`) and APKs
-  (`zipalign -P 16` + `apksigner`), verifies the certificate SHA-256 on every signed file, attests
-  provenance for `github.sha`, re-checks `main` ancestry, creates `refs/tags/v<version>` at
-  `github.sha` via the Git Refs API and reads it back, creates a draft release (`--verify-tag --draft`),
-  uploads and verifies asset names/sizes/digests, and finally publishes the draft (`kyFdroid` is
-  built and signed by the main F-Droid repository and is not published by this workflow).
+  and SHA-256-pinned Google `bundletool` (`applicationId`, `versionName`, `versionCode`, manifest
+  `org.kysecurity.release.brand` and `org.kysecurity.release.channel` uniqueness across the exact
+  three variants, non-debuggable, `arm64-v8a` only, no duplicate ZIP entries or extra modules, no
+  fixtures, checksums), and outputs the three verified SHA-256 digests. The separate
+  `sign-and-publish` job runs in `environment: release` with no repository checkout and pinned
+  Android `build-tools` (`36.0.0`, `zipalign`/`apksigner` only — no `bundletool` or `aapt2`
+  parsing): before loading any key it re-checks `main` ancestry, reads the expected signing
+  certificate SHA-256 from `gradle/release-signing-cert-sha256.txt` at `github.sha` (failing
+  closed if unset), and verifies that the exact unsigned files match the three SHA-256 digests
+  from `inspect-unsigned` before atomically staging them into `verified-unsigned/`. It then
+  verifies the keystore certificate SHA-256 before signing, signs AAB (`jarsigner` + `jar
+  verified.`) and APKs (`zipalign -P 16` + `apksigner`), verifies the certificate SHA-256 on every
+  signed file, compares every ZIP entry name and content SHA-256 between each inspected unsigned
+  artifact and its signed output (allowing only documented signature entries and rejecting
+  duplicate ZIP entries), attests provenance for `github.sha`, re-checks `main` ancestry, creates
+  `refs/tags/v<version>` at `github.sha` via the Git Refs API and reads it back, creates a draft
+  release (`--verify-tag --draft`), uploads and verifies asset names/sizes/digests, and finally
+  publishes the draft (`kyFdroid` is built and signed by the main F-Droid repository and is not
+  published by this workflow). The canonical verification logic lives in `scripts/release_verify.py`
+  and is tested against hostile fixtures (and checked for exact parity with `release.yml`) in CI via
+  `scripts/test_release_verify.py`.
   - **Halfway recovery (if `sign-and-publish` fails after attesting or creating the tag or draft release):**
     a failed release can leave a public provenance record behind, which is harmless and stays. Once
-    `refs/tags/v<version>` is created, it is public on GitHub. **Never** publish a partial draft
-    release. The release coordinator decides recovery:
-    1. If no release was published and nobody could have used the tag yet, the unfinished draft
-       release and `refs/tags/v<version>` may be deleted **once**, the underlying failure fixed,
-       and `release.yml` re-dispatched from `main`.
-    2. Otherwise (if the release was published or the tag may already have been observed/consumed),
-       leave the tag immutable and bump `versionCode` + `versionName` on `main` for a new release.
+    `refs/tags/v<version>` is created, it is public on GitHub and **must never be deleted or moved**.
+    **Never** publish a partial draft release (delete only the unfinished draft release if needed).
+    Fix the underlying failure, leave the tag immutable, and bump `versionCode` + `versionName` on
+    `main` for a new release.
   - Local release builds can still optionally pass `KY_RELEASE_STORE_FILE` et al. via
     `signingConfigs.release`. Store listing, Data Safety, and reviewer qualification notes live in
     `docs/play-store/` and `fastlane/metadata/android/en-US/`.
