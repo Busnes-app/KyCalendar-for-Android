@@ -101,13 +101,15 @@ class SyncEngine(
 
     /**
      * Verifies the stored rows of [calendars] while unlocked; returns how many were quarantined.
-     * Only for [KeyPull.ready] calendars, read after the rows: quarantine is for good.
+     * Only for [KeyPull.ready] calendars, read after the rows: quarantine is for good. A row without
+     * a UID was stored by the first store version and lacks what opening needs, so it can't be judged
+     * either: it waits, hidden, until the feed delivers it again.
      */
     fun verifyPending(calendars: Set<String>): Int {
         if (!lock.unlocked()) return 0
         var quarantined = 0
         for (obj in store.unverified()) {
-            if (obj.calendar !in calendars) continue
+            if (obj.calendar !in calendars || obj.uid.isEmpty()) continue
             if (verifier.verify(obj)) {
                 store.markVerified(obj.calendar, obj.name, obj.etag)
             } else {
