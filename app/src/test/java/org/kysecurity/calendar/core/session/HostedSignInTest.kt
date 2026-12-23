@@ -43,15 +43,15 @@ class MemoryFile(var bytes: ByteArray? = null) : SealedFile {
     }
 }
 
-class MemoryMark(var set: Boolean = false) : DurableMark {
+class MemoryMark(var text: String? = null) : DurableMark {
     var setFails = false
-    override fun isSet() = set
-    override fun set() {
+    override fun read() = text
+    override fun set(text: String) {
         if (setFails) error("disk full")
-        set = true
+        this.text = text
     }
     override fun clear() {
-        set = false
+        text = null
     }
 }
 

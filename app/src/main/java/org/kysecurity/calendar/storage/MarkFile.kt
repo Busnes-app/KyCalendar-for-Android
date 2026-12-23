@@ -7,15 +7,20 @@ import java.io.IOException
 
 /** Set while [file] exists. Keep it in `noBackupFilesDir`: a restored phone has nothing to finish. */
 class MarkFile(private val file: File) : DurableMark {
-    override fun isSet() = file.exists()
+    private val tmp = File(file.path + ".tmp")
 
-    override fun set() {
+    override fun read(): String? = if (file.exists()) runCatching { file.readText() }.getOrDefault("") else null
+
+    /** In one step: a crash leaves the mark as it was or whole, never half of it. */
+    override fun set(text: String) {
         try {
-            FileOutputStream(file).use { it.fd.sync() }
-        } catch (e: IOException) {
-            // Reported as not set, so it mustn't be found later. If it can't go either, it is set.
-            file.delete()
-            if (!file.exists()) throw e
+            FileOutputStream(tmp).use {
+                it.write(text.toByteArray())
+                it.fd.sync()
+            }
+            if (!tmp.renameTo(file)) throw IOException("Could not set ${file.name}.")
+        } finally {
+            tmp.delete()
         }
     }
 

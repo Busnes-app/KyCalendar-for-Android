@@ -106,12 +106,17 @@ calendar provider.
   - Access pauses 24 hours after the server last accepted the session and returns with the next valid
     answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
     after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
+    The three are stored together; if one can't be read, access waits for the server's next answer.
+    `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
     `session_expired` pauses until the same account signs in again; another account is refused until
     the person signs out.
-  - Sign-out first sets a mark that needs no Keystore (`MarkFile`); if that fails it hasn't started,
+  - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
+    one sign-in (`EndingMark`); if that fails it hasn't started,
     nothing is deleted and the person is told. Then the server is told, for at most 5 seconds, and
     then the stores and the session go whether it answered or not. One cut short never becomes active
-    again: the next start finishes the deletion without asking the server.
+    again: the next start finishes the deletion without asking the server, and nobody can sign in
+    before. Only that account's files are deleted, and the mark goes last. A mark about another
+    sign-in ends nothing of the stored one. All stores go only when the session can't be read.
   - A given-up token is **never kept** to end it later. When the server didn't confirm, the signed-out
     screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
   - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one

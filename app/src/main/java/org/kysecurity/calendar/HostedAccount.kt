@@ -28,6 +28,7 @@ import org.kysecurity.calendar.sync.SyncScheduling
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * The hosted account on this phone: the rules in [SessionKeeper] and [HostedSignIn] with Keystore,
@@ -113,16 +114,19 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         return true
     }
 
+    /** For a phone that doesn't count its starts: good for this process only ([PhoneTime.boot]). */
+    private val unknownBoot = -Random.nextInt(1, Int.MAX_VALUE)
+
     private fun phoneTime() = PhoneTime(
         System.currentTimeMillis(), SystemClock.elapsedRealtime(),
-        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull(),
+        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(unknownBoot),
     )
 
-    /** One account at a time lives here, so every store goes, including one a crash left behind. */
-    private fun wipeStores() = synchronized(storeLock) {
+    /** The account's own store, or every one when the account is unknown. */
+    private fun wipeStores(storeId: String?) = synchronized(storeLock) {
         open?.db?.close()
         open = null
-        val stores = { context.databaseList().filter { it.startsWith(CalendarDatabase.PREFIX) } }
+        val stores = { context.databaseList().filter { it.startsWith(CalendarDatabase.PREFIX + storeId.orEmpty()) } }
         stores().forEach { context.deleteDatabase(it) }
         if (stores().isNotEmpty()) throw IOException("Could not delete the calendar store.")
     }

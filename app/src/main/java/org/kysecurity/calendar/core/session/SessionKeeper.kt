@@ -21,12 +21,13 @@ interface SealedFile {
     fun delete()
 }
 
-/** A durable yes or no that needs no key, so it works while a [SealedFile] doesn't. */
+/** A durable note that needs no key, so it works while a [SealedFile] doesn't. */
 interface DurableMark {
-    fun isSet(): Boolean
+    /** Null when it isn't set; empty when it is but can't be read. */
+    fun read(): String?
 
-    /** Throws when it isn't set afterwards. */
-    fun set()
+    /** Throws when it isn't set to [text] afterwards. */
+    fun set(text: String)
 
     /** Throws when it is still set afterwards. */
     fun clear()
@@ -34,8 +35,11 @@ interface DurableMark {
 
 /** Everything synced to this device. */
 fun interface LocalData {
-    /** Deletes it, and throws when any of it is still there afterwards. */
-    fun wipe()
+    /**
+     * Deletes what belongs to the account [storeId], or everything when null, and throws when any
+     * of it is still there afterwards.
+     */
+    fun wipe(storeId: String?)
 }
 
 sealed class SessionState {
@@ -84,10 +88,12 @@ enum class SignOut {
  *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
  * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
  *   access pauses until it does again ([SavedSession.confirmedWithin]).
- * - **Sign-out** is recorded in [endingMark] first. Then the server is told, for at most
+ * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once and never deletes.
+ * - **Sign-out** is recorded in [endingMark] first, for this account and this sign-in. Then the server is told, for at most
  *   [tellLimitMs], and then everything goes, told or not. No token is kept to tell it later: the
  *   person hears that the sign-in may live on. A sign-out cut short is finished at the next start,
- *   without asking the server first.
+ *   without asking the server first. Nobody can sign in until it is, and only the account's own
+ *   files are deleted.
  * - **[generation]** is raised when an ending begins, before anything is deleted.
  *
  * [current] never blocks. Everything else does disk or network work, off the main thread.
@@ -131,15 +137,16 @@ class SessionKeeper(
     }
 
     private fun read() {
+        val mark = endingMark.read()
         val found = try {
             sessionFile.read()?.let(SavedSession::decode)
         } catch (_: Exception) {
-            if (endingMark.isSet()) return end(untold = true)
+            if (mark != null) return end(untold = true)
             mutableState.value = SessionState.Unreadable
             return
         }
         when {
-            endingMark.isSet() -> {
+            mark != null && !stale(mark, found) -> {
                 saved = found
                 end(untold = true)
             }
@@ -152,6 +159,20 @@ class SessionKeeper(
                 refresh()
             }
         }
+    }
+
+    /**
+     * A mark about another sign-in than the stored one: what it was for is gone, so it ends nothing
+     * here. A mark that doesn't say what it is for ends whatever is stored.
+     */
+    private fun stale(mark: String, found: SavedSession?): Boolean {
+        val about = EndingMark.parse(mark) ?: return false
+        if (found == null || about.session == found.id) return false
+        runCatching {
+            if (about.storeId != found.session.storeId) data.wipe(about.storeId)
+            endingMark.clear()
+        }
+        return true
     }
 
     private fun refresh() {
@@ -237,14 +258,14 @@ class SessionKeeper(
                     }
                 }
                 list.says(SESSION_EXPIRED) -> expired(used)
-                list.says(HttpSyncApi.REFUSED) -> refused(used)
+                list.says(HttpSyncApi.REFUSED) || list.says(ORG_NOT_ACTIVE, status = 403) -> refused(used)
                 else -> synchronized(lock) { refresh() }
             }
             return if (current() == null) SIGNED_OUT else list
         }
     }
 
-    private fun ApiResult<*>.says(code: String) = this is ApiResult.Failed && status == 401 && this.code == code
+    private fun ApiResult<*>.says(code: String, status: Int = 401) = this is ApiResult.Failed && this.status == status && this.code == code
 
     /** Runs [change] unless the session [used] for the request has been replaced or ended since. */
     private fun ifStill(used: HostedSession, change: (SavedSession) -> Unit) = synchronized(lock) {
@@ -275,7 +296,7 @@ class SessionKeeper(
     }
 
     private fun revoked(used: HostedSession) = ifStill(used) {
-        runCatching { endingMark.set() } // without it, the next answer confirms the revocation again
+        runCatching { endingMark.set(it.mark()) } // without it, the next answer confirms the revocation again
         beginEnding(SessionState.Ending)
         end(revoked = true)
     }
@@ -289,7 +310,7 @@ class SessionKeeper(
             if (mutableState.value == SessionState.Loading) read()
             if (mutableState.value is SessionState.SignedOut) return SignOut.DONE
             if (mutableState.value == SessionState.SigningOut) return SignOut.UNFINISHED // the first tap is still at it
-            if (runCatching { endingMark.set() }.isFailure && !ending) return SignOut.NOT_STARTED
+            if (runCatching { endingMark.set(saved?.mark() ?: endingMark.read() ?: EndingMark.UNREADABLE) }.isFailure && !ending) return SignOut.NOT_STARTED
             beginEnding(SessionState.SigningOut)
             saved
         }
@@ -300,6 +321,8 @@ class SessionKeeper(
             if (ending) SignOut.UNFINISHED else SignOut.DONE
         }
     }
+
+    private fun SavedSession.mark() = EndingMark(session.storeId, id).toString()
 
     private fun beginEnding(shown: SessionState) {
         ending = true
@@ -314,7 +337,7 @@ class SessionKeeper(
     private fun end(revoked: Boolean = false, untold: Boolean = false) {
         ending = true
         mutableState.value = try {
-            data.wipe()
+            data.wipe(saved?.session?.storeId ?: endingMark.read()?.let(EndingMark::parse)?.storeId)
             sessionFile.delete()
             endingMark.clear()
             saved = null
@@ -335,6 +358,9 @@ class SessionKeeper(
 
         const val SESSION_REVOKED = "session_revoked"
         const val SESSION_EXPIRED = "session_expired"
+
+        /** The server's `403` for a suspended organisation: the session goes on once it is active again. */
+        const val ORG_NOT_ACTIVE = "org_not_active"
         private val SIGNED_OUT = ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT)
     }
 }

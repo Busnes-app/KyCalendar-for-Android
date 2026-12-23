@@ -24,11 +24,12 @@ class SessionKeeperTest {
     /** The wall clock; the person can set it. [pass] moves both clocks, as time does. */
     private var now = 100 * hour
     private var elapsed = 7 * hour
-    private var boot: Int? = 3
+    private var boot = 3
     private val sessionFile = MemoryFile()
     private val endingMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
+    private val wiped = mutableListOf<String?>()
 
     /** The server's side of a sign-out: true once it has ended the token. */
     private var logout: (String) -> Boolean = { true }
@@ -51,7 +52,7 @@ class SessionKeeperTest {
 
     private fun keeper() = SessionKeeper(
         ORIGIN, sessionFile, endingMark,
-        data = { if (wipeFails) error("busy") else data = null },
+        data = { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
         tellLimitMs = 300,
@@ -66,7 +67,7 @@ class SessionKeeperTest {
     private fun restartPhone(away: Long) {
         now += away
         elapsed = 1_000
-        boot = boot?.plus(1)
+        boot++
         keeper = keeper()
     }
 
@@ -254,29 +255,66 @@ class SessionKeeperTest {
     }
 
     @Test
-    fun `without a boot count only the wall clock counts`() {
-        boot = null
+    fun `without a boot count time counts only while the app runs`() {
+        boot = -5
         keeper.signedIn(session())
         pass(23 * hour)
         assertEquals(SessionState.Active, keeper.load())
-        now -= hour
+        pass(hour + 1)
         assertEquals(SessionState.Paused(expired = false), keeper.load())
-        now += 2 * hour + 1
-        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        both(ok)
+        api().calendars()
+        assertEquals(SessionState.Active, keeper.state.value)
+        for (unknown in listOf(-6, 4)) { // another process, or a count that works again
+            boot = unknown
+            keeper = keeper()
+            assertEquals(SessionState.Paused(expired = false), keeper.load(), "boot $unknown")
+        }
+    }
+
+    @Test
+    fun `a time that can't be read pauses until the server answers`() {
+        keeper.signedIn(session())
+        val whole = sessionFile.bytes!!.decodeToString()
+        for (field in listOf("confirmed_wall_ms", "confirmed_elapsed_ms", "confirmed_boot", "seen_wall_ms")) {
+            sessionFile.bytes = org.json.JSONObject(whole).put(field, "x").toString().toByteArray()
+            keeper = keeper()
+            assertEquals(SessionState.Paused(expired = false), keeper.load(), field)
+            both(ok)
+            api().calendars()
+            assertEquals(SessionState.Active, keeper.state.value, field)
+            assertEquals(SessionState.Active, keeper().load(), "$field: the answer wasn't kept")
+        }
+    }
+
+    @Test
+    fun `a suspended organisation pauses at once and deletes nothing`() {
+        keeper.signedIn(session())
+        both(403 to """{"error":"x","code":"org_not_active"}""")
+        repeat(3) { api().calendars() }
+        assertKept("a suspended organisation")
+        assertEquals(paused, keeper.state.value)
+        assertEquals("t1", keeper.current()?.token)
+        answers["calendars"] = revoked // not confirmed by the second route
+        api().calendars()
+        assertKept("one route saying revoked")
+        both(ok)
+        api().calendars()
+        assertEquals(SessionState.Active, keeper.state.value)
     }
 
     @Test
     fun `signing out tells the server before it deletes`() {
         keeper.signedIn(session())
         var held: String? = null
-        logout = { held = data; assertTrue(endingMark.set); assertEquals(SessionState.SigningOut, keeper.state.value); true }
+        logout = { held = data; assertNotNull(endingMark.text); assertEquals(SessionState.SigningOut, keeper.state.value); true }
         assertEquals(SignOut.DONE, keeper.signOut())
         assertEquals("synced", held, "deleted before the server was told")
         assertEquals(listOf("t1"), loggedOut)
         assertEquals(SessionState.SignedOut(), keeper.state.value)
         assertNull(data)
         assertNull(sessionFile.bytes)
-        assertFalse(endingMark.set)
+        assertNull(endingMark.text)
     }
 
     @Test
@@ -334,14 +372,87 @@ class SessionKeeperTest {
     @Test
     fun `a sign-out cut short is finished at the next start without asking the server`() {
         keeper.signedIn(session())
-        endingMark.set = true // the app stopped while the server was being told
+        endingMark.text = markOfStored() // the app stopped while the server was being told
         logout = { error("asked") }
         keeper = keeper()
         assertEquals(SessionState.SignedOut(untold = true), keeper.load())
         assertNull(data)
         assertNull(sessionFile.bytes)
-        assertFalse(endingMark.set)
+        assertNull(endingMark.text)
         assertTrue(loggedOut.isEmpty())
+    }
+
+    private fun markOfStored() = SavedSession.decode(sessionFile.bytes!!).let { EndingMark(it.session.storeId, it.id).toString() }
+
+    @Test
+    fun `an ending deletes only its own account's files`() {
+        keeper.signedIn(session())
+        val mark = markOfStored()
+        logout = { assertEquals(mark, endingMark.text); true }
+        keeper.signOut()
+        assertEquals(listOf<String?>(session().storeId), wiped)
+        // The session went first and the app stopped: the mark alone says whose files are left.
+        wiped.clear()
+        endingMark.text = mark
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(untold = true), keeper.load())
+        assertEquals(listOf<String?>(session().storeId), wiped)
+        // A session nobody can read: whose it is can't be known.
+        wiped.clear()
+        keeper.signedIn(session("t2"))
+        sessionFile.readFails = true
+        keeper = keeper()
+        keeper.load()
+        logout = { true }
+        keeper.signOut()
+        assertEquals(listOf<String?>(null), wiped)
+    }
+
+    @Test
+    fun `a mark about another sign-in ends nothing of this one`() {
+        keeper.signedIn(session("old"))
+        val old = markOfStored()
+        keeper.signedIn(session("new"))
+        endingMark.text = old
+        keeper = keeper()
+        assertEquals(SessionState.Active, keeper.load())
+        assertKept("a mark for an earlier sign-in")
+        assertNull(endingMark.text)
+        // Another account's leftovers go; this account's stay.
+        endingMark.text = EndingMark(session(user = "u2").storeId, "0".repeat(32)).toString()
+        keeper = keeper()
+        assertEquals(SessionState.Active, keeper.load())
+        assertEquals(listOf<String?>(session(user = "u2").storeId), wiped)
+        assertNotNull(sessionFile.bytes)
+    }
+
+    @Test
+    fun `a mark that can't be read still ends what is stored`() {
+        for (text in listOf("", "x", EndingMark.UNREADABLE)) {
+            data = "synced"
+            endingMark.text = null
+            keeper = keeper()
+            keeper.signedIn(session())
+            endingMark.text = text
+            keeper = keeper()
+            assertTrue(keeper.load() is SessionState.SignedOut, "mark '$text'")
+            assertNull(data)
+        }
+    }
+
+    @Test
+    fun `nobody signs in while an ending is unfinished`() {
+        keeper.signedIn(session())
+        wipeFails = true
+        keeper.signOut()
+        for (next in listOf(session("t2"), session("t3", "u2"))) assertTrue(runCatching { keeper.signedIn(next) }.isFailure)
+        assertEquals(SessionState.Ending, keeper.state.value)
+        assertEquals("t1", SavedSession.decode(sessionFile.bytes!!).session.token)
+        wipeFails = false
+        keeper.signedIn(session("t3", "u2")) // the clean-up is finished first
+        assertNull(data)
+        assertEquals("t3", keeper.current()?.token)
+        assertNull(endingMark.text)
     }
 
     @Test
@@ -389,7 +500,7 @@ class SessionKeeperTest {
         assertEquals(SessionState.SignedOut(untold = true), keeper.load(), "an unreadable token kept the data")
         assertNull(data)
         assertNull(sessionFile.bytes)
-        assertFalse(endingMark.set)
+        assertNull(endingMark.text)
     }
 
     @Test
