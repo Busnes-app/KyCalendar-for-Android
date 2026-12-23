@@ -86,7 +86,7 @@ class RoomLocalStoreTest {
         context.deleteDatabase("$name.db")
         val key = KeystoreSealedFile(context, "store_key_test")
         key.delete()
-        val onDisk = CalendarDatabase.open(context, "seal-test")
+        val onDisk = CalendarDatabase.open(context, "seal-test")!!
         try {
             val sealed = RoomLocalStore(onDisk.dao(), RowSeal.load(key) { true })
             val secret = ServerObject("cal", "MARK-name", "e1", 1, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "VEVENT", listOf(WorkerKey("MARK-worker", 1, byteArrayOf(9))))
@@ -140,14 +140,31 @@ class RoomLocalStoreTest {
     }
 
     @Test
-    fun syncTokensAndClearing() {
+    fun startingOverMarksTheRowsOfOneCalendarUntilTheyAreReadAgain() {
         store.setSyncToken("cal", "t1")
         assertEquals("t1", store.syncToken("cal"))
-        store.putServed(obj("a", "e1"))
+        assertNull(store.syncToken("other"))
+        for (n in listOf("a", "b", "c")) store.putServed(obj(n, "e1"))
+        store.markVerified("cal", "a", "e1")
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
-        store.clearCalendar("cal") // the token goes with the rows
-        assertNull(store.syncToken("cal"))
-        assertNull(store.get("cal", "a"))
+        assertFalse(store.restoring("cal") || store.get("cal", "a")!!.stale)
+
+        store.startOver("cal", "t2")
+        assertEquals("t2", store.syncToken("cal"))
+        assertTrue(store.restoring("cal"))
+        assertFalse(store.restoring("other") || store.get("other", "x")!!.stale)
+        assertTrue(listOf("a", "b", "c").all { store.get("cal", it)!!.stale })
+        assertEquals("a marked row went out of sight", listOf("a"), store.verified("cal").map { it.name })
+
+        store.markCurrent("cal", "a")
+        store.putServed(obj("b", "e2"))
+        assertEquals(listOf(false, false, true), listOf("a", "b", "c").map { store.get("cal", it)!!.stale })
+        assertTrue(store.get("cal", "a")!!.verified)
+
+        store.restored("cal", setOf("a", "b"))
+        assertFalse(store.restoring("cal"))
+        assertEquals("t2", store.syncToken("cal"))
+        assertNull(store.get("cal", "c"))
         assertTrue(store.get("other", "x") != null)
     }
 
@@ -173,7 +190,7 @@ class RoomLocalStoreTest {
         assertTrue(store.damaged("cal"))
         assertFalse(store.damaged("other"))
         assertNull(store.get("cal", "b"))
-        store.retain("cal", setOf("a"))
+        store.restored("cal", setOf("a"))
         assertFalse(store.damaged("cal"))
         assertEquals(listOf("a", "x"), store.unverified().map { it.name }.sorted())
     }

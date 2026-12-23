@@ -102,7 +102,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         telling = { stores.any() && !context.getSystemService(KeyguardManager::class.java).isDeviceLocked },
     ) { storeId, generation ->
         val seal = stores.seal(storeId) ?: return@OpenSync null
-        val db = CalendarDatabase.open(context, storeId)
+        val db = CalendarDatabase.open(context, storeId) ?: return@OpenSync null
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
         val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })

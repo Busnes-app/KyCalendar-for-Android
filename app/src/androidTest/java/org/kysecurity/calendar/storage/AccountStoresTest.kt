@@ -34,7 +34,7 @@ class AccountStoresTest {
 
     private fun make(id: String): ByteArray {
         val sealed = stores.seal(id)!!.seal(byteArrayOf(5), place)
-        CalendarDatabase.open(context, id).apply { openHelper.writableDatabase }.close()
+        CalendarDatabase.open(context, id)!!.close()
         return sealed
     }
 
@@ -58,6 +58,28 @@ class AccountStoresTest {
         assertNull(stores.seal("aa"))
         assertTrue(database("aa").exists())
         assertArrayEquals(damaged, keyFile("aa").readBytes())
+    }
+
+    @Test
+    fun aDatabaseThatCannotBeReadIsNotOpenAndStaysAsItIs() {
+        make("aa")
+        make("bb")
+        val whole = database("aa").readBytes()
+        // Not a database at all, one damaged behind its header, and one from a version without a migration.
+        val broken = listOf(
+            ByteArray(8_192) { 5 },
+            whole.copyOf().also { it.fill(5, 100, it.size) },
+            whole.copyOf().also { it[63] = 1 },
+        )
+        for ((i, bytes) in broken.withIndex()) {
+            database("aa").writeBytes(bytes)
+            assertNull("$i", CalendarDatabase.open(context, "aa"))
+            assertArrayEquals("$i: the file was changed", bytes, database("aa").readBytes())
+            assertNotNull("$i", stores.seal("aa"))
+        }
+        database("aa").writeBytes(whole)
+        CalendarDatabase.open(context, "aa")!!.close()
+        CalendarDatabase.open(context, "bb")!!.close()
     }
 
     @Test

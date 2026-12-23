@@ -86,20 +86,27 @@ interface LocalStore {
     fun chain(kind: ChainKind, calendar: String?): List<ChainRecord>
 
     fun syncToken(calendar: String): String?
-    fun setSyncToken(calendar: String, token: String?)
+    fun setSyncToken(calendar: String, token: String)
 
-    /** Stores an object as served, unverified until [markVerified]. */
+    /**
+     * Keeps [token] and marks every row of the calendar stale, together: the server's objects have to
+     * be read again before the feed goes on from [token]. [restoring] until [restored].
+     */
+    fun startOver(calendar: String, token: String)
+    fun restoring(calendar: String): Boolean
+
+    /** The stored version is still the server's: the row is no longer stale. */
+    fun markCurrent(calendar: String, name: String)
+
+    /** Every read worked: deletes the calendar's rows, damaged ones too, whose name isn't in [names], and ends [restoring]. */
+    fun restored(calendar: String, names: Set<String>)
+
+    /** Stores an object as served, unverified until [markVerified] and not stale. */
     fun putServed(obj: ServerObject)
     fun delete(calendar: String, name: String)
 
-    /** Drops the calendar's rows and its sync token together, so the feed starts again from nothing. */
-    fun clearCalendar(calendar: String)
-
     /** Whether a row of the calendar is damaged: it doesn't open, and [get] and the lists leave it out. */
     fun damaged(calendar: String): Boolean
-
-    /** Deletes the calendar's rows, damaged ones too, whose name isn't in [names]. */
-    fun retain(calendar: String, names: Set<String>)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
 

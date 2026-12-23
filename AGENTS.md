@@ -147,14 +147,18 @@ calendar provider.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
-    only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token in one transaction and starts again. A feed that
-    promises more behind a token it already gave is not followed further; the pass is retried later.
-  - The server's feed forgets changes older than 90 days. So a start without a token, and a calendar
-    with a damaged row, first read the full list of object names (`SyncApi.names`,
-    `SyncEngine.restore`): missing and damaged rows are fetched, and rows the list leaves out are
-    deleted only once every read has worked. Good rows, the outbox and quarantine stay. It leaves no
-    damaged row behind, so it can't repeat every pass.
+    only once every change on a page is applied: any fetch failure but `404` stops the pull.
+  - The server's feed forgets changes older than 90 days. So a start without a token, and a `410`,
+    start over: `SyncEngine.startOver` finds the feed's newest token without applying anything, then
+    stores it and marks every row stale in one transaction. `SyncEngine.restore` reads the full list
+    of object names (`SyncApi.names`) and fetches every listed row that is missing, damaged or stale,
+    and only then does the feed go on from that token. Rows the list leaves out are deleted only once
+    every read has worked; until then the stored rows stay, and verified ones stay in sight. A row read
+    is no longer stale, so a run cut short goes on where it stopped. A damaged row alone is repaired
+    the same way, without a new token. The outbox and quarantine stay.
+  - A feed or list that doesn't end is left, and the pass is retried later: a token or name given
+    twice, more promised behind an empty page, over `MAX_PAGES` or `MAX_NAMES`. The order of the names
+    isn't checked: it is the server's database's collation.
   - A pass stores the whole calendar list and pulls the account's own live calendars only
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
@@ -162,7 +166,7 @@ calendar provider.
     replaced. A calendar or wrap the server stops listing is kept.
   - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
     (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
-    version 1) until the feed delivers it again. A verifier answers `Good`, `Bad` or `KeyMissing`.
+    version 1) until it is read again. A verifier answers `Good`, `Bad` or `KeyMissing`.
     Only `Bad` goes to quarantine, never shown or sent back, and the same bytes served again stay out.
     `KeyMissing` (the row names a key version not held yet) leaves the row hidden and unverified, and
     every pass checks it again: a verifier must never answer `Bad` for want of a key. Quarantine removes only the failed version, never a
@@ -178,9 +182,10 @@ calendar provider.
     usable while the phone is locked; it is never a calendar key. Calendar IDs, colours, roles,
     ETags, sizes, sync state and chain records stay readable. A key that can't be read, or
     is missing beside its database, opens nothing and deletes nothing: a new key is made only for an
-    account without a database, and `OpenSync.unopenable` tells the person, after more than one
-    failure, that signing out and in again mends it. A wipe deletes the key first and touches no
-    other account. A row that doesn't open is left out until the next pull repairs it. A queued write
+    account without a database. `CalendarDatabase.open` reads from the database before it counts as
+    open, and keeps a damaged file, which Android would delete. For either, `OpenSync.unopenable`
+    tells the person, after more than one failure, that signing out and in again mends it. A wipe
+    deletes the key first and touches no other account. A row that doesn't open is left out until the next pull repairs it. A queued write
     is sealed to its number, and one that doesn't open stops the queue. Schemas are committed in `app/schemas/`; every version after the first release gets a migration that
     keeps rows and queued writes. `AccountStoresTest` and `RoomLocalStoreTest` (instrumented) hold
     the store to these rules and to the `LocalStore` contract.

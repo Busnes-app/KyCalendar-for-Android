@@ -16,11 +16,12 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
     override fun putCalendars(calendars: List<ServerCalendar>) = commit { store.putCalendars(calendars) }
     override fun putWraps(wraps: List<CalendarWrap>) = commit { store.putWraps(wraps) }
     override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) = commit { store.appendChain(kind, calendar, records) }
-    override fun setSyncToken(calendar: String, token: String?) = commit { store.setSyncToken(calendar, token) }
+    override fun setSyncToken(calendar: String, token: String) = commit { store.setSyncToken(calendar, token) }
+    override fun startOver(calendar: String, token: String) = commit { store.startOver(calendar, token) }
+    override fun markCurrent(calendar: String, name: String) = commit { store.markCurrent(calendar, name) }
+    override fun restored(calendar: String, names: Set<String>) = commit { store.restored(calendar, names) }
     override fun putServed(obj: ServerObject) = commit { store.putServed(obj) }
     override fun delete(calendar: String, name: String) = commit { store.delete(calendar, name) }
-    override fun retain(calendar: String, names: Set<String>) = commit { store.retain(calendar, names) }
-    override fun clearCalendar(calendar: String) = commit { store.clearCalendar(calendar) }
     override fun markVerified(calendar: String, name: String, etag: String) = commit { store.markVerified(calendar, name, etag) }
     override fun quarantine(obj: ServerObject) = commit { store.quarantine(obj) }
     override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =

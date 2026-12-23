@@ -82,8 +82,11 @@ data class ServerObject(
 /** What a write answers: the version now stored. The server sends nothing else back. */
 data class Written(val etag: String, val partsVersion: Long)
 
-/** A stored object: as served, plus whether this device has verified it (design §5.1). */
-data class StoredObject(val obj: ServerObject, val verified: Boolean)
+/**
+ * A stored object: as served, plus whether this device has verified it (design §5.1). [stale] marks
+ * one stored before the feed had to start over: a newer version may exist that no feed will name.
+ */
+data class StoredObject(val obj: ServerObject, val verified: Boolean, val stale: Boolean = false)
 
 /** A queued write, replayed in [seq] order (design §5.1). [ifMatch] is the ETag it was made against. */
 data class OutboxOp(

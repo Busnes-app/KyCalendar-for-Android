@@ -10,6 +10,9 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import org.kysecurity.calendar.core.sync.CalendarWrap
@@ -43,6 +46,8 @@ data class ObjectRow(
     val details: ByteArray,
     val sealed: ByteArray,
     val verified: Boolean,
+    /** Stored before the feed had to start over, and not read again since. */
+    val stale: Boolean = false,
 )
 
 /** A calendar as last listed. [listed] is false once the server's list leaves it out. */
@@ -96,7 +101,12 @@ data class OutboxRow(
 )
 
 @Entity(tableName = "sync_state", primaryKeys = ["calendar"])
-data class SyncStateRow(val calendar: String, val token: String)
+data class SyncStateRow(
+    val calendar: String,
+    val token: String,
+    /** The server's objects have to be read again before the feed goes on from [token]. */
+    val restoring: Boolean = false,
+)
 
 @Dao
 interface CalendarDao {
@@ -136,8 +146,24 @@ interface CalendarDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putToken(row: SyncStateRow)
 
-    @Query("DELETE FROM sync_state WHERE calendar = :calendar")
-    fun dropToken(calendar: String)
+    @Query("SELECT COUNT(*) FROM sync_state WHERE calendar = :calendar AND restoring")
+    fun restoring(calendar: String): Int
+
+    @Query("UPDATE sync_state SET restoring = 0 WHERE calendar = :calendar")
+    fun endRestoring(calendar: String)
+
+    @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar")
+    fun markAllStale(calendar: String)
+
+    @Query("UPDATE objects SET stale = 0 WHERE calendar = :calendar AND nameId = :nameId")
+    fun markCurrent(calendar: String, nameId: String)
+
+    /** Both or neither: the new token with rows still counted as current would hide what they missed. */
+    @Transaction
+    fun startOver(row: SyncStateRow) {
+        markAllStale(row.calendar)
+        putToken(row)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putObject(row: ObjectRow)
@@ -148,29 +174,20 @@ interface CalendarDao {
     @Query("DELETE FROM objects WHERE calendar = :calendar AND nameId = :nameId AND etag = :etag")
     fun deleteVersion(calendar: String, nameId: String, etag: String)
 
-    @Query("DELETE FROM objects WHERE calendar = :calendar")
-    fun clearObjects(calendar: String)
-
-    /** Both or neither: rows gone with the old token kept would never be delivered again. */
-    @Transaction
-    fun clearCalendar(calendar: String) {
-        clearObjects(calendar)
-        dropToken(calendar)
-    }
-
     @Query("SELECT * FROM objects WHERE calendar = :calendar AND nameId = :nameId")
     fun objectRow(calendar: String, nameId: String): ObjectRow?
 
     /** Without the sealed bytes, which [ObjectRow.details] doesn't need to open. */
-    @Query("SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified FROM objects WHERE calendar = :calendar")
+    @Query("SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified, stale FROM objects WHERE calendar = :calendar")
     fun detailRows(calendar: String): List<ObjectRow>
 
     @Query("SELECT nameId FROM objects WHERE calendar = :calendar")
     fun nameIds(calendar: String): List<String>
 
     @Transaction
-    fun retain(calendar: String, nameIds: Set<String>) {
+    fun restored(calendar: String, nameIds: Set<String>) {
         for (id in nameIds(calendar)) if (id !in nameIds) deleteObject(calendar, id)
+        endRestoring(calendar)
     }
 
     @Query("SELECT * FROM objects WHERE NOT verified")
@@ -234,10 +251,37 @@ abstract class CalendarDatabase : RoomDatabase() {
         /** Every store's file name starts with this; sign-out deletes them all by it. */
         const val PREFIX = "calendar-"
 
-        /** The store for one signed-in account, in the app's credential-encrypted data directory. */
-        fun open(context: Context, account: String): CalendarDatabase =
-            Room.databaseBuilder(context, CalendarDatabase::class.java, "$PREFIX$account.db")
+        /**
+         * The store for one signed-in account, in the app's credential-encrypted data directory. Room
+         * opens the file at the first use only, so this reads from it. Null when that fails; the file stays.
+         */
+        fun open(context: Context, account: String): CalendarDatabase? {
+            val db = Room.databaseBuilder(context, CalendarDatabase::class.java, "$PREFIX$account.db")
+                .openHelperFactory(::keepingDamaged)
                 .build()
+            return try {
+                db.also { it.dao().calendars() }
+            } catch (_: RuntimeException) {
+                db.close()
+                null
+            }
+        }
+
+        /** Android deletes a database file that it finds damaged. Here only a sign-out deletes one. */
+        private fun keepingDamaged(c: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+            val room = c.callback
+            val keeping = object : SupportSQLiteOpenHelper.Callback(room.version) {
+                override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
+                override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onUpgrade(db, oldVersion, newVersion)
+                override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onDowngrade(db, oldVersion, newVersion)
+                override fun onOpen(db: SupportSQLiteDatabase) = room.onOpen(db)
+                override fun onCorruption(db: SupportSQLiteDatabase) = Unit
+            }
+            return FrameworkSQLiteOpenHelperFactory().create(
+                SupportSQLiteOpenHelper.Configuration(c.context, c.name, keeping, c.useNoBackupDirectory, c.allowDataLossOnRecovery),
+            )
+        }
     }
 }
 
@@ -269,15 +313,15 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         ChainRecord(r.seq, r.record, r.sealed?.let { PinSeal(it, r.accountKeyVersion!!) })
     }
     override fun syncToken(calendar: String) = dao.token(calendar)
-    override fun setSyncToken(calendar: String, token: String?) {
-        if (token == null) dao.dropToken(calendar) else dao.putToken(SyncStateRow(calendar, token))
-    }
+    override fun setSyncToken(calendar: String, token: String) = dao.putToken(SyncStateRow(calendar, token))
+    override fun startOver(calendar: String, token: String) = dao.startOver(SyncStateRow(calendar, token, restoring = true))
+    override fun restoring(calendar: String) = dao.restoring(calendar) > 0
+    override fun markCurrent(calendar: String, name: String) = dao.markCurrent(calendar, seal.nameId(calendar, name))
+    override fun restored(calendar: String, names: Set<String>) = dao.restored(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
     override fun damaged(calendar: String) = dao.detailRows(calendar).any { it.served() == null }
-    override fun retain(calendar: String, names: Set<String>) = dao.retain(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
-    override fun clearCalendar(calendar: String) = dao.clearCalendar(calendar)
-    override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified) } }
+    override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified, row.stale) } }
     override fun unverified() = dao.unverified().mapNotNull { it.served() }
     override fun verified(calendar: String) = dao.verified(calendar).mapNotNull { it.served() }
     override fun markVerified(calendar: String, name: String, etag: String) = dao.markVerified(calendar, seal.nameId(calendar, name), etag)

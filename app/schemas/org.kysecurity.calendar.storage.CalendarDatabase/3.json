@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "b69d82c606d4908d4054255766d51374",
+    "identityHash": "08e01912d690c217ee00aa8500a594ba",
     "entities": [
       {
         "tableName": "objects",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `nameId` TEXT NOT NULL, `etag` TEXT NOT NULL, `partsVersion` INTEGER NOT NULL, `details` BLOB NOT NULL, `sealed` BLOB NOT NULL, `verified` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `nameId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `nameId` TEXT NOT NULL, `etag` TEXT NOT NULL, `partsVersion` INTEGER NOT NULL, `details` BLOB NOT NULL, `sealed` BLOB NOT NULL, `verified` INTEGER NOT NULL, `stale` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `nameId`))",
         "fields": [
           {
             "fieldPath": "calendar",
@@ -47,6 +47,12 @@
           {
             "fieldPath": "verified",
             "columnName": "verified",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stale",
+            "columnName": "stale",
             "affinity": "INTEGER",
             "notNull": true
           }
@@ -123,7 +129,7 @@
       },
       {
         "tableName": "sync_state",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `token` TEXT NOT NULL, PRIMARY KEY(`calendar`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `token` TEXT NOT NULL, `restoring` INTEGER NOT NULL, PRIMARY KEY(`calendar`))",
         "fields": [
           {
             "fieldPath": "calendar",
@@ -135,6 +141,12 @@
             "fieldPath": "token",
             "columnName": "token",
             "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "restoring",
+            "columnName": "restoring",
+            "affinity": "INTEGER",
             "notNull": true
           }
         ],
@@ -310,7 +322,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b69d82c606d4908d4054255766d51374')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '08e01912d690c217ee00aa8500a594ba')"
     ]
   }
 }
