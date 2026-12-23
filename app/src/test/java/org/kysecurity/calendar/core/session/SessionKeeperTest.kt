@@ -364,14 +364,34 @@ class SessionKeeperTest {
         both(403 to """{"error":"x","code":"org_not_active"}""")
         repeat(3) { api().calendars() }
         assertKept("a suspended organisation")
-        assertEquals(paused, keeper.state.value)
+        assertEquals(paused.copy(suspended = true), keeper.state.value)
         assertEquals("t1", keeper.current()?.token)
+        both(503 to "")
+        api().calendars()
+        assertEquals(paused.copy(suspended = true), keeper.state.value, "an outage changed the reason")
+        assertEquals(paused.copy(suspended = true), keeper().load(), "a restart forgot the reason")
         answers["calendars"] = revoked // not confirmed by the second route
         api().calendars()
         assertKept("one route saying revoked")
+        assertEquals(paused, keeper.state.value, "only the server's own word names the organisation")
+        both(403 to """{"error":"x","code":"org_not_active"}""")
+        api().calendars()
+        both(refused)
+        api().calendars()
+        assertEquals(paused, keeper.state.value, "a plain refusal still named the organisation")
         both(ok)
         api().calendars()
         assertEquals(SessionState.Active, keeper.state.value)
+    }
+
+    @Test
+    fun `a pause saved by an older version is no suspension`() {
+        keeper.signedIn(session())
+        both(refused)
+        api().calendars()
+        val older = org.json.JSONObject(sessionFile.bytes!!.decodeToString()).apply { remove("suspended") }
+        sessionFile.bytes = older.toString().toByteArray()
+        assertEquals(paused, keeper().load())
     }
 
     @Test

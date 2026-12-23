@@ -56,6 +56,8 @@ class SavedSession(
     val expired: Boolean = false,
     /** The server refused the session without saying it is over: nothing is shown until it accepts it again. */
     val refused: Boolean = false,
+    /** With [refused]: the server said that the organisation is suspended. */
+    val suspended: Boolean = false,
     /** Names this one sign-in, so that an [EndingMark] can't end a later one. */
     val id: String = newId(),
 ) {
@@ -63,7 +65,8 @@ class SavedSession(
         confirmed: PhoneTime = this.confirmed,
         expired: Boolean = this.expired,
         refused: Boolean = this.refused,
-    ) = SavedSession(session, confirmed, expired, refused, id)
+        suspended: Boolean = this.suspended,
+    ) = SavedSession(session, confirmed, expired, refused, suspended, id)
 
     /**
      * Whether the server accepted the session within [limitMs]. Counted on the clock nobody can
@@ -77,7 +80,7 @@ class SavedSession(
         .put("v", 2).put("id", id).put("origin", session.origin).put("token", session.token).put("user_id", session.userId)
         .put("org_id", session.orgId).put("subject", session.subject)
         .put("confirmed_wall_ms", confirmed.wallMs).put("confirmed_elapsed_ms", confirmed.elapsedMs).put("confirmed_boot", confirmed.boot)
-        .put("expired", expired).put("refused", refused)
+        .put("expired", expired).put("refused", refused).put("suspended", suspended)
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -98,7 +101,9 @@ class SavedSession(
                     j.strictString("origin"), j.strictString("token"), j.strictString("user_id"),
                     j.strictString("org_id"), j.strictString("subject"),
                 ),
-                confirmed, j.strictBoolean("expired"), j.strictBoolean("refused"), j.strictString("id"),
+                confirmed, j.strictBoolean("expired"), j.strictBoolean("refused"),
+                suspended = j.opt("suspended") == true, // missing in older files; it only picks a text
+                id = j.strictString("id"),
             )
         }
     }

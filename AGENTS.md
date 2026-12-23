@@ -119,7 +119,7 @@ calendar provider.
     and returns with the next valid answer. Only `elapsedRealtime` within one start of the phone
     (`BOOT_COUNT`) counts; the wall clock is stored with them but never decides. If one of the three
     can't be read, access waits for the server's next answer.
-    `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
+    `403 org_not_active` (a suspended organisation) pauses at once, is named as the reason on screen, and never deletes. No other refusal is shown as a suspension.
     `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
     server says nothing else), pauses until the same account signs in again; another account is refused until
     the person signs out.

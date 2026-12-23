@@ -109,7 +109,14 @@ class MainActivity : ComponentActivity() {
         val gate = if (signIn != KeyringUiState.Idle) signIn else when (val s = session) {
             SessionState.Loading, SessionState.SigningOut -> KeyringUiState.Unlocking
             is SessionState.Paused -> KeyringUiState.Locked(
-                stringResource(if (s.expired) R.string.session_expired else if (s.refused) R.string.session_refused else R.string.session_stale),
+                stringResource(
+                    when {
+                        s.expired -> R.string.session_expired
+                        s.suspended -> R.string.session_suspended
+                        s.refused -> R.string.session_refused
+                        else -> R.string.session_stale
+                    },
+                ),
             )
             SessionState.Unreadable -> KeyringUiState.Locked(stringResource(R.string.session_unreadable), allowRetry = false)
             SessionState.Ending -> KeyringUiState.Locked(stringResource(R.string.session_ending), allowRetry = false)

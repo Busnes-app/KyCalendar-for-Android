@@ -58,8 +58,8 @@ sealed class SessionState {
     data class SignedOut(val revoked: Boolean = false, val untold: Boolean = false, val leftovers: Boolean = false) : SessionState()
     data object Active : SessionState()
 
-    /** Signed in, but nothing may be shown: [expired], [refused], or too long since the server accepted it. */
-    data class Paused(val expired: Boolean, val refused: Boolean = false) : SessionState()
+    /** Signed in, but nothing may be shown: [expired], [refused] ([suspended]: because of the organisation), or too long since the server accepted it. */
+    data class Paused(val expired: Boolean, val refused: Boolean = false, val suspended: Boolean = false) : SessionState()
 
     /** There is a session this device can't read now. Nothing is deleted unless the person signs out. */
     data object Unreadable : SessionState()
@@ -96,7 +96,7 @@ enum class SignOut {
  * - **A session the server ended** ([SESSION_REVOKED] from both routes, or [SESSION_EXPIRED]) is
  *   only signed out: its token isn't used again and the data waits, hidden, for the same account's
  *   next sign-in. It never deletes.
- * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once and never deletes.
+ * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once, says so and never deletes.
  * - **Sign-out** is recorded in [endingMark] first, for this account and this sign-in. Then the server is told, for at most
  *   [tellLimitMs], and then the account's files go, told or not. No token is kept to tell it later: the
  *   person hears that the sign-in may live on. A sign-out cut short is finished at the next start,
@@ -223,7 +223,7 @@ class SessionKeeper(
         if (unsaved) unsaved = !(store(s) || forget())
         mutableState.value = when {
             s.expired -> SessionState.Paused(expired = true)
-            s.refused -> SessionState.Paused(expired = false, refused = true)
+            s.refused -> SessionState.Paused(expired = false, refused = true, suspended = s.suspended)
             !s.confirmedWithin(GRACE_MS, clock()) -> SessionState.Paused(expired = false)
             else -> SessionState.Active
         }
@@ -349,7 +349,8 @@ class SessionKeeper(
                     }
                 }
                 list.says(SESSION_EXPIRED) -> expired(used)
-                list.says(HttpSyncApi.REFUSED) || list.says(ORG_NOT_ACTIVE, status = 403) -> refused(used)
+                list.says(HttpSyncApi.REFUSED) -> refused(used)
+                list.says(ORG_NOT_ACTIVE, status = 403) -> refused(used, suspended = true)
                 else -> synchronized(lock) { refresh() }
             }
             return unlessUnsaved(if (current() == null) SIGNED_OUT else list)
@@ -371,7 +372,7 @@ class SessionKeeper(
     }
 
     private fun confirmed(used: HostedSession, asked: PhoneTime) = ifStill(used) {
-        val next = it.copy(confirmed = asked, refused = false)
+        val next = it.copy(confirmed = asked, refused = false, suspended = false)
         saved = next
         unsaved = false // an older copy may open again
         // Written at most every few minutes, but always after a pause or a restart.
@@ -381,7 +382,8 @@ class SessionKeeper(
 
     private fun expired(used: HostedSession) = pause(used) { it.copy(expired = true) }
 
-    private fun refused(used: HostedSession) = pause(used) { it.copy(refused = true) }
+    /** The latest refusal gives the reason: one that doesn't name the organisation says nothing about it. */
+    private fun refused(used: HostedSession, suspended: Boolean = false) = pause(used) { it.copy(refused = true, suspended = suspended) }
 
     private fun pause(used: HostedSession, change: (SavedSession) -> SavedSession) = ifStill(used) {
         saved = change(it)
