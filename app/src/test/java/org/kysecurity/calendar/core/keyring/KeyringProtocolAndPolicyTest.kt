@@ -178,6 +178,7 @@ class KeyringProtocolAndPolicyTest {
 
     @Test
     fun onlyHostedAccountsHaveAnAccountPage() {
+        val P = KeyringOriginPolicy
         assertEquals("${P.PROD_ISSUER_ORIGIN}/#/settings/account", P.accountPageFor(P.PROD_CALENDAR_ORIGIN, stagingEnabled = false))
         assertEquals("${P.STAGING_ISSUER_ORIGIN}/#/settings/account", P.accountPageFor(P.STAGING_CALENDAR_ORIGIN, stagingEnabled = true))
         assertNull(P.accountPageFor(P.PROD_CALENDAR_ORIGIN, stagingEnabled = true))
