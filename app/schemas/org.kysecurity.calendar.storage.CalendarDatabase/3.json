@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
   "database": {
-    "version": 2,
-    "identityHash": "48f8de61c3be142c107935fcc9c85800",
+    "version": 3,
+    "identityHash": "b69d82c606d4908d4054255766d51374",
     "entities": [
       {
         "tableName": "objects",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `name` TEXT NOT NULL, `etag` TEXT NOT NULL, `partsVersion` INTEGER NOT NULL, `skeleton` TEXT NOT NULL, `sealed` BLOB NOT NULL, `verified` INTEGER NOT NULL, `uid` TEXT NOT NULL DEFAULT '', `component` TEXT NOT NULL DEFAULT '', `workerKeys` TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(`calendar`, `name`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `nameId` TEXT NOT NULL, `etag` TEXT NOT NULL, `partsVersion` INTEGER NOT NULL, `details` BLOB NOT NULL, `sealed` BLOB NOT NULL, `verified` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `nameId`))",
         "fields": [
           {
             "fieldPath": "calendar",
@@ -15,8 +15,8 @@
             "notNull": true
           },
           {
-            "fieldPath": "name",
-            "columnName": "name",
+            "fieldPath": "nameId",
+            "columnName": "nameId",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -33,9 +33,9 @@
             "notNull": true
           },
           {
-            "fieldPath": "skeleton",
-            "columnName": "skeleton",
-            "affinity": "TEXT",
+            "fieldPath": "details",
+            "columnName": "details",
+            "affinity": "BLOB",
             "notNull": true
           },
           {
@@ -49,40 +49,19 @@
             "columnName": "verified",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "uid",
-            "columnName": "uid",
-            "affinity": "TEXT",
-            "notNull": true,
-            "defaultValue": "''"
-          },
-          {
-            "fieldPath": "component",
-            "columnName": "component",
-            "affinity": "TEXT",
-            "notNull": true,
-            "defaultValue": "''"
-          },
-          {
-            "fieldPath": "workerKeys",
-            "columnName": "workerKeys",
-            "affinity": "TEXT",
-            "notNull": true,
-            "defaultValue": "'[]'"
           }
         ],
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
             "calendar",
-            "name"
+            "nameId"
           ]
         }
       },
       {
         "tableName": "quarantine",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `name` TEXT NOT NULL, `etag` TEXT NOT NULL, PRIMARY KEY(`calendar`, `name`, `etag`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `nameId` TEXT NOT NULL, `etag` TEXT NOT NULL, PRIMARY KEY(`calendar`, `nameId`, `etag`))",
         "fields": [
           {
             "fieldPath": "calendar",
@@ -91,8 +70,8 @@
             "notNull": true
           },
           {
-            "fieldPath": "name",
-            "columnName": "name",
+            "fieldPath": "nameId",
+            "columnName": "nameId",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -107,14 +86,14 @@
           "autoGenerate": false,
           "columnNames": [
             "calendar",
-            "name",
+            "nameId",
             "etag"
           ]
         }
       },
       {
         "tableName": "outbox",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER NOT NULL, `calendar` TEXT NOT NULL, `name` TEXT NOT NULL, `kind` TEXT NOT NULL, `ifMatch` TEXT, `body` BLOB, PRIMARY KEY(`seq`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER NOT NULL, `calendar` TEXT NOT NULL, `details` BLOB NOT NULL, PRIMARY KEY(`seq`))",
         "fields": [
           {
             "fieldPath": "seq",
@@ -129,26 +108,10 @@
             "notNull": true
           },
           {
-            "fieldPath": "name",
-            "columnName": "name",
-            "affinity": "TEXT",
+            "fieldPath": "details",
+            "columnName": "details",
+            "affinity": "BLOB",
             "notNull": true
-          },
-          {
-            "fieldPath": "kind",
-            "columnName": "kind",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "ifMatch",
-            "columnName": "ifMatch",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "body",
-            "columnName": "body",
-            "affinity": "BLOB"
           }
         ],
         "primaryKey": {
@@ -347,7 +310,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '48f8de61c3be142c107935fcc9c85800')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b69d82c606d4908d4054255766d51374')"
     ]
   }
 }

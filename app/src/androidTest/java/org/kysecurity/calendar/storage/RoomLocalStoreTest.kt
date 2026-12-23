@@ -16,6 +16,7 @@ import org.kysecurity.calendar.core.sync.ChainKind
 import org.kysecurity.calendar.core.sync.ChainRecord
 import org.kysecurity.calendar.core.sync.OutboxOp
 import org.kysecurity.calendar.core.sync.PinSeal
+import org.kysecurity.calendar.core.sync.RowSeal
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.WorkerKey
@@ -24,7 +25,7 @@ import org.kysecurity.calendar.core.sync.WorkerKey
 @RunWith(AndroidJUnit4::class)
 class RoomLocalStoreTest {
     private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), CalendarDatabase::class.java).build()
-    private val store = RoomLocalStore(db.dao())
+    private val store = RoomLocalStore(db.dao(), RowSeal(ByteArray(32) { 7 }))
 
     @After
     fun close() = db.close()
@@ -76,6 +77,34 @@ class RoomLocalStoreTest {
         store.putCalendars(emptyList())
         assertTrue(store.calendars().isEmpty())
         assertTrue(store.get("cal", "a") != null)
+    }
+
+    @Test
+    fun nothingReadableAboutAnEventReachesTheFiles() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val name = CalendarDatabase.PREFIX + "seal-test"
+        context.deleteDatabase("$name.db")
+        val key = KeystoreSealedFile(context, "store_key_test", "account")
+        key.delete()
+        val onDisk = CalendarDatabase.open(context, "seal-test")
+        try {
+            val sealed = RoomLocalStore(onDisk.dao(), RowSeal.load(key) {})
+            val secret = ServerObject("cal", "MARK-name", "e1", 1, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "VEVENT", listOf(WorkerKey("MARK-worker", 1, byteArrayOf(9))))
+            sealed.putServed(secret)
+            sealed.putServed(secret.copy(name = "MARK-other"))
+            sealed.quarantine(secret.copy(name = "MARK-other"))
+            sealed.enqueue("cal", "MARK-queued", OutboxOp.Kind.PUT, null, "MARK-body".toByteArray())
+            val files = context.getDatabasePath("$name.db").parentFile!!.listFiles { f -> f.name.startsWith(name) }!!
+            assertTrue("the write isn't on disk", files.sumOf { it.length() } > 0 && files.any { "cal" in it.readBytes().toString(Charsets.ISO_8859_1) })
+            for (f in files) assertFalse(f.name, "MARK" in f.readBytes().toString(Charsets.ISO_8859_1))
+            // The key reads back, for this account only.
+            assertEquals("MARK-uid", RoomLocalStore(onDisk.dao(), RowSeal.load(key) { error("cleared") }).get("cal", "MARK-name")!!.obj.uid)
+            assertTrue(runCatching { KeystoreSealedFile(context, "store_key_test", "other").read() }.isFailure)
+        } finally {
+            onDisk.close()
+            context.deleteDatabase("$name.db")
+            key.delete()
+        }
     }
 
     @Test

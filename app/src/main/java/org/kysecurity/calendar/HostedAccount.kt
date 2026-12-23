@@ -16,6 +16,7 @@ import org.kysecurity.calendar.core.session.SignInFailure
 import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
+import org.kysecurity.calendar.core.sync.RowSeal
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
@@ -87,8 +88,13 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             val session = keeper.current() ?: return null
             open?.takeIf { it.storeId == session.storeId }?.let { return it.runner }
             open?.db?.close()
+            open = null
+            // Bound to the account; an unreadable key stops syncing and is tried again at the next start.
+            val seal = runCatching {
+                RowSeal.load(KeystoreSealedFile(context, STORE_KEY, session.storeId), clear = ::deleteDatabases)
+            }.getOrNull() ?: return null
             val db = CalendarDatabase.open(context, session.storeId)
-            val store = GenerationStore(RoomLocalStore(db.dao()), keeper.generation, generation)
+            val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
             val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
             val engine = SyncEngine(api, store, verifier = { false }, merger = { _, _ -> null }, lock = { false })
             SyncRunner(api, engine, store) { store.current }.also { open = OpenStore(session.storeId, db, it) }
@@ -122,6 +128,11 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     private fun wipeStores() = synchronized(storeLock) {
         open?.db?.close()
         open = null
+        KeystoreSealedFile(context, STORE_KEY).delete() // first: without it the stores can't be read
+        deleteDatabases()
+    }
+
+    private fun deleteDatabases() {
         val stores = { context.databaseList().filter { it.startsWith(CalendarDatabase.PREFIX) } }
         stores().forEach { context.deleteDatabase(it) }
         if (stores().isNotEmpty()) throw IOException("Could not delete the calendar store.")
@@ -137,5 +148,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.NO_KEY -> R.string.signin_failed_no_key
         SignInFailure.OTHER_ACCOUNT -> R.string.signin_failed_other_account
         SignInFailure.STORAGE -> R.string.signin_failed_storage
+    }
+
+    private companion object {
+        const val STORE_KEY = "store_key"
     }
 }

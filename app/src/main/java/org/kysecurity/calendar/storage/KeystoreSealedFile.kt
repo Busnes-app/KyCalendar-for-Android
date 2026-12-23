@@ -9,13 +9,13 @@ import java.io.IOException
 /**
  * One small secret in `noBackupFilesDir`, sealed under its own Keystore key. The key works while
  * the phone is locked, because background sync reads the session then; the file is useless on any
- * other device.
+ * other device. A file written with one [binding] doesn't open with another.
  */
-class KeystoreSealedFile(context: Context, private val name: String) : SealedFile {
+class KeystoreSealedFile(context: Context, private val name: String, binding: String = "") : SealedFile {
     private val file = File(context.noBackupFilesDir, "$name.bin")
     private val tmp = File(context.noBackupFilesDir, "$name.bin.tmp")
     private val cipher = KeystoreCipher("org.kysecurity.calendar.$name.v1")
-    private val aad = "$name/v1".toByteArray()
+    private val aad = "$name/v1${if (binding.isEmpty()) "" else "/$binding"}".toByteArray()
 
     @Synchronized
     override fun read(): ByteArray? = if (file.exists()) cipher.open(file.readBytes(), aad) else null

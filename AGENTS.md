@@ -135,9 +135,14 @@ calendar provider.
     outbox in order.
   - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`,
     `calendars`, `chains`, `wraps`), one database per account; it never holds opened content or an
-    opened key. Schemas are committed in `app/schemas/`; every version gets a migration that keeps
-    rows and queued writes (`CalendarMigrationSqlTest` compares it with the schema,
-    `CalendarMigrationTest`, instrumented, runs it). `RoomLocalStoreTest` (instrumented) holds the
+    opened key. What the server serves readable about an event (name, UID, skeleton, component, worker
+    keys, queued writes) is sealed by `core/sync/RowSeal`, and a keyed hash stands in for the name.
+    Its random key is in `store_key.bin`, bound to the account and usable while the phone is locked;
+    it is never a calendar key. Calendar IDs, colours, roles, ETags, sizes, sync state and chain
+    records stay readable. An unreadable key stops syncing and deletes nothing; stores without a key
+    are deleted before a new one is made. A row that doesn't open is left out. Schemas are committed
+    in `app/schemas/`; after a release, every new version needs a migration that keeps rows and
+    queued writes. `RoomLocalStoreTest` (instrumented) holds the
     store to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
