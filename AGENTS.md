@@ -193,6 +193,9 @@ calendar provider.
     keeps rows and queued writes. `AccountStoresTest` and `RoomLocalStoreTest` (instrumented) hold
     the store to these rules and to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
+- **Play upload:** the last job of `release.yml`, `publish-play`, sends the signed bundle to Play's
+  internal track as a draft, which somebody rolls out in the console. Without
+  `PLAY_SERVICE_ACCOUNT_JSON` in the `release` environment it only warns.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
   protected by `concurrency: release`). The unsigned `validate-and-build` job checks out the exact
