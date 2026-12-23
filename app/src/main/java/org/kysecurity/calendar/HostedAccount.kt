@@ -9,6 +9,7 @@ import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.session.AuthApi
 import org.kysecurity.calendar.core.session.HostedSignIn
+import org.kysecurity.calendar.core.session.LocalData
 import org.kysecurity.calendar.core.session.PhoneTime
 import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SignInDevice
@@ -56,7 +57,11 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
         account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
         pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
-        data = ::wipeStores,
+        data = object : LocalData {
+            override fun wipe(storeId: String) = delete(CalendarDatabase.PREFIX + storeId)
+            override fun any() = stores(CalendarDatabase.PREFIX).isNotEmpty()
+            override fun wipeAll() = delete(CalendarDatabase.PREFIX)
+        },
         logout = { ending.logout(it) },
         clock = ::phoneTime,
     )
@@ -118,6 +123,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         return true
     }
 
+    /** Deletes every calendar on this phone, whoever they belong to. False when something is left. */
+    fun removeAll(): Boolean = keeper.removeAll()
+
     /** For a phone that doesn't count its starts: good for this process only ([PhoneTime.boot]). */
     private val unknownBoot = -Random.nextInt(1, Int.MAX_VALUE)
 
@@ -126,16 +134,16 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(unknownBoot),
     )
 
-    /** The account's own store. When nobody can say whose it is, the only one there is, and never one of several. */
-    private fun wipeStores(storeId: String?) = synchronized(storeLock) {
+    private fun stores(prefix: String) = context.databaseList().filter { it.startsWith(prefix) }
+
+    private fun delete(prefix: String) = synchronized(storeLock) {
         open?.db?.close()
         open = null
-        val own = CalendarDatabase.PREFIX + (storeId ?: onlyAccountIn(context.databaseList().asList()) ?: return@synchronized)
-        val stores = { context.databaseList().filter { it.startsWith(own) } }
-        stores().forEach { context.deleteDatabase(it) }
-        if (stores().isNotEmpty()) throw IOException("Could not delete the calendar store.")
+        stores(prefix).forEach { context.deleteDatabase(it) }
+        if (stores(prefix).isNotEmpty()) throw IOException("Could not delete the calendar store.")
         // On disk before the mark that asks for it goes.
-        context.getDatabasePath(own).parentFile?.takeIf { it.isDirectory }?.let(::syncDirectory)
+        context.getDatabasePath(prefix).parentFile?.takeIf { it.isDirectory }?.let(::syncDirectory)
+        Unit
     }
 
     private fun message(failure: SignInFailure): Int = when (failure) {
@@ -149,11 +157,4 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.OTHER_ACCOUNT -> R.string.signin_failed_other_account
         SignInFailure.STORAGE -> R.string.signin_failed_storage
     }
-}
-
-/** The one account whose calendar store is among [databases], null for none; throws when there are several. */
-fun onlyAccountIn(databases: List<String>): String? {
-    val accounts = databases.filter { it.startsWith(CalendarDatabase.PREFIX) }.map { it.removePrefix(CalendarDatabase.PREFIX).substringBefore('.') }.distinct()
-    if (accounts.size > 1) throw IOException("Several accounts have a store here.")
-    return accounts.singleOrNull()
 }

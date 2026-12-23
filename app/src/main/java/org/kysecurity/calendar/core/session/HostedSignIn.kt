@@ -13,6 +13,7 @@ import org.kysecurity.calendar.core.keyring.KeyringUiState
 import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.keyring.PendingNativeFlow
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
 /** What the sign-in needs from the phone. */
@@ -32,7 +33,8 @@ interface SignInDevice {
  * brought one, then zeroed: nothing can use it until the Go core exports opening an account
  * ([KeyringProtocol.openSlotSeed] is the first step), and it is never stored.
  *
- * Calls block on disk and network. One runs at a time; a second is ignored.
+ * Calls block on disk and network. One runs at a time; a second is ignored. Only [cancel] is never
+ * lost: the step under way sees it before it opens a browser and before it keeps a session.
  */
 class HostedSignIn(
     /** False in every build but staging: nothing starts, and no callback is acted on. */
@@ -49,22 +51,37 @@ class HostedSignIn(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val running = ReentrantLock()
+
+    /** How often the person has cancelled, counted without waiting for [running]. */
+    private val cancels = AtomicInteger()
+
+    /** [cancels] when the present sign-in began. */
+    @Volatile
+    private var begunAt = 0
     private val mutableState = MutableStateFlow<KeyringUiState>(KeyringUiState.Idle)
     val state: StateFlow<KeyringUiState> = mutableState
     private val redirectUri = origin + KeyringProtocol.CALLBACK_PATH
 
-    fun begin(fresh: Boolean = false) = once {
+    fun begin(fresh: Boolean = false) {
+        val now = cancels.get()
+        once {
+            begunAt = now
+            start(fresh)
+        }
+    }
+
+    private fun start(fresh: Boolean) {
         mutableState.value = KeyringUiState.Starting
         when (val link = device.preflight()) {
             AppLinkPreflightResult.Verified -> Unit
-            is AppLinkPreflightResult.LinkHandlingDisabled -> return@once show(KeyringUiState.LinkHandlingDisabled(origin, link.host, link.packageName, fresh))
-            is AppLinkPreflightResult.UnverifiedBuild -> return@once show(KeyringUiState.UnverifiedBuild(origin, link.host))
+            is AppLinkPreflightResult.LinkHandlingDisabled -> return show(KeyringUiState.LinkHandlingDisabled(origin, link.host, link.packageName, fresh))
+            is AppLinkPreflightResult.UnverifiedBuild -> return show(KeyringUiState.UnverifiedBuild(origin, link.host))
         }
         val browsers = device.browsers()
         if (browsers is BrowserSelection.InstallRequired) {
-            return@once show(KeyringUiState.BrowserInstallRequired(browsers.candidates, origin, fresh))
+            return show(KeyringUiState.BrowserInstallRequired(browsers.candidates, origin, fresh))
         }
-        val url = start(fresh)
+        val url = authorizeUrl(fresh)
         when (browsers) {
             is BrowserSelection.Direct -> open(url, browsers.browser, fresh)
             is BrowserSelection.Picker -> show(KeyringUiState.BrowserPicker(origin, url, browsers.browsers))
@@ -76,7 +93,7 @@ class HostedSignIn(
         open(picker.authorizeUrl, browser, fresh = false)
     }
 
-    private fun start(fresh: Boolean): String {
+    private fun authorizeUrl(fresh: Boolean): String {
         val creds = KeyringProtocol.generateEphemeralCredentials()
         try {
             val started = auth.start(creds.keyringPk, creds.codeChallenge, fresh)
@@ -101,6 +118,7 @@ class HostedSignIn(
     }
 
     private fun open(url: String, browser: AllowedBrowser, fresh: Boolean) {
+        if (cancelled()) return
         show(KeyringUiState.AwaitingBrowser(origin, url, browser.packageName, fresh))
         if (!device.open(url, browser)) {
             callbacks.cancel()
@@ -133,13 +151,19 @@ class HostedSignIn(
         show(KeyringUiState.NoCallback(origin, waiting.fresh))
     }
 
-    /** Back to the start screen. A sign-in already exchanging finishes by itself. */
-    fun cancel() = once {
-        callbacks.cancel()
-        show(KeyringUiState.Idle)
+    /**
+     * Ends the sign-in and returns to the start screen. While a step is running, that step does it
+     * at its end; a session it may have got by then is ended on the server too.
+     */
+    fun cancel() {
+        cancels.incrementAndGet()
+        once {}
     }
 
+    private fun cancelled() = cancels.get() != begunAt
+
     private fun finish(callback: AcceptedCallback) {
+        if (cancelled()) return
         val flow = callback.flow
         val success = when (val r = callback.result) {
             is CallbackParseResult.Success -> r
@@ -158,7 +182,7 @@ class HostedSignIn(
             KeyringProtocol.openHandoffPacket(
                 flow.seed, binding, fragment, flow.expectedIssuer, flow.expectedClientId, flow.redirectUri, flow.keyringPk,
             ).fill(0)
-            keeper.signedIn(session)
+            keeper.signedIn(session) { !cancelled() }
         } catch (e: Exception) {
             keeper.discard(session)
             throw e
@@ -181,7 +205,14 @@ class HostedSignIn(
             }
             show(KeyringUiState.Locked(describe(failure), origin, errorCode = failure.name))
         } finally {
+            if (cancelled()) {
+                // Left on disk, the flow still brings no session: every later step looks here first.
+                runCatching { callbacks.cancel() }
+                show(KeyringUiState.Idle)
+            }
             running.unlock()
         }
+        // It came after that look and before the unlock.
+        if (cancelled() && mutableState.value != KeyringUiState.Idle) once {}
     }
 }

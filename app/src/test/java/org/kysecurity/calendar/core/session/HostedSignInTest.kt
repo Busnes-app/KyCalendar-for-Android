@@ -59,6 +59,13 @@ class MemoryMark(var text: String? = null) : DurableMark {
     }
 }
 
+/** Data that [wipe] deletes for one account; whether any is left is up to [any]. */
+fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
+    override fun wipe(storeId: String) = wipe(storeId)
+    override fun any() = any()
+    override fun wipeAll() = wipeAll()
+}
+
 /** The whole sign-in against a loopback server that behaves as the hosted cell does. */
 class HostedSignInTest {
     /** The server's side of one sign-in: single-use state, code and handoff. */
@@ -66,6 +73,9 @@ class HostedSignInTest {
         val seen = CopyOnWriteArrayList<Pair<String, String?>>()
         val overrides = mutableMapOf<String, Pair<Int, String>>()
         val live = mutableSetOf<String>()
+
+        /** Runs while the server works on that request, so before the app has its answer. */
+        var during: Pair<String, () -> Unit>? = null
         var account = "u1"
         var bindingSubject: String? = null
         private var pk = ""
@@ -81,6 +91,7 @@ class HostedSignInTest {
                 val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
                 seen += path to bearer
                 val body = JSONObject(ex.requestBody.readBytes().decodeToString())
+                during?.takeIf { it.first == path.substringAfterLast('/') }?.second?.invoke()
                 val (status, text) = overrides[path.substringAfterLast('/')] ?: answer(path, body, bearer)
                 val bytes = text.toByteArray()
                 ex.sendResponseHeaders(status, bytes.size.toLong())
@@ -165,7 +176,7 @@ class HostedSignInTest {
     private val sessionFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), MemoryMark(), MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), MemoryMark(), MemoryMark(), localData { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }
@@ -360,6 +371,55 @@ class HostedSignInTest {
         signIn.begin()
         assertTrue(signIn.state.value is KeyringUiState.UnverifiedBuild)
         assertEquals(2, paths().count { it == "start" }, "an unverified build sent its key")
+    }
+
+    @Test
+    fun `a cancel while the sign-in starts opens no browser`() {
+        cell.during = "start" to { signIn.cancel() }
+        signIn.begin()
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertTrue(phone.opened.isEmpty())
+        assertNull(flows.flow)
+        // The next one is a new sign-in.
+        cell.during = null
+        complete()
+        assertEquals(SessionState.Active, keeper.state.value)
+    }
+
+    @Test
+    fun `a cancel while the code is exchanged or the key fetched keeps no session`() {
+        for (step in listOf("exchange", "keyring-binding")) {
+            cell.during = step to { signIn.cancel() }
+            complete()
+            assertEquals(KeyringUiState.Idle, signIn.state.value, step)
+            assertNull(sessionFile.bytes, step)
+            assertNull(keeper.current(), step)
+            assertTrue(cell.live.isEmpty(), "$step left a session on the server: ${cell.live}")
+        }
+    }
+
+    @Test
+    fun `a sign-out during a sign-in leaves nobody signed in`() {
+        complete()
+        cell.during = "keyring-binding" to {
+            signIn.cancel()
+            assertEquals(SignOut.DONE, keeper.signOut())
+        }
+        complete()
+        assertTrue(keeper.load() is SessionState.SignedOut, "${keeper.state.value}")
+        assertNull(sessionFile.bytes)
+        assertTrue(cell.live.isEmpty(), "${cell.live}")
+    }
+
+    @Test
+    fun `a cancel between the browser and the callback spends no code`() {
+        signIn.begin()
+        val callback = cell.callback()
+        signIn.cancel()
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertFalse(callbacks.deliverCallback(callback))
+        assertFalse(signIn.resume())
+        assertEquals(listOf("start"), paths())
     }
 
     @Test

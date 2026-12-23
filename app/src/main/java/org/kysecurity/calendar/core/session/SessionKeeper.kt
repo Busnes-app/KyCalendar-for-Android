@@ -34,13 +34,15 @@ interface DurableMark {
 }
 
 /** Everything synced to this device. */
-fun interface LocalData {
-    /**
-     * Deletes what belongs to the account [storeId], and throws when any of it is still there
-     * afterwards. Null when nobody can say whose data is here: then it deletes the data only if it
-     * is all one account's, and throws otherwise.
-     */
-    fun wipe(storeId: String?)
+interface LocalData {
+    /** Deletes what belongs to the account [storeId], and throws when any of it is still there afterwards. */
+    fun wipe(storeId: String)
+
+    /** Whether any account's data is here. */
+    fun any(): Boolean
+
+    /** Deletes every account's data, and throws when any of it is still there afterwards. */
+    fun wipeAll()
 }
 
 sealed class SessionState {
@@ -50,8 +52,10 @@ sealed class SessionState {
     /**
      * [revoked]: the server confirmed that this device's access was ended. [untold]: this device
      * is signed out, but the server didn't confirm it and may accept the sign-in until it expires.
+     * [leftovers]: calendar data is still here, hidden. Its account's next sign-in finds it again, and
+     * only the person can say that it goes ([SessionKeeper.removeAll]).
      */
-    data class SignedOut(val revoked: Boolean = false, val untold: Boolean = false) : SessionState()
+    data class SignedOut(val revoked: Boolean = false, val untold: Boolean = false, val leftovers: Boolean = false) : SessionState()
     data object Active : SessionState()
 
     /** Signed in, but nothing may be shown: [expired], [refused], or too long since the server accepted it. */
@@ -79,9 +83,9 @@ enum class SignOut {
 }
 
 /**
- * Owns the hosted session: what is kept, when access pauses and the only two ways data is deleted.
+ * Owns the hosted session: what is kept, when access pauses and the only three ways data is deleted.
  *
- * - **Deletion** needs the person's own [signOut], or [ACCOUNT_REVOKED] confirmed by two different
+ * - **Deletion** needs the person's own [signOut] or [removeAll], or [ACCOUNT_REVOKED] confirmed by two different
  *   routes ([checked]): the account was disabled or removed, or its organisation deleted. A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
  *   deletes anything.
  * - **A refusal** in the server's own format, and a revocation the second route didn't confirm,
@@ -97,7 +101,8 @@ enum class SignOut {
  *   [tellLimitMs], and then the account's files go, told or not. No token is kept to tell it later: the
  *   person hears that the sign-in may live on. A sign-out cut short is finished at the next start,
  *   without asking the server first. Nobody can sign in until it is, and only the account's own
- *   files are deleted: [account] names them even when the session can't be read.
+ *   files are deleted: [account] names them even when the session can't be read. When nothing names
+ *   them the sign-in ends and the files stay: whose they are is never guessed.
  * - **A mark that can't be read** says that something was to end, not what. Nothing is shown and
  *   nothing deleted while it is read again; the person's own [signOut] settles it.
  * - **Nothing is deleted before the mark is safely on disk**, for a revocation too ([record]).
@@ -190,7 +195,7 @@ class SessionKeeper(
                 saved = if (unsaved) found?.copy(refused = true) else found
                 stored = found
                 ending = false
-                if (found == null) mutableState.value = SessionState.SignedOut() else refresh()
+                if (found == null) mutableState.value = SessionState.SignedOut(leftovers = data.any()) else refresh()
             }
         }
     }
@@ -244,13 +249,15 @@ class SessionKeeper(
     /**
      * Keeps a completed sign-in. The same account's data stays, and the server is told to end its
      * earlier token. Another account's sign-in is refused: its data is never replaced without a sign-out.
+     * [wanted] is asked last, where a [signOut] can't come between the answer and the saving.
      */
-    fun signedIn(session: HostedSession) {
+    fun signedIn(session: HostedSession, wanted: () -> Boolean = { true }) {
         load()
         val earlier = synchronized(lock) {
             val before = saved
             if (ending || mutableState.value == SessionState.Unreadable) throw SignInException(SignInFailure.OTHER_ACCOUNT)
             if (before != null && !before.session.sameAccount(session)) throw SignInException(SignInFailure.OTHER_ACCOUNT)
+            if (!wanted()) throw SignInException(SignInFailure.CANCELLED)
             val next = SavedSession(session, clock())
             try {
                 account.set(session.storeId)
@@ -388,6 +395,19 @@ class SessionKeeper(
         }
     }
 
+    /**
+     * The person's own removal of every calendar on this device, whoever they belong to. Only while
+     * signed out. False when something is left; then it is offered again.
+     */
+    fun removeAll(): Boolean = synchronized(lock) {
+        val signedOut = mutableState.value as? SessionState.SignedOut ?: return false
+        generation.raise()
+        val gone = runCatching { data.wipeAll() }.isSuccess
+        if (gone) runCatching { account.clear() }
+        mutableState.value = signedOut.copy(leftovers = data.any())
+        gone
+    }
+
     private fun SavedSession.mark(server: EndingMark.Server) = EndingMark(session.storeId, id, server)
 
     private fun beginEnding(shown: SessionState) {
@@ -405,7 +425,7 @@ class SessionKeeper(
         mutableState.value = try {
             val ended = about!!
             if (!recorded) record(ended)
-            data.wipe(ended.storeId)
+            ended.storeId?.let(data::wipe)
             sessionFile.delete()
             pausedMark.clear()
             account.clear()
@@ -416,7 +436,7 @@ class SessionKeeper(
             about = null
             recorded = false
             ending = false
-            SessionState.SignedOut(revoked = ended.server == EndingMark.Server.REVOKED, untold = ended.server == EndingMark.Server.UNTOLD)
+            SessionState.SignedOut(ended.server == EndingMark.Server.REVOKED, ended.server == EndingMark.Server.UNTOLD, leftovers = data.any())
         } catch (_: Exception) {
             SessionState.Ending
         }

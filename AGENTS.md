@@ -93,9 +93,11 @@ calendar provider.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
   - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
     the handoff packet all succeed for the same account. Any later failure ends the new session on
-    the server too. The app key is zeroed as soon as it has opened; no account key is ever stored.
+    the server too. `cancel()`, which a sign-out calls first, never waits for a running step: the step
+    sees it before it opens the browser and, under `SessionKeeper`'s lock, before a session is saved.
+    The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
-    person's own sign-out or a confirmed revocation: `401 account_revoked` (account disabled or
+    person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or
     removed, or organisation deleted) from two routes (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
     again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
     deletes nothing. `/api/auth/me` can't confirm
@@ -124,8 +126,10 @@ calendar provider.
     before. Only that account's files are deleted, and the mark goes last. A mark about another
     sign-in ends nothing of the stored one.
   - `hosted_account` (`MarkFile`) names the signed-in account's store, so signing out of a session
-    that can't be read still deletes that account's store alone. Without that name the store is
-    deleted only if it is the only one; several are never all deleted.
+    that can't be read still deletes that account's store alone. Without that name the sign-in ends
+    and every store stays: the app never guesses whose one is. While signed out with stores left, the
+    sign-in screen offers "Remove all calendar data from this phone", which asks first
+    (`SessionKeeper.removeAll`).
   - A mark that can't be read keeps everything: nothing is shown or deleted while it is read again,
     and the person's own sign-out settles it.
   - A confirmed revocation deletes nothing before its mark is on disk. If the mark can't be set, the

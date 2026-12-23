@@ -31,7 +31,7 @@ class SessionKeeperTest {
     private val pausedMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
-    private val wiped = mutableListOf<String?>()
+    private val wiped = mutableListOf<String>()
 
     /** The server's side of a sign-out: true once it has ended the token. */
     private var logout: (String) -> Boolean = { true }
@@ -54,7 +54,10 @@ class SessionKeeperTest {
 
     private fun keeper() = SessionKeeper(
         ORIGIN, sessionFile, endingMark, account, pausedMark,
-        data = { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
+        data = localData(
+            any = { data != null },
+            wipeAll = { if (wipeFails) error("busy") else { data = null; wiped += "all" } },
+        ) { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
         tellLimitMs = 300,
@@ -225,7 +228,7 @@ class SessionKeeperTest {
             assertTrue(keeper.state.value is SessionState.Paused, "$answer")
             both(503 to "")
             keeper = keeper()
-            assertEquals(SessionState.SignedOut(), keeper.load(), "$answer: the older session opened")
+            assertEquals(SessionState.SignedOut(leftovers = true), keeper.load(), "$answer: the older session opened")
             assertNull(keeper.current())
             assertEquals("synced", data)
         }
@@ -399,7 +402,7 @@ class SessionKeeperTest {
         val asking = CountDownLatch(1)
         val release = CountDownLatch(1)
         keeper = SessionKeeper(
-            ORIGIN, sessionFile, endingMark, account, pausedMark, { data = null },
+            ORIGIN, sessionFile, endingMark, account, pausedMark, localData { data = null },
             { loggedOut += it; asking.countDown(); release.await(20, TimeUnit.SECONDS) }, tellLimitMs = 20_000,
         ) { PhoneTime(now, elapsed, boot) }
         keeper.signedIn(session())
@@ -474,13 +477,13 @@ class SessionKeeperTest {
         val mark = markOfStored()
         logout = { assertEquals(mark, endingMark.text); true }
         keeper.signOut()
-        assertEquals(listOf<String?>(session().storeId), wiped)
+        assertEquals(listOf(session().storeId), wiped)
         // The session went first and the app stopped: the mark alone says whose files are left.
         wiped.clear()
         endingMark.text = mark
         keeper = keeper()
         assertEquals(SessionState.SignedOut(untold = true), keeper.load())
-        assertEquals(listOf<String?>(session().storeId), wiped)
+        assertEquals(listOf(session().storeId), wiped)
         // A session nobody can read: the account's name is kept beside it.
         for (named in listOf(true, false)) {
             wiped.clear()
@@ -492,15 +495,52 @@ class SessionKeeperTest {
             keeper.load()
             logout = { true }
             // Cut short, and readable again by the next start: the sign-out still counts.
-            wipeFails = true
+            data = "synced"
+            sessionFile.deleteFails = true
             assertEquals(SignOut.UNFINISHED, keeper.signOut())
-            wipeFails = false
+            sessionFile.deleteFails = false
             sessionFile.readFails = false
+            wiped.clear()
+            data = "synced"
             keeper = keeper()
-            assertTrue(keeper.load() is SessionState.SignedOut)
-            assertEquals(listOf(if (named) session().storeId else null), wiped)
+            assertEquals(SessionState.SignedOut(untold = true, leftovers = !named), keeper.load())
+            assertEquals(if (named) listOf(session().storeId) else emptyList(), wiped)
+            assertEquals(if (named) null else "synced", data)
+            assertNull(sessionFile.bytes, "signed out either way")
         }
         assertNull(account.text)
+    }
+
+    @Test
+    fun `data nobody can name stays until the person removes it all`() {
+        keeper.signedIn(session())
+        assertFalse(keeper.removeAll(), "only while signed out")
+        sessionFile.readFails = true
+        account.text = null
+        keeper = keeper()
+        keeper.load()
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals("synced", data)
+        sessionFile.readFails = false
+        // Still known after a restart, and hidden from another account, whose sign-out leaves it alone.
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(leftovers = true), keeper.load())
+        keeper.signedIn(session("t2", "u2"))
+        assertEquals(emptyList<String>(), wiped)
+        keeper.signOut()
+        assertEquals(listOf(session(user = "u2").storeId), wiped)
+
+        data = "synced"
+        wiped.clear()
+        keeper = keeper()
+        keeper.load()
+        wipeFails = true
+        assertFalse(keeper.removeAll())
+        assertEquals(SessionState.SignedOut(leftovers = true), keeper.state.value, "offered again")
+        wipeFails = false
+        assertTrue(keeper.removeAll())
+        assertEquals(listOf("all"), wiped)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
     }
 
     @Test
@@ -517,7 +557,7 @@ class SessionKeeperTest {
         endingMark.text = EndingMark(session(user = "u2").storeId, "0".repeat(32)).toString()
         keeper = keeper()
         assertEquals(SessionState.Active, keeper.load())
-        assertEquals(listOf<String?>(session(user = "u2").storeId), wiped)
+        assertEquals(listOf(session(user = "u2").storeId), wiped)
         assertNotNull(sessionFile.bytes)
     }
 
@@ -540,7 +580,7 @@ class SessionKeeperTest {
             // Readable again, it ends what it was for.
             endingMark.text = mark
             assertTrue(keeper.load() is SessionState.SignedOut, what)
-            assertEquals(listOf<String?>(session().storeId), wiped, what)
+            assertEquals(listOf(session().storeId), wiped, what)
             sessionFile.readFails = false
         }
         // About another sign-in, it ends nothing.
@@ -558,7 +598,7 @@ class SessionKeeperTest {
         keeper = keeper()
         keeper.load()
         assertEquals(SignOut.DONE, keeper.signOut())
-        assertEquals(listOf<String?>(session().storeId), wiped)
+        assertEquals(listOf(session().storeId), wiped)
         assertNull(endingMark.text)
     }
 
@@ -654,7 +694,7 @@ class SessionKeeperTest {
         both(revoked)
         api().calendars()
         assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
-        assertEquals(listOf<String?>(session().storeId), wiped)
+        assertEquals(listOf(session().storeId), wiped)
     }
 
     @Test
@@ -714,7 +754,7 @@ class SessionKeeperTest {
                 override fun delete() = step().also { file.delete() }.also { step() }
             }
             fun new(files: SealedFile, mark: DurableMark, name: DurableMark) =
-                SessionKeeper(ORIGIN, files, mark, name, MemoryMark(), { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
+                SessionKeeper(ORIGIN, files, mark, name, MemoryMark(), localData { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
             val dying = new(files, stepping(mark), stepping(name))
             dying.signedIn(session())
             left = step

@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                 onOpenUrl = ::openUrl,
                 revoked = (session as SessionState.SignedOut).revoked,
                 untold = (session as SessionState.SignedOut).untold,
+                onRemoveAll = if ((session as SessionState.SignedOut).leftovers) ({ work { removeAll(hosted) } }) else null,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
             else -> SignedInScreen(onSignOut = { work { signOut(hosted) } })
@@ -142,6 +143,10 @@ class MainActivity : ComponentActivity() {
 
     private fun signOut(hosted: HostedAccount) {
         if (!hosted.signOut()) runOnUiThread { Toast.makeText(this, R.string.sign_out_not_started, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun removeAll(hosted: HostedAccount) {
+        if (!hosted.removeAll()) runOnUiThread { Toast.makeText(this, R.string.remove_all_failed, Toast.LENGTH_LONG).show() }
     }
 
     private companion object {
