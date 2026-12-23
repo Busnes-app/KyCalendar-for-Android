@@ -114,6 +114,12 @@ class HttpSyncApiTest {
     }
 
     @Test
+    fun `an object with a skeleton only comes without sealed bytes`() {
+        val (origin, _) = serve { Reply(200, """{"name":"a.ics","etag":"\"e1\"","parts_version":0,"uid":"u1","component":"VEVENT","skeleton":"S"}""") }
+        assertEquals(0, (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value.sealed.size)
+    }
+
+    @Test
     fun `a chain is read from the stored head, in order and without gaps`() {
         var reply = Reply(200, """{"records":[{"seq":3,"hash":"AA==","record":"AQ==","created_at":"x"},{"seq":4,"record":"Ag=="}]}""")
         val (origin, seen) = serve { reply }
@@ -259,7 +265,7 @@ class HttpSyncApiTest {
             JSONObject(good.toString()).put("parts_version", "1"), // a string, not a number (L1)
             JSONObject(good.toString()).put("parts_version", 1.5),
             JSONObject(good.toString()).put("skeleton", 7),
-            JSONObject(good.toString()).also { it.remove("sealed") },
+            JSONObject(good.toString()).put("sealed", JSONObject.NULL),
             JSONObject(good.toString()).put("sealed", ""),
             JSONObject(good.toString()).also { it.remove("uid") },
             JSONObject(good.toString()).put("uid", ""),
@@ -334,5 +340,19 @@ class HttpSyncApiTest {
     fun `a closed port is unreachable, not a failure`() {
         val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         assertEquals(ApiResult.Unreachable, api("http://127.0.0.1:$port").changes("cal_1", null))
+    }
+
+    @Test
+    fun `object names are listed page by page and checked`() {
+        var reply = Reply(200, """{"names":["a.ics","b.ics"],"has_more":true}""")
+        val (origin, seen) = serve { reply }
+        assertEquals(ApiResult.Ok(NamesPage(listOf("a.ics", "b.ics"), true)), api(origin).names("cal_1", null))
+        api(origin).names("cal_1", "b +.ics")
+        assertEquals(listOf("/api/e2ee/v1/calendars/cal_1/objects"), seen.map { it.rawPath }.distinct())
+        assertEquals(listOf(null, "after=b%20%2B.ics"), seen.map { it.query })
+        for (page in listOf("""{"names":["../x"],"has_more":false}""", """{"names":[1],"has_more":false}""", """{"names":["a"]}""", """{"has_more":false}""")) {
+            reply = Reply(200, page)
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).names("cal_1", null), page)
+        }
     }
 }

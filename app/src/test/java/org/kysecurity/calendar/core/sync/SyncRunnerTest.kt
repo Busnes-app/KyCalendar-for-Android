@@ -53,18 +53,17 @@ class SyncRunnerTest {
     }
 
     @Test
-    fun aMigratedRowIsJudgedOnlyOnceTheFeedDeliversItAgain() {
+    fun aMigratedRowIsJudgedOnlyOnceItIsReadAgain() {
         // As the v1 to v2 migration leaves it: no UID, unverified and no sync token.
         store.putServed(ServerObject("cal", "a", "e-a", 1, "skel-a", byteArrayOf(1), uid = "", component = ""))
         val engine = SyncEngine(api, store, { verdict(it.uid.isNotEmpty()) }, { _, _ -> null }, { unlocked })
         val runner = SyncRunner(api, engine, store)
         api.objects["a"] = api.obj("a")
-        api.pages += ApiResult.Failed(503)
+        api.heads += ApiResult.Failed(503)
         assertEquals(SyncRunner.Outcome.Retry, runner.run())
         assertEquals(false, store.get("cal", "a")?.verified, "the row was judged without what opening needs")
         assertTrue(store.quarantined.isEmpty())
 
-        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
         assertEquals(SyncRunner.Outcome.Done, runner.run())
         assertEquals(true, store.get("cal", "a")?.verified)
     }
@@ -99,7 +98,8 @@ class SyncRunnerTest {
             "an account chain" to { api.chainAnswer = { kind, _ -> if (kind == ChainKind.DEVICE) ApiResult.Failed(403) else null } },
         )
         for ((what, fail) in failures) {
-            store.clearCalendar("cal")
+            store.rows.clear()
+            store.tokens.clear()
             serveA()
             fail()
             assertEquals(SyncRunner.Outcome.Retry, keyed.run(), what)
@@ -187,7 +187,7 @@ class SyncRunnerTest {
         val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded) { guarded.current }
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls)
-        assertTrue(store.rows.isEmpty() && store.tokens.isEmpty(), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
+        assertTrue(store.rows.isEmpty() && store.restoring("cal"), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls, "an ended runner asked the server again")
     }

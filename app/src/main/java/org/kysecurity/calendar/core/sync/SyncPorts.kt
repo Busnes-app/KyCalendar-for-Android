@@ -17,6 +17,12 @@ interface SyncApi {
     /** Every calendar key wrapped to this account. */
     fun wraps(): ApiResult<List<CalendarWrap>>
     fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage>
+
+    /**
+     * The names of the calendar's objects after [after] (null for the start), in the server's order.
+     * The change feed forgets old changes; this list doesn't.
+     */
+    fun names(calendar: String, after: String?): ApiResult<NamesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
     fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written>
     fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit>
@@ -80,14 +86,37 @@ interface LocalStore {
     fun chain(kind: ChainKind, calendar: String?): List<ChainRecord>
 
     fun syncToken(calendar: String): String?
-    fun setSyncToken(calendar: String, token: String?)
 
-    /** Stores an object as served, unverified until [markVerified]. */
+    /** Leaves [restoring] as it is. */
+    fun setSyncToken(calendar: String, token: String)
+
+    /**
+     * Keeps [token] and marks every row of the calendar stale, together: the server's objects have to
+     * be read again before the feed goes on from [token]. [restoring] until [restored].
+     */
+    fun startOver(calendar: String, token: String)
+
+    /** Kept across restarts. Also true from the moment a read finds a damaged row. */
+    fun restoring(calendar: String): Boolean
+
+    /** The stored version is still the server's: the row is no longer stale. */
+    fun markCurrent(calendar: String, name: String)
+
+    /** Marks the rows, damaged ones too, whose name isn't in [names] stale and starts [restoring], together. */
+    fun markUnlisted(calendar: String, names: Set<String>)
+
+    /** The server's objects and the feed were read to the end: deletes the rows still stale and ends [restoring], together. */
+    fun restored(calendar: String)
+
+    /** Stores an object as served, unverified until [markVerified] and not stale. */
     fun putServed(obj: ServerObject)
     fun delete(calendar: String, name: String)
 
-    /** Drops the calendar's rows and its sync token together, so the feed starts again from nothing. */
-    fun clearCalendar(calendar: String)
+    /**
+     * Opens every row of the calendar, once for each time the store is opened: later calls do nothing.
+     * A damaged row doesn't open. This, [get] and the lists leave it out and start [restoring].
+     */
+    fun checkRows(calendar: String)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
 

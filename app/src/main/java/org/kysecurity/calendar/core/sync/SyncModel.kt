@@ -6,6 +6,9 @@ data class Change(val seq: Long, val name: String, val deleted: Boolean)
 /** A page of the change feed; continue with [syncToken] while [hasMore]. */
 data class ChangesPage(val changes: List<Change>, val syncToken: String, val hasMore: Boolean)
 
+/** A page of a calendar's object names; continue after the last while [hasMore]. */
+data class NamesPage(val names: List<String>, val hasMore: Boolean)
+
 /**
  * One calendar as the server lists it (`GET /api/e2ee/v1/calendars`). [sealedMetadata] holds its
  * name, sealed; null when the server has none. [kind], [role] and [components] keep the server's
@@ -79,8 +82,11 @@ data class ServerObject(
 /** What a write answers: the version now stored. The server sends nothing else back. */
 data class Written(val etag: String, val partsVersion: Long)
 
-/** A stored object: as served, plus whether this device has verified it (design §5.1). */
-data class StoredObject(val obj: ServerObject, val verified: Boolean)
+/**
+ * A stored object: as served, plus whether this device has verified it (design §5.1). [stale] marks
+ * one stored before the feed had to start over: a newer version may exist that no feed will name.
+ */
+data class StoredObject(val obj: ServerObject, val verified: Boolean, val stale: Boolean = false)
 
 /** A queued write, replayed in [seq] order (design §5.1). [ifMatch] is the ETag it was made against. */
 data class OutboxOp(
