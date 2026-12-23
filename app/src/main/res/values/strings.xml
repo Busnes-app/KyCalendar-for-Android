@@ -58,6 +58,8 @@
     <string name="legal_no_browser">No browser is installed to open that page.</string>
     <string name="action_settings">Settings</string>
     <string name="action_sign_out">Sign out</string>
+    <string name="delete_account">Delete your account</string>
+    <string name="delete_account_note">This deletes your account and everything in every app you use it with, not only here. Opens your account page in the browser.</string>
     <string name="keyring_no_callback_title">Sign-in didn\'t finish</string>
     <string name="keyring_no_callback_body">No sign-in confirmation returned from the browser. Tap Try again to restart.</string>
     <string name="keyring_try_again">Try again</string>

@@ -60,4 +60,23 @@ class SignInScreenTest {
         compose.onNodeWithText(text(R.string.action_sign_out)).performScrollTo().performClick()
         assertEquals(1, signedOut)
     }
+
+    @Test
+    fun deletingTheAccountIsOfferedOnlyWithAPageForIt() {
+        var page by mutableStateOf(false)
+        var opened = 0
+        var signedOut = 0
+        compose.setContent {
+            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
+                SignedInScreen(onDeleteAccount = if (page) ({ opened++ }) else null) { signedOut++ }
+            }
+        }
+        val offer = compose.onNodeWithText(text(R.string.delete_account))
+        offer.assertDoesNotExist()
+        page = true
+        compose.onNodeWithText(text(R.string.delete_account_note)).assertExists()
+        offer.performScrollTo().performClick()
+        assertEquals(1, opened)
+        assertEquals("nothing is deleted here", 0, signedOut)
+    }
 }

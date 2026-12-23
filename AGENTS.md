@@ -91,6 +91,8 @@ calendar provider.
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
+  - The app never deletes an account. `SignedInScreen` links a hosted account to its page at the issuer
+    (`KeyringOriginPolicy.accountPageFor`); no other server has that link.
   - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
     the handoff packet all succeed for the same account. Any later failure ends the new session on
     the server too. `cancel()`, which a sign-out calls first, never waits for a running step: the step
