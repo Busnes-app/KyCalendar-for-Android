@@ -90,7 +90,8 @@ class SavedSession(
     override fun toString() = "SavedSession(redacted)"
 
     companion object {
-        private fun newId() = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        private val random = SecureRandom()
+        private fun newId() = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
         fun decode(bytes: ByteArray): SavedSession {
             val j = JSONObject(String(bytes, Charsets.UTF_8))
