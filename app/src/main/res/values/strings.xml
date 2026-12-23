@@ -32,6 +32,7 @@
     <string name="sign_out_not_started">Signing out didn\'t start, and nothing was deleted. Free up some space on this device and try again.</string>
     <string name="signed_in_title">You\'re signed in</string>
     <string name="signed_in_body">This test build syncs your encrypted calendars but can\'t open them yet.</string>
+    <string name="store_unopenable">This phone can\'t open the calendars saved on it. Nothing was deleted. To fix it, sign out and sign in again: that deletes this account\'s calendars from this phone and downloads them again. A change that wasn\'t sent to the server yet is lost.</string>
     <string name="signin_try_demo">Try demo</string>
     <string name="demo_mode_device">Sample events on this device only. Nothing is sent or saved.</string>
     <string name="demo_exit">Exit demo</string>

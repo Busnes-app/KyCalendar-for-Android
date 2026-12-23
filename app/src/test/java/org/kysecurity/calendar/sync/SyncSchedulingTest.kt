@@ -49,7 +49,7 @@ class SyncSchedulingTest {
         val api = FakeApi()
         val runner = runner(api)
         api.calendarList = ApiResult.Ok(listOf(calendar("cal")))
-        runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 100) } }
+        runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(host { runner }, intervalMs = 100) } }
         assertTrue(api.pulled.size in 2..4, "passes in 250 ms at a 100 ms interval: ${api.pulled.size}")
     }
 
@@ -58,7 +58,7 @@ class SyncSchedulingTest {
         val api = FakeApi()
         val runner = runner(api)
         api.calendarList = ApiResult.Failed(401, "session_expired")
-        withTimeout(1_000) { SyncScheduling.foregroundLoop(runner, intervalMs = 10) } // returns, not times out
+        withTimeout(1_000) { SyncScheduling.foregroundLoop(host { runner }, intervalMs = 10) } // returns, not times out
     }
 
     @Test
@@ -71,11 +71,38 @@ class SyncSchedulingTest {
             }
         }
         val runner = runner(api)
-        val loop = launch { SyncScheduling.foregroundLoop(runner, intervalMs = 10) }
+        val loop = launch { SyncScheduling.foregroundLoop(host { runner }, intervalMs = 10) }
         // Waits for the passes, not for a fixed time: a busy machine is slow, not wrong.
         withTimeout(20_000) { while (calls.get() < 3) delay(10) }
         assertTrue(loop.isActive, "the loop ended")
         loop.cancel()
+    }
+
+    private fun host(signedIn: Boolean = true, open: () -> SyncRunner?) = object : SyncHost {
+        override fun syncRunner() = open()
+        override fun signedIn() = signedIn
+    }
+
+    @Test
+    fun aStoreThatDoesNotOpenIsScheduledAndTriedAgain() = runBlocking {
+        val api = FakeApi()
+        var tries = 0
+        var scheduled = 0
+        val closed = host { if (++tries < 4) null else runner(api) }
+        val loop = launch { SyncScheduling.foregroundLoop(closed, { scheduled++ }, intervalMs = 10) }
+        withTimeout(20_000) { while (api.pulled.isEmpty()) delay(10) }
+        loop.cancel()
+        assertEquals(1, scheduled)
+        assertEquals(4, tries, "an open runner was opened again")
+        assertEquals(SyncRunner.Outcome.Retry, SyncScheduling.pass(host { null }, null))
+    }
+
+    @Test
+    fun signedOutNothingRunsOrIsScheduled() = runBlocking {
+        var scheduled = 0
+        withTimeout(1_000) { SyncScheduling.foregroundLoop(host(signedIn = false) { null }, { scheduled++ }, intervalMs = 10) }
+        assertEquals(0, scheduled)
+        assertEquals(SyncRunner.Outcome.SignedOut, SyncScheduling.pass(host(signedIn = false) { null }, null))
     }
 
     private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { Verdict.Good }, { _, _ -> null }, { true }), it) }

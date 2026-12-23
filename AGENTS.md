@@ -147,9 +147,21 @@ calendar provider.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
-    only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token in one transaction and reads the feed again. A feed that
-    promises more behind a token it already gave is not followed further; the pass is retried later.
+    only once every change on a page is applied: any fetch failure but `404` stops the pull.
+  - The server's feed forgets changes older than 90 days. So a start without a token, and a `410`,
+    start over: `SyncEngine.startOver` finds the feed's newest token without applying anything, then
+    stores it and marks every row stale in one transaction. `SyncEngine.restore` reads the full list
+    of object names (`SyncApi.names`) and fetches every listed row that is missing, damaged or stale,
+    and only then does the feed go on from that token. Unlisted rows are marked stale too, not deleted:
+    the list comes in pages, and an object renamed between two of them is in neither. What is still
+    stale once the feed was read to its end is deleted, in one transaction with the end of `restoring`;
+    until then the stored rows stay, and verified ones stay in sight. A row read is no longer stale,
+    so a run cut short goes on where it stopped. A damaged row alone is repaired the same way,
+    without a new token: any read that meets one sets `restoring`. A pull opens every row
+    (`LocalStore.checkRows`) only the first time after the store is opened, never at each pass. The outbox and quarantine stay.
+  - A feed or list that doesn't end is left, and the pass is retried later: a token or name given
+    twice, more promised behind an empty page, over `MAX_PAGES` or `MAX_NAMES`. The order of the names
+    isn't checked: it is the server's database's collation.
   - A pass stores the whole calendar list and pulls the account's own live calendars only
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
@@ -157,7 +169,7 @@ calendar provider.
     replaced. A calendar or wrap the server stops listing is kept.
   - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
     (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
-    version 1) until the feed delivers it again. A verifier answers `Good`, `Bad` or `KeyMissing`.
+    version 1) until it is read again. A verifier answers `Good`, `Bad` or `KeyMissing`.
     Only `Bad` goes to quarantine, never shown or sent back, and the same bytes served again stay out.
     `KeyMissing` (the row names a key version not held yet) leaves the row hidden and unverified, and
     every pass checks it again: a verifier must never answer `Bad` for want of a key. Quarantine removes only the failed version, never a
@@ -167,11 +179,26 @@ calendar provider.
     outbox in order.
   - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`,
     `calendars`, `chains`, `wraps`), one database per account; it never holds opened content or an
-    opened key. Schemas are committed in `app/schemas/`; every version gets a migration that keeps
-    rows and queued writes (`CalendarMigrationSqlTest` compares it with the schema,
-    `CalendarMigrationTest`, instrumented, runs it). `RoomLocalStoreTest` (instrumented) holds the
-    store to the `LocalStore` contract.
+    opened key. What the server serves readable about an event (name, UID, skeleton, component, worker
+    keys, queued writes) is sealed by `core/sync/RowSeal`, and a keyed hash stands in for the name.
+    Its random key is in the account's own `store_key.<store ID>.bin` (`storage/AccountStores.kt`),
+    usable while the phone is locked; it is never a calendar key. Calendar IDs, colours, roles,
+    ETags, sizes, sync state and chain records stay readable. A key that can't be read, or
+    is missing beside its database, opens nothing and deletes nothing: a new key is made only for an
+    account without a database. `CalendarDatabase.open` reads from the database before it counts as
+    open, and keeps a damaged file, which Android would delete. For either, `OpenSync.unopenable`
+    tells the person, after more than one failure, that signing out and in again mends it. A wipe
+    deletes the key first and touches no other account. A row that doesn't open is left out until the next pull repairs it. A queued write
+    is sealed to its number, and one that doesn't open stops the queue. Schemas are committed in `app/schemas/`; every version after the first release gets a migration that
+    keeps rows and queued writes. `AccountStoresTest` and `RoomLocalStoreTest` (instrumented) hold
+    the store to these rules and to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
+- **Play upload:** the last job of `release.yml`, `publish-play`, sends the signed bundle to Play's
+  internal track as a draft, which somebody rolls out in the console. Without
+  `PLAY_SERVICE_ACCOUNT_JSON` in the `release` environment it only warns.
+  It runs after the GitHub release is public. If it fails, rerun that job alone within 7 days,
+  while the `play-bundle` artifact is kept, or upload the release's `*-play.aab` in the console
+  by hand. Never run the whole workflow again: the version is used.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
   protected by `concurrency: release`). The unsigned `validate-and-build` job checks out the exact
@@ -236,7 +263,9 @@ calendar provider.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
-  enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
+  enrollment exists. The Application provides the runner (`SyncHost`). None while
+  signed in means that the store doesn't open: the schedule stays armed, the worker retries within
+  `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
   Each pass starts with a session check (`SessionKeeper.checked`). Until the Go core can open an
   object, the staging build's runner verifies nothing, so no synced row is shown.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in

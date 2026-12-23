@@ -117,7 +117,8 @@ class CalendarReadabilityTest {
             compose.onNodeWithTag("view-${v.name}").getUnclippedBoundsInRoot().let { it.bottom - it.top }
         }
         heights.forEach { h ->
-            assertTrue("segment height $h is under 48 dp", h >= 48.dp)
+            // Whole pixels: 48 dp comes back as 47.999992 dp on some densities.
+            assertTrue("segment height $h is under 48 dp", h.value > 47.99f)
             assertTrue("segment heights differ: $heights", abs((h - heights.first()).value) < 0.5f)
         }
 
