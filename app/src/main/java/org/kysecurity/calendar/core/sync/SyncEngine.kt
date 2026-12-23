@@ -3,11 +3,14 @@ package org.kysecurity.calendar.core.sync
 /**
  * The offline sync loop (Calendar Android design §5.1, work item A-4).
  *
+ * - **Keys** ([pullKeys]) are read like rows, locked or not, and stored as served.
  * - **Pull** works whether or not the phone is locked: it only reads, storing rows exactly as
  *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
  *   starts the feed again.
- * - **Verify** runs only while unlocked: a row that fails goes to quarantine and is never shown
- *   or sent back.
+ * - **Verify** runs only while unlocked, and only on calendars whose keys were all read after their
+ *   rows ([pullKeys]). A row that fails with its keys present goes to quarantine and is never shown
+ *   or sent back. A row whose key version isn't here ([Verdict.KeyMissing]) stays unverified and
+ *   hidden, and every later pass checks it again.
  * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
  *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
  *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
@@ -24,9 +27,49 @@ class SyncEngine(
     /** Why a push stopped before the outbox was empty, or [Done]. */
     enum class PushOutcome { Done, Locked, Held, Unreachable, Failed }
 
-    /** Pulls every page of [calendar]'s change feed. False when the server can't be reached. */
+    /**
+     * Pulls what opening the account and [calendars] needs: the account's signed chains, the
+     * calendars' chains and the wrapped calendar keys. Only ciphertext and signed records; nothing
+     * is checked or opened here. One read failing doesn't stop the others.
+     */
+    fun pullKeys(calendars: List<String>): KeyPull {
+        var account = true
+        val missing = mutableSetOf<String>()
+        for (kind in ChainKind.entries) {
+            for (calendar in if (kind.perCalendar) calendars else listOf(null)) {
+                if (pullChain(kind, calendar)) continue
+                if (calendar == null) account = false else missing += calendar
+            }
+        }
+        when (val wraps = api.wraps()) {
+            is ApiResult.Ok -> store.putWraps(wraps.value)
+            else -> account = false
+        }
+        return KeyPull(account && missing.isEmpty(), if (account) calendars.toSet() - missing else emptySet())
+    }
+
+    /** [ready]: the calendars whose rows can be judged now, because every key read they need succeeded. */
+    class KeyPull(val complete: Boolean, val ready: Set<String>)
+
+    /** Appends what the server has beyond the stored head, page by page. */
+    private fun pullChain(kind: ChainKind, calendar: String?): Boolean {
+        while (true) {
+            val head = store.chainHead(kind, calendar)
+            val page = (api.chain(kind, calendar, head) as? ApiResult.Ok ?: return false).value
+            // The Go core refuses a longer chain, so a server can't make this one grow for ever.
+            if (head + page.size > MAX_CHAIN) return false
+            store.appendChain(kind, calendar, page)
+            if (page.size < SyncApi.CHAIN_PAGE) return true
+        }
+    }
+
+    /**
+     * Pulls every page of [calendar]'s change feed. False when the server can't be reached, or
+     * promises more changes behind a token it already gave: following that would never end.
+     */
     fun pull(calendar: String): Boolean {
         var restarted = false
+        val seen = mutableSetOf(store.syncToken(calendar))
         while (true) {
             when (val page = api.changes(calendar, store.syncToken(calendar))) {
                 is ApiResult.Ok -> {
@@ -45,12 +88,13 @@ class SyncEngine(
                     }
                     store.setSyncToken(calendar, page.value.syncToken)
                     if (!page.value.hasMore) return true
+                    if (!seen.add(page.value.syncToken)) return false
                 }
                 is ApiResult.Failed -> {
                     if (page.status == 410 && !restarted) {
                         // The feed can't continue from our token: start it again from nothing.
                         store.clearCalendar(calendar)
-                        store.setSyncToken(calendar, null)
+                        seen.clear()
                         restarted = true
                         continue
                     }
@@ -61,16 +105,24 @@ class SyncEngine(
         }
     }
 
-    /** Verifies stored rows while unlocked; returns how many were quarantined. */
-    fun verifyPending(): Int {
+    /**
+     * Verifies the stored rows of [calendars] while unlocked; returns how many were quarantined.
+     * Only for [KeyPull.ready] calendars, read after the rows: quarantine is for good. A row without
+     * a UID was stored by the first store version and lacks what opening needs, so it can't be judged
+     * either: it waits, hidden, until the feed delivers it again.
+     */
+    fun verifyPending(calendars: Set<String>): Int {
         if (!lock.unlocked()) return 0
         var quarantined = 0
         for (obj in store.unverified()) {
-            if (verifier.verify(obj)) {
-                store.markVerified(obj.calendar, obj.name, obj.etag)
-            } else {
-                store.quarantine(obj)
-                quarantined++
+            if (obj.calendar !in calendars || obj.uid.isEmpty()) continue
+            when (verifier.verify(obj)) {
+                Verdict.Good -> store.markVerified(obj.calendar, obj.name, obj.etag)
+                Verdict.Bad -> {
+                    store.quarantine(obj)
+                    quarantined++
+                }
+                Verdict.KeyMissing -> Unit
             }
         }
         return quarantined
@@ -105,9 +157,8 @@ class SyncEngine(
             }
             when (result) {
                 is ApiResult.Ok -> {
-                    val value = result.value
-                    if (value is ServerObject) store.putServed(value) else store.delete(op.calendar, op.name)
                     store.dropOp(op.seq)
+                    if (op.kind == OutboxOp.Kind.DELETE) store.delete(op.calendar, op.name) else refresh(op.calendar, op.name)
                 }
                 is ApiResult.Failed -> when {
                     result.status == 409 && result.code == RESET_IN_PROGRESS -> return PushOutcome.Held
@@ -132,6 +183,15 @@ class SyncEngine(
         }
     }
 
+    /**
+     * Stores a just-written object as served: the write itself answers with its new version only.
+     * If this read fails, the change feed delivers the object at the next pull.
+     */
+    private fun refresh(calendar: String, name: String) {
+        val obj = (api.getObject(calendar, name) as? ApiResult.Ok ?: return).value
+        if (!store.isQuarantined(calendar, obj.name, obj.etag)) store.putServed(obj)
+    }
+
     private enum class Rebase { Done, Unreachable, Rejected }
 
     /**
@@ -144,9 +204,18 @@ class SyncEngine(
         when (val server = api.getObject(op.calendar, op.name)) {
             is ApiResult.Ok -> {
                 if (store.isQuarantined(op.calendar, server.value.name, server.value.etag)) return Rebase.Rejected
-                if (!verifier.verify(server.value)) {
-                    store.quarantine(server.value)
-                    return Rebase.Rejected
+                if (verifier.verify(server.value) != Verdict.Good) {
+                    // It may need a key newer than the stored ones: only a full read makes this final.
+                    if (op.calendar !in pullKeys(listOf(op.calendar)).ready) return Rebase.Unreachable
+                    when (verifier.verify(server.value)) {
+                        Verdict.Good -> Unit
+                        Verdict.Bad -> {
+                            store.quarantine(server.value)
+                            return Rebase.Rejected
+                        }
+                        // The key isn't published yet: the edit waits, as when a read fails.
+                        Verdict.KeyMissing -> return Rebase.Unreachable
+                    }
                 }
                 store.putServed(server.value)
                 store.markVerified(server.value.calendar, server.value.name, server.value.etag)
@@ -173,6 +242,9 @@ class SyncEngine(
     companion object {
         /** The code the server uses while an identity reset freezes this account's writes (§4.4). */
         const val RESET_IN_PROGRESS = "reset_in_progress"
+
+        /** The most records the Go core accepts in one chain. */
+        const val MAX_CHAIN = 1024
 
         /** Conflicts in a row on one op before a push gives up on it for now. */
         const val MAX_REBASES = 3

@@ -49,19 +49,61 @@ class HttpSyncApi(
         require(!client.followRedirects && !client.followSslRedirects) { "the sync client must not follow redirects" }
     }
 
-    override fun calendars(): ApiResult<List<String>> =
-        call("GET", emptyList()) { body ->
-            val arr = JSONObject(body).getJSONArray("calendars")
-            (0 until arr.length()).map { arr.getJSONObject(it).strictString("id").also(::requireName) }
+    override fun calendars(): ApiResult<List<ServerCalendar>> =
+        call("GET", listOf("calendars")) { body ->
+            val listed = JSONObject(body).objects("calendars").map { c ->
+                ServerCalendar(
+                    id = c.strictString("id").also(::requireName),
+                    kind = c.strictString("kind"),
+                    role = c.strictString("role"),
+                    color = c.strictString("color"),
+                    components = if (c.get("components") == JSONObject.NULL) emptyList() else c.getJSONArray("components").strings(),
+                    sealedMetadata = if (c.isNull("sealed_metadata")) null else c.bytes("sealed_metadata"),
+                    rotateRequired = c.strictBoolean("rotate_required"),
+                    subscribed = c.flag("subscribed"),
+                    archived = c.flag("archived"),
+                )
+            }
+            if (listed.distinctBy { it.id }.size != listed.size) throw JSONException("a calendar is listed twice")
+            listed
+        }
+
+    override fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>> {
+        require(kind.perCalendar == (calendar != null)) { "a calendar is named for its own chains only" }
+        val owner = if (calendar != null) listOf("calendars", calendar) else ACCOUNT
+        return call(
+            "GET", owner + listOf("chains", kind.wire),
+            query = listOf("limit" to SyncApi.CHAIN_PAGE.toString(), "after" to after.toString()),
+        ) { body ->
+            val records = JSONObject(body).objects("records").mapIndexed { i, r ->
+                // The server numbers a chain without gaps. Stored records are never replaced, so
+                // a gap accepted here could never be filled.
+                val seq = r.strictLong("seq")
+                if (seq != after + i + 1) throw JSONException("a chain record is out of order")
+                val seal = if (kind == ChainKind.PINS) PinSeal(r.bytes("sealed"), r.version("account_key_version")) else null
+                ChainRecord(seq, r.bytes("record"), seal)
+            }
+            if (records.size > SyncApi.CHAIN_PAGE) throw JSONException("more records than asked for")
+            records
+        }
+    }
+
+    /** A row without its record or seed can't open anything: it is left out, and the others are kept. */
+    override fun wraps(): ApiResult<List<CalendarWrap>> =
+        call("GET", ACCOUNT + "wraps") { body ->
+            JSONObject(body).objects("calendar_wraps").filter { !it.blank("wrap_record") && !it.blank("wrapped_seed") }.map { w ->
+                CalendarWrap(
+                    w.strictString("calendar_id").also(::requireName), w.version("version"),
+                    w.bytes("wrap_record"), w.bytes("wrapped_seed"), w.flag("former"),
+                )
+            }
         }
 
     override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =
-        call("GET", listOf(calendar, "changes"), query = syncToken?.let { "sync_token" to it }) { body ->
+        call("GET", listOf("calendars", calendar, "changes"), query = listOfNotNull(syncToken?.let { "sync_token" to it })) { body ->
             val j = JSONObject(body)
-            val arr = j.getJSONArray("changes")
             ChangesPage(
-                (0 until arr.length()).map { i ->
-                    val c = arr.getJSONObject(i)
+                j.objects("changes").map { c ->
                     Change(c.strictLong("seq"), c.strictString("name").also(::requireName), c.strictBoolean("deleted"))
                 },
                 j.strictString("sync_token"),
@@ -70,28 +112,33 @@ class HttpSyncApi(
         }
 
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
-        call("GET", listOf(calendar, "objects", name)) { body ->
+        call("GET", listOf("calendars", calendar, "objects", name)) { body ->
             val j = JSONObject(body)
             ServerObject(
                 calendar, j.sameName(name), j.etag(), j.strictLong("parts_version"),
-                j.strictString("skeleton"), Base64.getDecoder().decode(j.strictString("sealed")),
+                j.strictString("skeleton"), j.bytes("sealed"),
+                uid = j.strictString("uid").ifEmpty { throw JSONException("uid is empty") },
+                component = j.strictString("component").ifEmpty { throw JSONException("component is empty") },
+                workerKeys = if (j.has("worker_keys")) WorkerKeyJson.parse(j.getJSONArray("worker_keys")) else emptyList(),
             )
         }
 
     /**
      * [body] is the queued request, `{"skeleton": …, "sealed": <base64>}` ([putBody]). The server
-     * answers with the new ETag only, so the served object is the request plus that answer.
+     * answers with the new ETag and parts version only.
      */
-    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {
+    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
         // The queued body is a persisted blob: a malformed one is refused here, never sent.
-        val (skeleton, sealed) = runCatching {
+        runCatching {
             val j = JSONObject(String(body, Charsets.UTF_8))
-            j.strictString("skeleton") to Base64.getDecoder().decode(j.strictString("sealed"))
+            j.strictString("skeleton")
+            j.bytes("sealed")
         }.getOrElse { return ApiResult.Failed(0, BAD_BODY) }
         val conditional = if (ifMatch != null) "If-Match" to ifMatch else "If-None-Match" to "*"
-        return call("PUT", listOf(calendar, "objects", name), body = body, header = conditional) { resp ->
+        return call("PUT", listOf("calendars", calendar, "objects", name), body = body, header = conditional) { resp ->
             val j = JSONObject(resp)
-            ServerObject(calendar, j.sameName(name), j.etag(), j.strictLong("parts_version"), skeleton, sealed)
+            j.sameName(name)
+            Written(j.etag(), j.strictLong("parts_version"))
         }
     }
 
@@ -99,13 +146,24 @@ class HttpSyncApi(
     override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
         if (ifMatch == null) return ApiResult.Failed(428, PRECONDITION_REQUIRED)
         // Only the documented 204 means the object is gone; any other success is not trusted.
-        return call("DELETE", listOf(calendar, "objects", name), header = "If-Match" to ifMatch, expect = 204) { }
+        return call("DELETE", listOf("calendars", calendar, "objects", name), header = "If-Match" to ifMatch, expect = 204) { }
+    }
+
+    /**
+     * The server's own `code`. Its plain `401` has none, only `{"error": "…"}`: that is [REFUSED], so
+     * that it can't be mistaken for a proxy's `401`, which has no code here.
+     */
+    private fun errorCode(status: Int, body: String): String? {
+        val answer = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (answer.has("code")) return runCatching { answer.strictString("code") }.getOrNull()
+        val ours = status == 401 && runCatching { answer.strictString("error") }.getOrNull()?.isNotBlank() == true
+        return if (ours) REFUSED else null
     }
 
     private fun <T> call(
         method: String,
         segments: List<String>,
-        query: Pair<String, String>? = null,
+        query: List<Pair<String, String>> = emptyList(),
         body: ByteArray? = null,
         header: Pair<String, String>? = null,
         expect: Int? = null,
@@ -113,9 +171,9 @@ class HttpSyncApi(
     ): ApiResult<T> {
         if (!segments.all(::isName)) return ApiResult.Failed(0, BAD_NAME)
         val bearer = token.token() ?: return ApiResult.Failed(401, SIGNED_OUT)
-        val url = base.newBuilder().addPathSegments("api/e2ee/v1/calendars").apply {
+        val url = base.newBuilder().addPathSegments("api/e2ee/v1").apply {
             segments.forEach { addPathSegment(it) }
-            query?.let { addQueryParameter(it.first, it.second) }
+            query.forEach { addQueryParameter(it.first, it.second) }
         }.build()
         val request = try {
             Request.Builder().url(url).header("Authorization", "Bearer $bearer").apply {
@@ -141,7 +199,7 @@ class HttpSyncApi(
                     } catch (_: Exception) {
                         ApiResult.Failed(resp.code, BAD_RESPONSE) // never trust a malformed answer
                     }
-                    else -> ApiResult.Failed(resp.code, runCatching { JSONObject(text).strictString("code") }.getOrNull())
+                    else -> ApiResult.Failed(resp.code, errorCode(resp.code, text))
                 }
             }
         } catch (_: IOException) {
@@ -160,6 +218,8 @@ class HttpSyncApi(
     companion object {
         const val PROOF_HEADER = "X-Ky-Device-Proof"
         const val SIGNED_OUT = "signed_out"
+        /** The server itself refused the session without saying why. */
+        const val REFUSED = "refused"
         const val NO_DEVICE_PROOF = "no_device_proof"
         const val PRECONDITION_REQUIRED = "precondition_required"
         const val BAD_RESPONSE = "bad_response"
@@ -172,6 +232,7 @@ class HttpSyncApi(
         const val MAX_BODY_BYTES = 2L * 1024 * 1024
 
         private val LOOPBACK = setOf("127.0.0.1", "localhost", "::1")
+        private val ACCOUNT = listOf("accounts", "me")
         private val JSON = "application/json".toMediaType()
 
         /** A strong or weak entity tag of visible ASCII (RFC 9110 §8.8.3), safe to send back in If-Match. */
@@ -182,19 +243,6 @@ class HttpSyncApi(
 
         private fun requireName(s: String) {
             if (!isName(s)) throw JSONException("unsafe name")
-        }
-
-        /** A JSON boolean, never a default: a missing or mistyped flag is a malformed page. */
-        private fun JSONObject.strictBoolean(key: String): Boolean =
-            get(key) as? Boolean ?: throw JSONException("$key is not a boolean")
-
-        private fun JSONObject.strictString(key: String): String =
-            get(key) as? String ?: throw JSONException("$key is not a string")
-
-        private fun JSONObject.strictLong(key: String): Long = when (val v = get(key)) {
-            is Int -> v.toLong()
-            is Long -> v
-            else -> throw JSONException("$key is not an integer")
         }
 
         private fun JSONObject.etag(): String =

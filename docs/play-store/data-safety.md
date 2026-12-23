@@ -2,7 +2,7 @@
 
 ## Summary (Current Build)
 
-- **Does your app collect or share any of the required user data types?** **No** — in the current build, sign-in is disabled and only offline in-memory **Try demo** mode is active. No account credentials, calendar entries, diagnostics, or device identifiers are collected, stored on disk, or transmitted.
+- **Does your app collect or share any of the required user data types?** **No** — in the current released builds, sign-in is not offered (it exists in the internal `staging` build only) and only offline in-memory **Try demo** mode is active. No account credentials, calendar entries, diagnostics, or device identifiers are collected, stored on disk, or transmitted.
 - **Does your app share user data with third parties?** No.
 - **Zero third-party SDKs:** No Google Play Services, Firebase, advertising, crash reporting, or analytics SDKs in any variant.
 
