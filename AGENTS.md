@@ -99,7 +99,8 @@ calendar provider.
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
     only grow: they are read from the stored head, a gap is refused and a stored record is never
     replaced. A calendar or wrap the server stops listing is kept.
-  - Verification runs only unlocked; a failing row goes to quarantine, never shown or sent back,
+  - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
+    (`KeyPull.ready`); other rows stay unverified and wait. A failing row goes to quarantine, never shown or sent back,
     and the same bytes served again stay out. Quarantine removes only the failed version, never a
     newer one stored since.
   - Edits and push run only unlocked. The outbox replays strictly from its head with `If-Match`; a

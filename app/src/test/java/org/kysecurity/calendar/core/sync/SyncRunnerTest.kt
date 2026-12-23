@@ -58,6 +58,72 @@ class SyncRunnerTest {
         assertEquals(listOf("cal"), api.pulled)
     }
 
+    /** Good only with every record of the calendar's chain and its wrap, as with the real core. */
+    private val keyed = SyncRunner(
+        api,
+        SyncEngine(api, store, { store.chain(ChainKind.CALENDAR, it.calendar).size == 2 && store.wraps(it.calendar).isNotEmpty() }, { _, _ -> null }, { unlocked }),
+        store,
+    )
+    private val wrap = CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)
+
+    private fun serveA() {
+        api.objects["a"] = api.obj("a")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L)
+        api.wrapList = ApiResult.Ok(listOf(wrap))
+    }
+
+    @Test
+    fun anObjectWhoseKeysCouldNotBeReadWaitsAndIsVerifiedLater() {
+        val failures = listOf<Pair<String, () -> Unit>>(
+            "wraps" to { api.wrapList = ApiResult.Failed(503) },
+            "a calendar chain" to { api.chainAnswer = { kind, _ -> if (kind == ChainKind.CALENDAR) ApiResult.Unreachable else null } },
+            "an account chain" to { api.chainAnswer = { kind, _ -> if (kind == ChainKind.DEVICE) ApiResult.Failed(403) else null } },
+        )
+        for ((what, fail) in failures) {
+            store.clearCalendar("cal")
+            serveA()
+            fail()
+            assertEquals(SyncRunner.Outcome.Retry, keyed.run(), what)
+            assertEquals(false, store.get("cal", "a")?.verified, "$what: the object was judged or lost")
+            assertTrue(store.quarantined.isEmpty(), what)
+            api.chainAnswer = { _, _ -> null }
+            api.wrapList = ApiResult.Ok(listOf(wrap))
+            assertEquals(SyncRunner.Outcome.Done, keyed.run(), what)
+            assertTrue(store.get("cal", "a")!!.verified, "$what: not checked again")
+        }
+    }
+
+    @Test
+    fun anObjectSealedWithAKeyAddedDuringThePassIsNotQuarantined() {
+        serveA()
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..1L)
+        val rotating = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String) =
+                api.getObject(calendar, name).also { api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L) }
+        }
+        val engine = SyncEngine(rotating, store, { store.chain(ChainKind.CALENDAR, "cal").size == 2 }, { _, _ -> null }, { unlocked })
+        assertEquals(SyncRunner.Outcome.Done, SyncRunner(rotating, engine, store).run())
+        assertTrue(store.get("cal", "a")!!.verified)
+    }
+
+    @Test
+    fun oneCalendarsMissingKeysHoldUpOnlyThatCalendar() {
+        api.calendarList = ApiResult.Ok(listOf(calendar("cal"), calendar("team")))
+        serveA()
+        api.chainAnswer = { _, calendar -> if (calendar == "team") ApiResult.Failed(503) else null }
+        assertEquals(SyncRunner.Outcome.Retry, keyed.run())
+        assertTrue(store.get("cal", "a")!!.verified)
+    }
+
+    @Test
+    fun anObjectThatFailsWithEveryKeyPresentIsQuarantined() {
+        serveA()
+        val engine = SyncEngine(api, store, { false }, { _, _ -> null }, { unlocked })
+        assertEquals(SyncRunner.Outcome.Done, SyncRunner(api, engine, store).run())
+        assertTrue(store.isQuarantined("cal", "a", "e-a"))
+    }
+
     @Test
     fun aLockedPassPullsButVerifiesNothing() {
         unlocked = false
