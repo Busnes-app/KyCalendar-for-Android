@@ -2,6 +2,7 @@ package org.kysecurity.calendar.core.keyring
 
 /** The pending native sign-in, as the coordinator sees it. Android implements it over Keystore. */
 interface PendingFlows {
+    fun save(flow: PendingNativeFlow)
     fun load(nowMs: Long): PendingNativeFlow?
     fun clear()
 }

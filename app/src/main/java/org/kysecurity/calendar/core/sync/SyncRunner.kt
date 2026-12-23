@@ -11,7 +11,13 @@ import java.util.concurrent.locks.ReentrantLock
  * Passes never overlap: the scheduled job, an expedited wake and the foreground loop share one
  * runner, and a pass that finds another running skips rather than waits.
  */
-class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, private val store: LocalStore) {
+class SyncRunner(
+    private val api: SyncApi,
+    private val engine: SyncEngine,
+    private val store: LocalStore,
+    /** False once the session this runner was made for has ended. */
+    private val current: () -> Boolean = { true },
+) {
     enum class Outcome {
         /** Every calendar pulled, or another pass was already running. */
         Done,
@@ -23,14 +29,21 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
         SignedOut,
     }
 
+    private companion object {
+        val ENDED = setOf(HttpSyncApi.SIGNED_OUT, "session_expired")
+    }
+
     private val running = ReentrantLock()
 
     fun run(): Outcome {
+        if (!current()) return Outcome.SignedOut
         if (!running.tryLock()) return Outcome.Done
         try {
             val calendars = when (val list = api.calendars()) {
                 is ApiResult.Ok -> list.value
-                is ApiResult.Failed -> return if (list.status == 401 || list.status == 403) Outcome.SignedOut else Outcome.Retry
+                // Only an answer that says so ends the session's work: a proxy or a server fault can
+                // send a plain 401 or 403, and those are tried again.
+                is ApiResult.Failed -> return if (list.status == 401 && list.code in ENDED) Outcome.SignedOut else Outcome.Retry
                 ApiResult.Unreachable -> return Outcome.Retry
             }
             store.putCalendars(calendars)
@@ -46,6 +59,10 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
             engine.verifyPending(keys.ready)
             if (!keys.complete) complete = false
             return if (complete) Outcome.Done else Outcome.Retry
+        } catch (e: Exception) {
+            // Ended in the middle of a pass: its writes are refused and its store may be closed.
+            if (current()) throw e
+            return Outcome.SignedOut
         } finally {
             running.unlock()
         }

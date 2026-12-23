@@ -50,10 +50,11 @@ calendar provider.
   `krotri-brand-assets/mobile/android/calendar`), operator line "Krotri, built on Ky Technologies.",
   built-in origin `https://calendar.krotri.app` (`BuildConfig.HOSTED_ORIGIN`) and no server address
   entry. `ky` reads `app/brand-build.json`: `KyCalendar`, `KyIdentity`, Busnes palettes, the Ky
-  placeholder icon in `app/src/main/res/`, "Built on Ky Technologies." and server address entry.
+  placeholder icon in `app/src/main/res/`, "Built on Ky Technologies."; its server address entry comes with its sign-in.
   Refresh both JSONs from ky-ui `origin/main` with `scripts/brand.mjs` (command in
   `app/build.gradle.kts`).
-- **Signed-out screen:** brand name, sign-in (disabled until native sign-in lands, C-1), offline
+- **Signed-out screen:** brand name, sign-in (staging build only, `SignInConfig.offered`; every other
+  build says it comes later and shows no button), offline
   **Try demo** (`core/DemoCalendar.kt`: in memory only, no network, disk or Keystore) and the shared
   `ui/LegalFooter.kt` (EULA on Krotri only, privacy policy, operator line). The `KR-` store-review
   code arrives with native sign-in.
@@ -89,6 +90,60 @@ calendar provider.
     (`testKrotriPlayStagingUnitTest`); `checkExportedComponents<Variant>` fails if the callback App
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
+- **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
+  - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
+    the handoff packet all succeed for the same account. Any later failure ends the new session on
+    the server too. `cancel()`, which a sign-out calls first, never waits for a running step: the step
+    sees it before it opens the browser and, under `SessionKeeper`'s lock, before a session is saved.
+    One that comes while it is saved ends exactly that session again (`SessionKeeper.undo`) and
+    deletes no store, unless it was part of a sign-out.
+    Counting a cancel and taking the saved session is one step under one lock, and so is completing
+    the sign-in, so a cancel comes wholly before or wholly after; `undo` runs outside that lock.
+    The app key is zeroed as soon as it has opened; no account key is ever stored.
+  - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
+    person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or
+    removed, or organisation deleted) from two routes (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
+    again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
+    deletes nothing. `/api/auth/me` can't confirm
+    a revocation: it answers `200` either way.
+  - A `401` in the server's own format (`{"error": …}` without a code), or a revocation the second
+    route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
+    use and the next accepting answer ends the pause. Any other `401` is an outage.
+  - A pause that can't be saved deletes the session file, so an older copy never opens after a
+    restart; the data stays for that account's next sign-in. If that fails too, `hosted_paused`
+    (`MarkFile`) makes the older session start paused until the server accepts it. While not even the
+    mark can be set, the pass answers `Unreachable`, so it is retried, and every load tries again.
+  - Access pauses when the phone restarts and 24 hours after the last request the server accepted was sent,
+    and returns with the next valid answer. Only `elapsedRealtime` within one start of the phone
+    (`BOOT_COUNT`) counts; the wall clock is stored with them but never decides. If one of the three
+    can't be read, access waits for the server's next answer.
+    `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
+    `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
+    server says nothing else), pauses until the same account signs in again; another account is refused until
+    the person signs out.
+  - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
+    one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says
+    the same as one finished at once. If the mark can't be set, the sign-out hasn't started, nothing
+    is deleted and the person is told. Then the server is told, for at most 5 seconds, and
+    then the stores and the session go whether it answered or not. One cut short never becomes active
+    again: the next start finishes the deletion without asking the server, and nobody can sign in
+    before. Only that account's files are deleted, and the mark goes last. A mark about another
+    sign-in ends nothing of the stored one.
+  - `hosted_account` (`MarkFile`) names the signed-in account's store, so signing out of a session
+    that can't be read still deletes that account's store alone. Without that name the sign-in ends
+    and every store stays: the app never guesses whose one is. While signed out with stores left, the
+    sign-in screen offers "Remove all calendar data from this phone", which asks first
+    (`SessionKeeper.removeAll`).
+  - A mark that can't be read keeps everything: nothing is shown or deleted while it is read again,
+    and the person's own sign-out settles it.
+  - A confirmed revocation deletes nothing before its mark is on disk. If the mark can't be set, the
+    stored session is paused or removed first and the mark is tried again.
+  - `SyncedFile` writes out the directory after every rename and deletion, so what a mark or a sealed
+    file reported as done is still done after a power loss.
+  - A given-up token is **never kept** to end it later. When the server didn't confirm, the signed-out
+    screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
+  - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one
+    generation: every write checks it under one lock, so nothing begun before can write afterwards.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
@@ -182,6 +237,8 @@ calendar provider.
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
   enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
+  Each pass starts with a session check (`SessionKeeper.checked`). Until the Go core can open an
+  object, the staging build's runner verifies nothing, so no synced row is shown.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in
   picker order) lay out from `core/view` (pure Kotlin, tested on the JVM) over expanded
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week

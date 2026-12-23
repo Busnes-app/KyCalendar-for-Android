@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.sync
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.session.Generation
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -154,8 +155,13 @@ class SyncRunnerTest {
     fun failuresMapToRetryOrSignedOut() {
         api.calendarList = ApiResult.Failed(401, "session_expired")
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
-        api.calendarList = ApiResult.Failed(403, "device_revoked")
+        api.calendarList = ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT)
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        // A plain refusal, or a revocation nothing has confirmed, is tried again.
+        for (answer in listOf(ApiResult.Failed(401), ApiResult.Failed(401, "session_revoked"), ApiResult.Failed(403), ApiResult.Failed(403, "device_revoked"))) {
+            api.calendarList = answer
+            assertEquals(SyncRunner.Outcome.Retry, runner.run(), "$answer")
+        }
         assertTrue(api.pulled.isEmpty(), "a signed-out pass pulled")
         api.calendarList = ApiResult.Unreachable
         assertEquals(SyncRunner.Outcome.Retry, runner.run())
@@ -166,6 +172,24 @@ class SyncRunnerTest {
         api.pages += ApiResult.Failed(503)
         assertEquals(SyncRunner.Outcome.Retry, runner.run())
         assertEquals(listOf("cal", "team"), api.pulled)
+    }
+
+    @Test
+    fun aPassWhoseSessionEndsWritesNothingMore() {
+        val generation = Generation()
+        val guarded = GenerationStore(store, generation, generation.now)
+        var pulls = 0
+        // The sign-out comes while an object is being fetched.
+        val ending = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String) = api.getObject(calendar, name).also { generation.raise(); pulls++ }
+        }
+        serveA()
+        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded) { guarded.current }
+        assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        assertEquals(1, pulls)
+        assertTrue(store.rows.isEmpty() && store.tokens.isEmpty(), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
+        assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        assertEquals(1, pulls, "an ended runner asked the server again")
     }
 
     @Test
