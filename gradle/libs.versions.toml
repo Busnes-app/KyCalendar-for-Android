@@ -18,7 +18,7 @@ browser = "1.10.0"
 okhttp = "5.4.0"
 # WorkManager for background sync (design §5.1), as kypost-android uses it.
 workRuntime = "2.12.0"
-orgJson = "20260814"
+orgJson = "20261213"
 # Room on SQLite for the offline store (design §5.2), as kypost-android uses it.
 room = "2.8.5"
 ksp = "2.3.15"
