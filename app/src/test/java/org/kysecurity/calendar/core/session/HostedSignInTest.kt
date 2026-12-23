@@ -496,6 +496,40 @@ class HostedSignInTest {
         assertEquals(setOf("token-1"), cell.live)
     }
 
+    /** The step has looked for a cancel for the last time, and is about to be complete. */
+    @Test
+    fun `a cancel just before the sign-in is complete ends the session`() {
+        signIn.completing = { decided -> if (!decided && sessionFile.bytes != null) { signIn.completing = null; signIn.cancel() } }
+        complete()
+        assertNull(signIn.completing, "never got that far")
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertNull(sessionFile.bytes)
+        assertTrue(cell.live.isEmpty(), "left on the server: ${cell.live}")
+        assertEquals(0, wipes)
+    }
+
+    /** It can't be counted and still find nothing to end: it comes wholly before or wholly after. */
+    @Test
+    fun `no cancel gets in while the sign-in becomes complete`() {
+        val counted = mutableListOf<Boolean>()
+        var person: Thread? = null
+        signIn.completing = { decided ->
+            if (decided && sessionFile.bytes != null && person == null) {
+                val thread = Thread { signIn.cancel() }.apply { start() }
+                person = thread
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (thread.state != Thread.State.BLOCKED && thread.isAlive && System.nanoTime() < until) Thread.sleep(5)
+                counted += signIn.cancelled()
+            }
+        }
+        complete()
+        person!!.join(20_000)
+        assertEquals(listOf(false), counted)
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals(setOf("token-1"), cell.live)
+    }
+
     @Test
     fun `a sign-out during a sign-in leaves nobody signed in`() {
         complete()

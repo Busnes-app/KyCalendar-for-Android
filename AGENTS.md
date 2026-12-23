@@ -97,6 +97,8 @@ calendar provider.
     sees it before it opens the browser and, under `SessionKeeper`'s lock, before a session is saved.
     One that comes while it is saved ends exactly that session again (`SessionKeeper.undo`) and
     deletes no store, unless it was part of a sign-out.
+    Counting a cancel and taking the saved session is one step under one lock, and so is completing
+    the sign-in, so a cancel comes wholly before or wholly after; `undo` runs outside that lock.
     The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
     person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or

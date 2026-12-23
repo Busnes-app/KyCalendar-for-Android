@@ -13,8 +13,6 @@ import org.kysecurity.calendar.core.keyring.KeyringUiState
 import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.keyring.PendingNativeFlow
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
 /** What the sign-in needs from the phone. */
@@ -54,23 +52,29 @@ class HostedSignIn(
 ) {
     private val running = ReentrantLock()
 
+    /** Held only to read and change [cancels] and [kept] together, never while a step works. A
+     *  sign-in is complete or cancelled, whichever takes [kept] first. */
+    private val outcome = Any()
+
     /** How often the person has cancelled, counted without waiting for [running]. */
-    private val cancels = AtomicInteger()
+    private var cancels = 0
 
     /** [cancels] when the present sign-in began. */
-    @Volatile
     private var begunAt = 0
 
     /** The session the step under way has saved, until that step is over. */
-    private val kept = AtomicReference<HostedSession?>()
+    private var kept: HostedSession? = null
+
+    /** Null outside tests. Called just before a step is found complete, then again in the middle. */
+    internal var completing: ((decided: Boolean) -> Unit)? = null
     private val mutableState = MutableStateFlow<KeyringUiState>(KeyringUiState.Idle)
     val state: StateFlow<KeyringUiState> = mutableState
     private val redirectUri = origin + KeyringProtocol.CALLBACK_PATH
 
     fun begin(fresh: Boolean = false) {
-        val now = cancels.get()
+        val now = synchronized(outcome) { cancels }
         once {
-            begunAt = now
+            synchronized(outcome) { begunAt = now }
             start(fresh)
         }
     }
@@ -161,11 +165,17 @@ class HostedSignIn(
      * at its end; a session it may have got by then is ended on the server too.
      */
     fun cancel() {
-        cancels.incrementAndGet()
+        val saved = synchronized(outcome) {
+            cancels++
+            takeKept()
+        }
+        saved?.let(keeper::undo)
         once {}
     }
 
-    private fun cancelled() = cancels.get() != begunAt
+    internal fun cancelled() = synchronized(outcome) { cancels != begunAt }
+
+    private fun takeKept(): HostedSession? = synchronized(outcome) { kept.also { kept = null } }
 
     private fun finish(callback: AcceptedCallback) {
         if (cancelled()) return
@@ -189,7 +199,7 @@ class HostedSignIn(
                 flow.seed, binding, fragment, flow.expectedIssuer, flow.expectedClientId, flow.redirectUri, flow.keyringPk,
             ).fill(0)
             keeper.signedIn(session, asked) { !cancelled() }
-            kept.set(session)
+            synchronized(outcome) { kept = session }
         } catch (e: Exception) {
             keeper.discard(session)
             throw e
@@ -216,14 +226,21 @@ class HostedSignIn(
             if (cancelled()) {
                 // Left on disk, the flow still brings no session: every later step looks here first.
                 runCatching { callbacks.cancel() }
-                kept.getAndSet(null)?.let(keeper::undo)
+                takeKept()?.let(keeper::undo)
                 show(KeyringUiState.Idle)
             }
-            saved = kept.get()
+            saved = synchronized(outcome) { kept }
             running.unlock()
         }
         // It came after that look and before the unlock. Without one, the sign-in is complete.
-        if (!cancelled()) kept.compareAndSet(saved, null)
-        else if (saved != null || mutableState.value != KeyringUiState.Idle) once {}
+        completing?.invoke(false)
+        val complete = synchronized(outcome) {
+            (!cancelled()).also { complete ->
+                completing?.invoke(true)
+                // Another step may have saved its own by now.
+                if (complete && kept === saved) kept = null
+            }
+        }
+        if (!complete && (saved != null || mutableState.value != KeyringUiState.Idle)) once {}
     }
 }
