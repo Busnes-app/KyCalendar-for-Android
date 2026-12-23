@@ -63,6 +63,9 @@ class SessionKeeperTest {
     private val ok = 200 to """{"calendars":[],"calendar_wraps":[]}"""
     private val revoked = 401 to """{"error":"Session revoked","code":"session_revoked"}"""
 
+    private val refused = 401 to """{"error":"Authentication required"}"""
+    private val paused = SessionState.Paused(expired = false, refused = true)
+
     private fun assertKept(what: Any) {
         assertEquals("synced", data, "data was deleted on $what")
         assertNotNull(sessionFile.bytes, "the session was deleted on $what")
@@ -72,7 +75,7 @@ class SessionKeeperTest {
     fun `nothing but a confirmed revocation deletes data`() {
         keeper.signedIn(session())
         for (answer in listOf(
-            401 to "", 401 to """{"error":"Authentication required"}""", 401 to "<html>session_revoked</html>",
+            401 to "", 401 to "<html>session_revoked</html>", 401 to "{}", 401 to """{"error":{"code":"session_revoked"}}""",
             403 to """{"code":"session_revoked"}""", 403 to """{"code":"device_revoked"}""", 403 to "",
             404 to "", 410 to """{"code":"session_revoked"}""", 429 to "", 500 to """{"code":"session_revoked"}""", 502 to "<html>", 503 to "",
             200 to "<html>", 200 to "{}", 200 to """{"code":"session_revoked"}""", 302 to "",
@@ -89,12 +92,34 @@ class SessionKeeperTest {
     fun `one route saying revoked is not enough`() {
         keeper.signedIn(session())
         answers["calendars"] = revoked
-        for (second in listOf(ok, 503 to "", 401 to "", 403 to """{"code":"session_revoked"}""")) {
+        for (second in listOf(503 to "", 401 to "", 403 to """{"code":"session_revoked"}""", refused)) {
             answers["wraps"] = second
             api().calendars()
             assertKept(second)
-            assertEquals(SessionState.Active, keeper.state.value)
+            assertEquals(paused, keeper.state.value, "$second")
         }
+        answers["wraps"] = ok
+        api().calendars()
+        assertEquals(SessionState.Active, keeper.state.value, "the second route accepted the session")
+    }
+
+    @Test
+    fun `the server's own plain 401 pauses at once and the next accepted answer ends it`() {
+        keeper.signedIn(session())
+        both(refused)
+        api().calendars()
+        assertKept("a refusal")
+        assertEquals(paused, keeper.state.value)
+        assertEquals("t1", keeper.current()?.token, "a refused session stopped asking")
+        both(503 to "")
+        api().calendars()
+        assertEquals(paused, keeper.state.value, "an outage lifted the refusal")
+        keeper = keeper()
+        assertEquals(paused, keeper.load(), "forgotten at restart")
+        both(ok)
+        api().calendars()
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals(SessionState.Active, keeper().load(), "the answer that ended it wasn't kept")
     }
 
     @Test

@@ -149,6 +149,17 @@ class HttpSyncApi(
         return call("DELETE", listOf("calendars", calendar, "objects", name), header = "If-Match" to ifMatch, expect = 204) { }
     }
 
+    /**
+     * The server's own `code`. Its plain `401` has none, only `{"error": "…"}`: that is [REFUSED], so
+     * that it can't be mistaken for a proxy's `401`, which has no code here.
+     */
+    private fun errorCode(status: Int, body: String): String? {
+        val answer = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (answer.has("code")) return runCatching { answer.strictString("code") }.getOrNull()
+        val ours = status == 401 && runCatching { answer.strictString("error") }.getOrNull()?.isNotBlank() == true
+        return if (ours) REFUSED else null
+    }
+
     private fun <T> call(
         method: String,
         segments: List<String>,
@@ -188,7 +199,7 @@ class HttpSyncApi(
                     } catch (_: Exception) {
                         ApiResult.Failed(resp.code, BAD_RESPONSE) // never trust a malformed answer
                     }
-                    else -> ApiResult.Failed(resp.code, runCatching { JSONObject(text).strictString("code") }.getOrNull())
+                    else -> ApiResult.Failed(resp.code, errorCode(resp.code, text))
                 }
             }
         } catch (_: IOException) {
@@ -207,6 +218,8 @@ class HttpSyncApi(
     companion object {
         const val PROOF_HEADER = "X-Ky-Device-Proof"
         const val SIGNED_OUT = "signed_out"
+        /** The server itself refused the session without saying why. */
+        const val REFUSED = "refused"
         const val NO_DEVICE_PROOF = "no_device_proof"
         const val PRECONDITION_REQUIRED = "precondition_required"
         const val BAD_RESPONSE = "bad_response"

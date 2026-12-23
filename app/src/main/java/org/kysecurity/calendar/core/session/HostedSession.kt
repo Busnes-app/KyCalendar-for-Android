@@ -38,14 +38,20 @@ class SavedSession(
     val expired: Boolean = false,
     /** A sign-out or confirmed revocation has begun; it is finished even after a crash. */
     val ending: Boolean = false,
+    /** The server refused the session without saying it is over: nothing is shown until it accepts it again. */
+    val refused: Boolean = false,
 ) {
-    fun copy(confirmedAtMs: Long = this.confirmedAtMs, expired: Boolean = this.expired, ending: Boolean = this.ending) =
-        SavedSession(session, confirmedAtMs, expired, ending)
+    fun copy(
+        confirmedAtMs: Long = this.confirmedAtMs,
+        expired: Boolean = this.expired,
+        ending: Boolean = this.ending,
+        refused: Boolean = this.refused,
+    ) = SavedSession(session, confirmedAtMs, expired, ending, refused)
 
     fun encode(): ByteArray = JSONObject()
         .put("v", 1).put("origin", session.origin).put("token", session.token).put("user_id", session.userId)
         .put("org_id", session.orgId).put("subject", session.subject)
-        .put("confirmed_at_ms", confirmedAtMs).put("expired", expired).put("ending", ending)
+        .put("confirmed_at_ms", confirmedAtMs).put("expired", expired).put("ending", ending).put("refused", refused)
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -60,6 +66,7 @@ class SavedSession(
                     j.strictString("org_id"), j.strictString("subject"),
                 ),
                 j.strictLong("confirmed_at_ms"), j.strictBoolean("expired"), j.strictBoolean("ending"),
+                refused = j.has("refused") && j.strictBoolean("refused"),
             )
         }
     }

@@ -31,8 +31,8 @@ sealed class SessionState {
     data class SignedOut(val revoked: Boolean = false) : SessionState()
     data object Active : SessionState()
 
-    /** Signed in, but nothing may be shown: [expired], or too long since the server accepted it. */
-    data class Paused(val expired: Boolean) : SessionState()
+    /** Signed in, but nothing may be shown: [expired], [refused], or too long since the server accepted it. */
+    data class Paused(val expired: Boolean, val refused: Boolean = false) : SessionState()
 
     /** There is a session this device can't read now. Nothing is deleted unless the person signs out. */
     data object Unreadable : SessionState()
@@ -47,6 +47,9 @@ sealed class SessionState {
  * - **Deletion** needs the person's own [signOut] or a revocation confirmed by two different
  *   routes ([checked]). A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
  *   deletes anything.
+ * - **A refusal** in the server's own format, and a revocation the second route didn't confirm,
+ *   pause access at once. The token stays in use, so the next answer that accepts it ends the pause.
+ *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
  * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
  *   access pauses until it does again. A clock set back pauses too.
  * - **Sign-out** works offline. The local data goes first; the token waits in its own sealed file
@@ -108,6 +111,7 @@ class SessionKeeper(
         val age = clock() - s.confirmedAtMs
         mutableState.value = when {
             s.expired -> SessionState.Paused(expired = true)
+            s.refused -> SessionState.Paused(expired = false, refused = true)
             age !in 0..GRACE_MS -> SessionState.Paused(expired = false)
             else -> SessionState.Active
         }
@@ -145,6 +149,9 @@ class SessionKeeper(
     /**
      * [api] with every calendar list read as a check of the session. A list the server gives
      * confirms it. One `session_revoked` answer isn't enough to end it: a second route must agree.
+     *
+     * `403 device_revoked` changes nothing here, because this phone enrols no device.
+     * TODO: decide what it must delete before phones enrol.
      */
     fun checked(api: SyncApi): SyncApi = object : SyncApi by api {
         override fun calendars(): ApiResult<List<ServerCalendar>> {
@@ -152,8 +159,16 @@ class SessionKeeper(
             val list = api.calendars()
             when {
                 list is ApiResult.Ok -> confirmed(used)
-                list.says(SESSION_REVOKED) -> if (api.wraps().says(SESSION_REVOKED)) revoked(used)
+                list.says(SESSION_REVOKED) -> {
+                    val second = api.wraps()
+                    when {
+                        second.says(SESSION_REVOKED) -> revoked(used)
+                        second is ApiResult.Ok -> confirmed(used)
+                        else -> refused(used)
+                    }
+                }
                 list.says(SESSION_EXPIRED) -> expired(used)
+                list.says(HttpSyncApi.REFUSED) -> refused(used)
                 else -> synchronized(lock) { refresh() }
             }
             return if (current() == null) SIGNED_OUT else list
@@ -170,15 +185,19 @@ class SessionKeeper(
 
     private fun confirmed(used: HostedSession) = ifStill(used) {
         val now = clock()
-        val next = it.copy(confirmedAtMs = now)
+        val next = it.copy(confirmedAtMs = now, refused = false)
         saved = next
         // Written at most every few minutes: losing the last one only pauses access sooner.
-        if (now - savedAtMs !in 0..WRITE_EVERY_MS && runCatching { sessionFile.write(next.encode()) }.isSuccess) savedAtMs = now
+        if ((it.refused || now - savedAtMs !in 0..WRITE_EVERY_MS) && runCatching { sessionFile.write(next.encode()) }.isSuccess) savedAtMs = now
         refresh()
     }
 
-    private fun expired(used: HostedSession) = ifStill(used) {
-        val next = it.copy(expired = true)
+    private fun expired(used: HostedSession) = pause(used) { it.copy(expired = true) }
+
+    private fun refused(used: HostedSession) = pause(used) { it.copy(refused = true) }
+
+    private fun pause(used: HostedSession, change: (SavedSession) -> SavedSession) = ifStill(used) {
+        val next = change(it)
         saved = next
         runCatching { sessionFile.write(next.encode()) }
         refresh()

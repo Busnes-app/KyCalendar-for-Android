@@ -15,6 +15,7 @@
     <string name="signin_failed_other_account">This device holds another account\'s calendars. Sign out first, then sign in with this account.</string>
     <string name="signin_failed_storage">This device couldn\'t save the sign-in. Free up some space and sign in again.</string>
     <string name="session_expired">Your sign-in has expired. Your calendars are still on this device; sign in again to open them.</string>
+    <string name="session_refused">The server isn\'t accepting your sign-in right now. Your calendars are still on this device and open again once it does. You can also sign in again.</string>
     <string name="session_stale">The server hasn\'t confirmed your sign-in for 24 hours. Your calendars are still on this device and open again once it does.</string>
     <string name="session_unreadable">This device can\'t read your saved sign-in right now. Restart it and try again. Signing out removes the calendars from this device.</string>
     <string name="session_ending">Signing out didn\'t finish. Tap Sign out to try again.</string>

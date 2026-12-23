@@ -96,9 +96,13 @@ calendar provider.
     the server too. The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
     person's own sign-out or a confirmed revocation: `401 session_revoked` from two routes
-    (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`), a plain `401`, a
-    `5xx`, no network or an unreadable answer or file deletes nothing. `/api/auth/me` can't confirm
+    (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
+    again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
+    deletes nothing. `/api/auth/me` can't confirm
     a revocation: it answers `200` either way.
+  - A `401` in the server's own format (`{"error": …}` without a code), or a revocation the second
+    route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
+    use and the next accepting answer ends the pause. Any other `401` is an outage.
   - Access pauses 24 hours after the server last accepted the session, or when the clock is before
     that time, and returns with the next valid answer. `session_expired` pauses until the same
     account signs in again; another account is refused until the person signs out.
