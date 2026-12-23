@@ -161,9 +161,13 @@ class RoomLocalStoreTest {
         assertEquals(listOf(false, false, true), listOf("a", "b", "c").map { store.get("cal", it)!!.stale })
         assertTrue(store.get("cal", "a")!!.verified)
 
-        store.restored("cal", setOf("a", "b"))
+        store.setSyncToken("cal", "t3")
+        assertTrue("a page of the feed ended it", store.restoring("cal"))
+        val queued = store.enqueue("cal", "c", OutboxOp.Kind.PUT, "e1", byteArrayOf(1))
+        store.restored("cal")
         assertFalse(store.restoring("cal"))
-        assertEquals("t2", store.syncToken("cal"))
+        assertEquals("t3", store.syncToken("cal"))
+        assertEquals(listOf(queued), store.outbox().map { it.seq })
         assertNull(store.get("cal", "c"))
         assertTrue(store.get("other", "x") != null)
     }
@@ -190,7 +194,11 @@ class RoomLocalStoreTest {
         assertTrue(store.damaged("cal"))
         assertFalse(store.damaged("other"))
         assertNull(store.get("cal", "b"))
-        store.restored("cal", setOf("a"))
+        store.setSyncToken("cal", "t1")
+        store.markUnlisted("cal", setOf("a"))
+        assertTrue(store.restoring("cal") && store.damaged("cal"))
+        assertEquals(listOf(false, true), listOf("a", "c").map { store.get("cal", it)!!.stale })
+        store.restored("cal")
         assertFalse(store.damaged("cal"))
         assertEquals(listOf("a", "x"), store.unverified().map { it.name }.sorted())
     }

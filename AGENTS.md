@@ -152,10 +152,12 @@ calendar provider.
     start over: `SyncEngine.startOver` finds the feed's newest token without applying anything, then
     stores it and marks every row stale in one transaction. `SyncEngine.restore` reads the full list
     of object names (`SyncApi.names`) and fetches every listed row that is missing, damaged or stale,
-    and only then does the feed go on from that token. Rows the list leaves out are deleted only once
-    every read has worked; until then the stored rows stay, and verified ones stay in sight. A row read
-    is no longer stale, so a run cut short goes on where it stopped. A damaged row alone is repaired
-    the same way, without a new token. The outbox and quarantine stay.
+    and only then does the feed go on from that token. Unlisted rows are marked stale too, not deleted:
+    the list comes in pages, and an object renamed between two of them is in neither. What is still
+    stale once the feed was read to its end is deleted, in one transaction with the end of `restoring`;
+    until then the stored rows stay, and verified ones stay in sight. A row read is no longer stale,
+    so a run cut short goes on where it stopped. A damaged row alone is repaired the same way,
+    without a new token. The outbox and quarantine stay.
   - A feed or list that doesn't end is left, and the pass is retried later: a token or name given
     twice, more promised behind an empty page, over `MAX_PAGES` or `MAX_NAMES`. The order of the names
     isn't checked: it is the server's database's collation.

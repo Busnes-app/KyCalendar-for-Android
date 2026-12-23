@@ -86,6 +86,8 @@ interface LocalStore {
     fun chain(kind: ChainKind, calendar: String?): List<ChainRecord>
 
     fun syncToken(calendar: String): String?
+
+    /** Leaves [restoring] as it is. */
     fun setSyncToken(calendar: String, token: String)
 
     /**
@@ -98,8 +100,11 @@ interface LocalStore {
     /** The stored version is still the server's: the row is no longer stale. */
     fun markCurrent(calendar: String, name: String)
 
-    /** Every read worked: deletes the calendar's rows, damaged ones too, whose name isn't in [names], and ends [restoring]. */
-    fun restored(calendar: String, names: Set<String>)
+    /** Marks the rows, damaged ones too, whose name isn't in [names] stale and starts [restoring], together. */
+    fun markUnlisted(calendar: String, names: Set<String>)
+
+    /** The server's objects and the feed were read to the end: deletes the rows still stale and ends [restoring], together. */
+    fun restored(calendar: String)
 
     /** Stores an object as served, unverified until [markVerified] and not stale. */
     fun putServed(obj: ServerObject)

@@ -57,8 +57,12 @@ class MemoryStore : LocalStore {
     /** Names whose row doesn't open; writing or deleting the row mends it. */
     val broken = mutableSetOf<Pair<String, String>>()
     override fun damaged(calendar: String) = broken.any { it.first == calendar && it in rows }
-    override fun restored(calendar: String, names: Set<String>) {
-        rows.keys.removeAll { it.first == calendar && it.second !in names }
+    override fun markUnlisted(calendar: String, names: Set<String>) {
+        for ((k, row) in rows.toMap()) if (k.first == calendar && k.second !in names) rows[k] = row.copy(stale = true)
+        restoring += calendar
+    }
+    override fun restored(calendar: String) {
+        rows.entries.removeAll { it.key.first == calendar && it.value.stale }
         restoring -= calendar
     }
     override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf { calendar to name !in broken }
@@ -290,6 +294,85 @@ class SyncEngineTest {
         assertEquals(3, api.fetched.size, "an object was read twice")
         assertEquals(1, api.walked.size)
         assertEquals("newer", store.get("cal", "old")!!.obj.etag)
+    }
+
+    /** The server renames "z" to "a" after its first page of names was read: the list holds neither. */
+    private fun renameDuringTheList(): SyncApi {
+        for (n in listOf("m", "z")) {
+            store.putServed(api.obj(n))
+            store.markVerified("cal", n, "e-$n")
+            api.objects[n] = api.obj(n)
+        }
+        store.setSyncToken("cal", "t1")
+        store.enqueue("cal", "z", OutboxOp.Kind.PUT, "e-z", "mine".toByteArray())
+        api.pages += ApiResult.Failed(410, "sync_token_expired")
+        api.namePages += ApiResult.Ok(NamesPage(listOf("m"), true))
+        api.namePages += ApiResult.Ok(NamesPage(emptyList(), false))
+        api.objects.remove("z")
+        api.objects["a"] = api.obj("a")
+        return api
+    }
+
+    private val renamed = ApiResult.Ok(ChangesPage(listOf(Change(8, "z", true), Change(9, "a", false)), "t9", false))
+
+    @Test
+    fun anObjectRenamedWhileTheListWasReadStaysUntilTheFeedWasRead() {
+        renameDuringTheList()
+        api.pages += ApiResult.Unreachable
+        assertFalse(engine.pull("cal"))
+        assertEquals(setOf("m", "z"), store.verified("cal").map { it.name }.toSet(), "the event is missing here and the server has it")
+        assertTrue(store.restoring("cal"))
+
+        api.pages += renamed
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("m", "a"), names())
+        assertFalse(store.restoring("cal"))
+        assertEquals("t9", store.syncToken("cal"))
+        assertEquals(listOf("z"), store.outbox().map { it.name }, "a queued write went with its row")
+    }
+
+    @Test
+    fun aFeedCutShortAfterAPageKeepsTheRestoreOpen() {
+        renameDuringTheList()
+        store.putServed(api.obj("gone")) // deleted so long ago that no feed names it
+        api.pages += ApiResult.Ok(ChangesPage(emptyList(), "t8", true))
+        api.pages += ApiResult.Unreachable
+        assertFalse(engine.pull("cal"))
+        assertEquals("t8", store.syncToken("cal"))
+        assertTrue(store.restoring("cal"))
+        assertEquals(setOf("m", "z", "gone"), names())
+        api.pages += renamed
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("m", "a"), names())
+        assertEquals(1, api.walked.size, "it started over again")
+    }
+
+    @Test
+    fun anOlderRowWhoseNewVersionTheFeedNamesInQuarantineStays() {
+        renameDuringTheList()
+        api.objects["z"] = api.obj("z", "bad") // back again, missed by the list
+        store.quarantined += Triple("cal", "z", "bad")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(9, "z", false)), "t9", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals("e-z", store.get("cal", "z")?.obj?.etag)
+        assertFalse(store.restoring("cal"))
+    }
+
+    @Test
+    fun aRepairDeletesWhatIsNotListedOnlyAfterTheFeed() {
+        damage()
+        store.putServed(api.obj("moved"))
+        api.pages += ApiResult.Unreachable
+        assertFalse(engine.pull("cal"))
+        assertEquals(setOf("good", "bad", "gone", "moved"), names())
+        assertFalse(store.get("cal", "bad") == null, "the damaged row wasn't mended")
+        api.objects["moved"] = api.obj("moved", "newer")
+        api.namePages += ApiResult.Ok(NamesPage(listOf("bad", "good"), false))
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(9, "moved", false)), "t9", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("good", "bad", "moved"), names())
+        assertEquals("newer", store.get("cal", "moved")!!.obj.etag)
+        assertTrue(store.get("cal", "good")!!.verified)
     }
 
     @Test

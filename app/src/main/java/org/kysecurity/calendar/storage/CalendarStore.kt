@@ -149,11 +149,20 @@ interface CalendarDao {
     @Query("SELECT COUNT(*) FROM sync_state WHERE calendar = :calendar AND restoring")
     fun restoring(calendar: String): Int
 
-    @Query("UPDATE sync_state SET restoring = 0 WHERE calendar = :calendar")
-    fun endRestoring(calendar: String)
+    @Query("UPDATE sync_state SET restoring = :restoring WHERE calendar = :calendar")
+    fun setRestoring(calendar: String, restoring: Boolean)
+
+    @Transaction
+    fun setToken(calendar: String, token: String) = putToken(SyncStateRow(calendar, token, restoring(calendar) > 0))
 
     @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar")
     fun markAllStale(calendar: String)
+
+    @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar AND nameId = :nameId")
+    fun markStale(calendar: String, nameId: String)
+
+    @Query("DELETE FROM objects WHERE calendar = :calendar AND stale")
+    fun deleteStale(calendar: String)
 
     @Query("UPDATE objects SET stale = 0 WHERE calendar = :calendar AND nameId = :nameId")
     fun markCurrent(calendar: String, nameId: String)
@@ -185,9 +194,15 @@ interface CalendarDao {
     fun nameIds(calendar: String): List<String>
 
     @Transaction
-    fun restored(calendar: String, nameIds: Set<String>) {
-        for (id in nameIds(calendar)) if (id !in nameIds) deleteObject(calendar, id)
-        endRestoring(calendar)
+    fun markUnlisted(calendar: String, nameIds: Set<String>) {
+        for (id in nameIds(calendar)) if (id !in nameIds) markStale(calendar, id)
+        setRestoring(calendar, true)
+    }
+
+    @Transaction
+    fun restored(calendar: String) {
+        deleteStale(calendar)
+        setRestoring(calendar, false)
     }
 
     @Query("SELECT * FROM objects WHERE NOT verified")
@@ -313,11 +328,12 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         ChainRecord(r.seq, r.record, r.sealed?.let { PinSeal(it, r.accountKeyVersion!!) })
     }
     override fun syncToken(calendar: String) = dao.token(calendar)
-    override fun setSyncToken(calendar: String, token: String) = dao.putToken(SyncStateRow(calendar, token))
+    override fun setSyncToken(calendar: String, token: String) = dao.setToken(calendar, token)
     override fun startOver(calendar: String, token: String) = dao.startOver(SyncStateRow(calendar, token, restoring = true))
     override fun restoring(calendar: String) = dao.restoring(calendar) > 0
     override fun markCurrent(calendar: String, name: String) = dao.markCurrent(calendar, seal.nameId(calendar, name))
-    override fun restored(calendar: String, names: Set<String>) = dao.restored(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
+    override fun restored(calendar: String) = dao.restored(calendar)
+    override fun markUnlisted(calendar: String, names: Set<String>) = dao.markUnlisted(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
     override fun damaged(calendar: String) = dao.detailRows(calendar).any { it.served() == null }

@@ -19,7 +19,8 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
     override fun setSyncToken(calendar: String, token: String) = commit { store.setSyncToken(calendar, token) }
     override fun startOver(calendar: String, token: String) = commit { store.startOver(calendar, token) }
     override fun markCurrent(calendar: String, name: String) = commit { store.markCurrent(calendar, name) }
-    override fun restored(calendar: String, names: Set<String>) = commit { store.restored(calendar, names) }
+    override fun markUnlisted(calendar: String, names: Set<String>) = commit { store.markUnlisted(calendar, names) }
+    override fun restored(calendar: String) = commit { store.restored(calendar) }
     override fun putServed(obj: ServerObject) = commit { store.putServed(obj) }
     override fun delete(calendar: String, name: String) = commit { store.delete(calendar, name) }
     override fun markVerified(calendar: String, name: String, etag: String) = commit { store.markVerified(calendar, name, etag) }

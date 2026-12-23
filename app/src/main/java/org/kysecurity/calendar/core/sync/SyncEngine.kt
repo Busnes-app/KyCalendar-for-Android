@@ -8,7 +8,7 @@ package org.kysecurity.calendar.core.sync
  *   served and unverified. The sync token moves only once every change on a page is applied. A
  *   `410 sync_token_expired` starts again. The feed only reaches back so far, so a start without a
  *   usable token reads every object the server lists ([startOver], [restore]). The stored rows stay
- *   meanwhile, and only the finished read deletes what the server no longer lists.
+ *   meanwhile; what the server no longer has goes only once the feed was read to its end as well.
  * - **Verify** runs only while unlocked, and only on calendars whose keys were all read after their
  *   rows ([pullKeys]). A row that fails with its keys present goes to quarantine and is never shown
  *   or sent back. A row whose key version isn't here ([Verdict.KeyMissing]) stays unverified and
@@ -87,7 +87,11 @@ class SyncEngine(
                         if (!fetch(calendar, change.name)) return false
                     }
                     store.setSyncToken(calendar, page.value.syncToken)
-                    if (!page.value.hasMore) return true
+                    if (!page.value.hasMore) {
+                        // Only now: an object the list missed, as it changed meanwhile, came with the feed.
+                        if (store.restoring(calendar)) store.restored(calendar)
+                        return true
+                    }
                     if (!seen.add(page.value.syncToken)) return false
                 }
                 is ApiResult.Failed -> {
@@ -126,7 +130,8 @@ class SyncEngine(
     /** Stores one object as served, or deletes one that is gone. False when it couldn't be read. */
     private fun fetch(calendar: String, name: String): Boolean {
         when (val obj = api.getObject(calendar, name)) {
-            is ApiResult.Ok -> if (!store.isQuarantined(calendar, obj.value.name, obj.value.etag)) store.putServed(obj.value)
+            // The older row that stays for a quarantined version is no leftover to delete.
+            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) store.markCurrent(calendar, name) else store.putServed(obj.value)
             is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, name) else return false
             ApiResult.Unreachable -> return false
         }
@@ -134,13 +139,15 @@ class SyncEngine(
     }
 
     /**
-     * After [startOver], or with a damaged row: makes the stored rows the ones the server lists.
-     * Reads those that are missing, damaged or marked, and deletes the ones not listed once every read
-     * has worked. A row read is no longer marked, so a run cut short goes on where it stopped.
+     * After [startOver], or with a damaged row: reads every object the server lists whose row is
+     * missing, damaged or marked. A row read is no longer marked, so a run cut short goes on where it
+     * stopped. Rows not listed are marked, not deleted: the list comes in pages, and an object renamed
+     * between two of them is in neither. [pull] deletes what is still marked at the feed's end.
      */
     private fun restore(calendar: String): Boolean {
         if (!store.restoring(calendar) && !store.damaged(calendar)) return true
         val names = names(calendar) ?: return false
+        store.markUnlisted(calendar, names)
         for (name in names) {
             val row = store.get(calendar, name)
             if (row != null && !row.stale) continue
@@ -159,7 +166,6 @@ class SyncEngine(
                 else -> store.putServed(served)
             }
         }
-        store.restored(calendar, names)
         return true
     }
 
