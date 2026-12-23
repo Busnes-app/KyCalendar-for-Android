@@ -95,6 +95,8 @@ calendar provider.
     the handoff packet all succeed for the same account. Any later failure ends the new session on
     the server too. `cancel()`, which a sign-out calls first, never waits for a running step: the step
     sees it before it opens the browser and, under `SessionKeeper`'s lock, before a session is saved.
+    One that comes while it is saved ends exactly that session again (`SessionKeeper.undo`) and
+    deletes no store, unless it was part of a sign-out.
     The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
     person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or
@@ -109,7 +111,7 @@ calendar provider.
     restart; the data stays for that account's next sign-in. If that fails too, `hosted_paused`
     (`MarkFile`) makes the older session start paused until the server accepts it. While not even the
     mark can be set, the pass answers `Unreachable`, so it is retried, and every load tries again.
-  - Access pauses when the phone restarts and 24 hours after the server last accepted the session,
+  - Access pauses when the phone restarts and 24 hours after the last request the server accepted was sent,
     and returns with the next valid answer. Only `elapsedRealtime` within one start of the phone
     (`BOOT_COUNT`) counts; the wall clock is stored with them but never decides. If one of the three
     can't be read, access waits for the server's next answer.

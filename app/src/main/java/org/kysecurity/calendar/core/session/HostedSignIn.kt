@@ -14,6 +14,7 @@ import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.keyring.PendingNativeFlow
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
 /** What the sign-in needs from the phone. */
@@ -34,7 +35,8 @@ interface SignInDevice {
  * ([KeyringProtocol.openSlotSeed] is the first step), and it is never stored.
  *
  * Calls block on disk and network. One runs at a time; a second is ignored. Only [cancel] is never
- * lost: the step under way sees it before it opens a browser and before it keeps a session.
+ * lost: the step under way sees it before it opens a browser and before it keeps a session, and a
+ * session it saved meanwhile is ended again.
  */
 class HostedSignIn(
     /** False in every build but staging: nothing starts, and no callback is acted on. */
@@ -58,6 +60,9 @@ class HostedSignIn(
     /** [cancels] when the present sign-in began. */
     @Volatile
     private var begunAt = 0
+
+    /** The session the step under way has saved, until that step is over. */
+    private val kept = AtomicReference<HostedSession?>()
     private val mutableState = MutableStateFlow<KeyringUiState>(KeyringUiState.Idle)
     val state: StateFlow<KeyringUiState> = mutableState
     private val redirectUri = origin + KeyringProtocol.CALLBACK_PATH
@@ -172,6 +177,7 @@ class HostedSignIn(
         }
         // Without a key there is nothing to sign in for, so the code isn't spent.
         val fragment = success.fragment ?: throw SignInException(SignInFailure.NO_KEY)
+        val asked = keeper.phoneTime()
         val session = auth.exchange(origin, success.code, flow.state, flow.codeVerifier, flow.keyringPk)
         try {
             val binding = auth.claimBinding(session.token)
@@ -182,7 +188,8 @@ class HostedSignIn(
             KeyringProtocol.openHandoffPacket(
                 flow.seed, binding, fragment, flow.expectedIssuer, flow.expectedClientId, flow.redirectUri, flow.keyringPk,
             ).fill(0)
-            keeper.signedIn(session) { !cancelled() }
+            keeper.signedIn(session, asked) { !cancelled() }
+            kept.set(session)
         } catch (e: Exception) {
             keeper.discard(session)
             throw e
@@ -195,6 +202,7 @@ class HostedSignIn(
 
     private fun once(step: () -> Unit) {
         if (!enabled || !running.tryLock()) return
+        val saved: HostedSession?
         try {
             step()
         } catch (e: Exception) {
@@ -208,11 +216,14 @@ class HostedSignIn(
             if (cancelled()) {
                 // Left on disk, the flow still brings no session: every later step looks here first.
                 runCatching { callbacks.cancel() }
+                kept.getAndSet(null)?.let(keeper::undo)
                 show(KeyringUiState.Idle)
             }
+            saved = kept.get()
             running.unlock()
         }
-        // It came after that look and before the unlock.
-        if (cancelled() && mutableState.value != KeyringUiState.Idle) once {}
+        // It came after that look and before the unlock. Without one, the sign-in is complete.
+        if (!cancelled()) kept.compareAndSet(saved, null)
+        else if (saved != null || mutableState.value != KeyringUiState.Idle) once {}
     }
 }

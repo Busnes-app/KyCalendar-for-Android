@@ -142,10 +142,15 @@ class SessionKeeper(
     /** [about] is in [endingMark]. */
     private var recorded = false
 
+    /** The account whose sign-in [undo] ended, so that a [signOut] at the same moment still deletes its files. */
+    private var undone: EndingMark? = null
+
     /** A pause is only in memory: the file still holds a session that would open. */
     private var unsaved = false
     private val mutableState = MutableStateFlow<SessionState>(SessionState.Loading)
     val state: StateFlow<SessionState> = mutableState
+
+    fun phoneTime(): PhoneTime = clock()
 
     /** The session requests may use, or null: signed out, ending or expired. */
     fun current(): HostedSession? = saved?.takeIf { !ending && !it.expired }?.session
@@ -249,16 +254,17 @@ class SessionKeeper(
     /**
      * Keeps a completed sign-in. The same account's data stays, and the server is told to end its
      * earlier token. Another account's sign-in is refused: its data is never replaced without a sign-out.
+     * [asked] is the [phoneTime] from before the server was asked for [session].
      * [wanted] is asked last, where a [signOut] can't come between the answer and the saving.
      */
-    fun signedIn(session: HostedSession, wanted: () -> Boolean = { true }) {
+    fun signedIn(session: HostedSession, asked: PhoneTime = phoneTime(), wanted: () -> Boolean = { true }) {
         load()
         val earlier = synchronized(lock) {
             val before = saved
             if (ending || mutableState.value == SessionState.Unreadable) throw SignInException(SignInFailure.OTHER_ACCOUNT)
             if (before != null && !before.session.sameAccount(session)) throw SignInException(SignInFailure.OTHER_ACCOUNT)
             if (!wanted()) throw SignInException(SignInFailure.CANCELLED)
-            val next = SavedSession(session, clock())
+            val next = SavedSession(session, asked)
             try {
                 account.set(session.storeId)
                 sessionFile.write(next.encode())
@@ -267,12 +273,38 @@ class SessionKeeper(
             }
             saved = next
             stored = next
+            undone = null
             unsaved = false
             runCatching { pausedMark.clear() }
             refresh()
             before?.takeIf { !it.expired }
         }
         if (earlier != null) tell(earlier.session.token)
+    }
+
+    /**
+     * Ends [session], which the person cancelled while [signedIn] saved it, here and on the server.
+     * It alone: no account's files go, unless the cancel was part of a [signOut].
+     */
+    fun undo(session: HostedSession) {
+        synchronized(lock) {
+            val kept = saved?.takeIf { !ending && it.session == session } ?: return
+            about = EndingMark(storeId = null, session = kept.id)
+            recorded = false
+            beginEnding(SessionState.Ending)
+            end()
+            undone = EndingMark(session.storeId, session = null)
+            untold(false) // not known yet
+        }
+        val told = tell(session.token)
+        synchronized(lock) {
+            if (told) undone = undone?.copy(server = EndingMark.Server.TOLD)
+            untold(!told)
+        }
+    }
+
+    private fun untold(value: Boolean) {
+        mutableState.value = (mutableState.value as? SessionState.SignedOut)?.copy(untold = value) ?: return
     }
 
     /** Ends a session that was started but not kept. */
@@ -302,15 +334,17 @@ class SessionKeeper(
     fun checked(api: SyncApi): SyncApi = object : SyncApi by api {
         override fun calendars(): ApiResult<List<ServerCalendar>> {
             val used = current() ?: return unlessUnsaved(SIGNED_OUT)
+            // From before the request: the phone may sleep between the answer and its use here.
+            val asked = clock()
             val list = api.calendars()
             when {
-                list is ApiResult.Ok -> confirmed(used)
+                list is ApiResult.Ok -> confirmed(used, asked)
                 list.says(ACCOUNT_REVOKED) || list.says(SESSION_REVOKED) -> {
                     val second = api.wraps()
                     when {
                         list.says(ACCOUNT_REVOKED) && second.says(ACCOUNT_REVOKED) -> revoked(used)
                         list.says(SESSION_REVOKED) && second.says(SESSION_REVOKED) -> expired(used)
-                        second is ApiResult.Ok -> confirmed(used)
+                        second is ApiResult.Ok -> confirmed(used, asked)
                         else -> refused(used)
                     }
                 }
@@ -336,13 +370,12 @@ class SessionKeeper(
         Unit
     }
 
-    private fun confirmed(used: HostedSession) = ifStill(used) {
-        val now = clock()
-        val next = it.copy(confirmed = now, refused = false)
+    private fun confirmed(used: HostedSession, asked: PhoneTime) = ifStill(used) {
+        val next = it.copy(confirmed = asked, refused = false)
         saved = next
         unsaved = false // an older copy may open again
         // Written at most every few minutes, but always after a pause or a restart.
-        if (it.refused || stored?.confirmedWithin(WRITE_EVERY_MS, now) != true) store(next)
+        if (it.refused || stored?.confirmedWithin(WRITE_EVERY_MS, asked) != true) store(next)
         refresh()
     }
 
@@ -372,10 +405,11 @@ class SessionKeeper(
     fun signOut(): SignOut {
         val leaving = synchronized(lock) {
             if (mutableState.value == SessionState.Loading) read()
-            if (mutableState.value is SessionState.SignedOut) return SignOut.DONE
+            val cancelled = undone
+            if (mutableState.value is SessionState.SignedOut && cancelled == null) return SignOut.DONE
             if (mutableState.value == SessionState.SigningOut) return SignOut.UNFINISHED // the first tap is still at it
-            if (!recorded) {
-                val next = about ?: saved?.mark(EndingMark.Server.UNTOLD) ?: EndingMark(account.read()?.takeIf(STORE_ID::matches), null)
+            if (!recorded || cancelled != null) {
+                val next = cancelled ?: about ?: saved?.mark(EndingMark.Server.UNTOLD) ?: EndingMark(account.read()?.takeIf(STORE_ID::matches), null)
                 if (runCatching { endingMark.set(next.toString()) }.isFailure) return if (ending) SignOut.UNFINISHED else SignOut.NOT_STARTED
                 about = next
                 recorded = true
@@ -434,6 +468,7 @@ class SessionKeeper(
             stored = null
             unsaved = false
             about = null
+            if (ended.storeId != null) undone = null
             recorded = false
             ending = false
             SessionState.SignedOut(ended.server == EndingMark.Server.REVOKED, ended.server == EndingMark.Server.UNTOLD, leftovers = data.any())

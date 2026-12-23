@@ -40,10 +40,15 @@ class SessionKeeperTest {
 
     private val answers = mutableMapOf<String, Pair<Int, String>>()
     private val asked = mutableListOf<String>()
+
+    /** Runs before the server answers. */
+    @Volatile
+    private var whileAsked: () -> Unit = {}
     private val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
         createContext("/") { ex ->
             val route = ex.requestURI.path.substringAfterLast('/')
             synchronized(asked) { asked += route }
+            whileAsked()
             val (status, body) = answers.getValue(route)
             ex.sendResponseHeaders(status, if (body.isEmpty()) -1 else body.length.toLong())
             ex.responseBody.use { it.write(body.toByteArray()) }
@@ -273,6 +278,20 @@ class SessionKeeperTest {
         assertEquals(ApiResult.Unreachable, api.calendars())
         assertEquals(SessionState.Paused(expired = false), keeper.state.value)
         assertKept("no network")
+    }
+
+    @Test
+    fun `an answer counts from when the server was asked`() {
+        keeper.signedIn(session())
+        both(ok)
+        pass(2 * hour)
+        whileAsked = { pass(hour) } // the phone slept before it read the answer
+        api().calendars()
+        whileAsked = {}
+        assertEquals(SessionState.Active, keeper.load())
+        pass(23 * hour + 1)
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        assertKept("a day without the server")
     }
 
     @Test
