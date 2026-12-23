@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.KeyringUiState
 import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
@@ -137,7 +138,12 @@ class MainActivity : ComponentActivity() {
                 onRemoveAll = if ((session as SessionState.SignedOut).leftovers) ({ work { removeAll(hosted) } }) else null,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
-            else -> SignedInScreen(unopenable = unopenable, onSignOut = { work { signOut(hosted) } })
+            else -> SignedInScreen(
+                unopenable = unopenable,
+                onDeleteAccount = KeyringOriginPolicy.accountPageFor(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)
+                    ?.let { page -> { openUrl(page) } },
+                onSignOut = { work { signOut(hosted) } },
+            )
         }
     }
 

@@ -88,6 +88,10 @@ object KeyringOriginPolicy {
     fun callbackHost(stagingEnabled: Boolean): String? =
         hostOf(if (stagingEnabled) STAGING_CALENDAR_ORIGIN else PROD_CALENDAR_ORIGIN)
 
+    /** Where the owner of a hosted account deletes it; null on every other server. */
+    fun accountPageFor(origin: String, stagingEnabled: Boolean): String? =
+        pinnedIssuerForOrigin(origin, stagingEnabled)?.let { "$it/#/settings/account" }
+
     fun pinnedIssuerForOrigin(origin: String, stagingEnabled: Boolean = false): String? {
         val norm = normalizeOrigin(origin)
         return if (stagingEnabled) {

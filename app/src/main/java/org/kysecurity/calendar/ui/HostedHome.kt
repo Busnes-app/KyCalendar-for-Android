@@ -21,9 +21,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 
-/** Signed in, before this app can open a calendar: says so and offers Sign out. */
+/**
+ * Signed in, before this app can open a calendar: says so and offers Sign out. [onDeleteAccount]
+ * opens the page where the account is deleted; null when there is none.
+ */
 @Composable
-fun SignedInScreen(unopenable: Boolean = false, onSignOut: () -> Unit) {
+fun SignedInScreen(unopenable: Boolean = false, onDeleteAccount: (() -> Unit)? = null, onSignOut: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -39,6 +42,17 @@ fun SignedInScreen(unopenable: Boolean = false, onSignOut: () -> Unit) {
             )
             OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.action_sign_out))
+            }
+            if (onDeleteAccount != null) {
+                OutlinedButton(onClick = onDeleteAccount, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.delete_account))
+                }
+                Text(
+                    stringResource(R.string.delete_account_note),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
