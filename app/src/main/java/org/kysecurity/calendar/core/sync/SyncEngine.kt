@@ -7,8 +7,9 @@ package org.kysecurity.calendar.core.sync
  * - **Pull** works whether or not the phone is locked: it only reads, storing rows exactly as
  *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
  *   starts the feed again.
- * - **Verify** runs only while unlocked: a row that fails goes to quarantine and is never shown
- *   or sent back.
+ * - **Verify** runs only while unlocked, and only on calendars whose keys were all read after their
+ *   rows ([pullKeys]): without a key a good row looks bad. Then a row that fails goes to quarantine
+ *   and is never shown or sent back; until then it stays unverified and waits.
  * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
  *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
  *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
@@ -28,21 +29,26 @@ class SyncEngine(
     /**
      * Pulls what opening the account and [calendars] needs: the account's signed chains, the
      * calendars' chains and the wrapped calendar keys. Only ciphertext and signed records; nothing
-     * is checked or opened here. One read failing doesn't stop the others. False when any failed.
+     * is checked or opened here. One read failing doesn't stop the others.
      */
-    fun pullKeys(calendars: List<String>): Boolean {
-        var complete = true
+    fun pullKeys(calendars: List<String>): KeyPull {
+        var account = true
+        val missing = mutableSetOf<String>()
         for (kind in ChainKind.entries) {
             for (calendar in if (kind.perCalendar) calendars else listOf(null)) {
-                if (!pullChain(kind, calendar)) complete = false
+                if (pullChain(kind, calendar)) continue
+                if (calendar == null) account = false else missing += calendar
             }
         }
         when (val wraps = api.wraps()) {
             is ApiResult.Ok -> store.putWraps(wraps.value)
-            else -> complete = false
+            else -> account = false
         }
-        return complete
+        return KeyPull(account && missing.isEmpty(), if (account) calendars.toSet() - missing else emptySet())
     }
+
+    /** [ready]: the calendars whose rows can be judged now, because every key read they need succeeded. */
+    class KeyPull(val complete: Boolean, val ready: Set<String>)
 
     /** Appends what the server has beyond the stored head, page by page. */
     private fun pullChain(kind: ChainKind, calendar: String?): Boolean {
@@ -93,11 +99,15 @@ class SyncEngine(
         }
     }
 
-    /** Verifies stored rows while unlocked; returns how many were quarantined. */
-    fun verifyPending(): Int {
+    /**
+     * Verifies the stored rows of [calendars] while unlocked; returns how many were quarantined.
+     * Only for [KeyPull.ready] calendars, read after the rows: quarantine is for good.
+     */
+    fun verifyPending(calendars: Set<String>): Int {
         if (!lock.unlocked()) return 0
         var quarantined = 0
         for (obj in store.unverified()) {
+            if (obj.calendar !in calendars) continue
             if (verifier.verify(obj)) {
                 store.markVerified(obj.calendar, obj.name, obj.etag)
             } else {
@@ -185,8 +195,12 @@ class SyncEngine(
             is ApiResult.Ok -> {
                 if (store.isQuarantined(op.calendar, server.value.name, server.value.etag)) return Rebase.Rejected
                 if (!verifier.verify(server.value)) {
-                    store.quarantine(server.value)
-                    return Rebase.Rejected
+                    // It may need a key newer than the stored ones: only a full read makes this final.
+                    if (op.calendar !in pullKeys(listOf(op.calendar)).ready) return Rebase.Unreachable
+                    if (!verifier.verify(server.value)) {
+                        store.quarantine(server.value)
+                        return Rebase.Rejected
+                    }
                 }
                 store.putServed(server.value)
                 store.markVerified(server.value.calendar, server.value.name, server.value.etag)

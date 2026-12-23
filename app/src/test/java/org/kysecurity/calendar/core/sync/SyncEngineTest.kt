@@ -132,7 +132,7 @@ class SyncEngineTest {
         api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
         assertTrue(engine.pull("cal"))
         assertFalse(store.get("cal", "a")!!.verified, "a locked pull verified a row")
-        assertEquals(0, engine.verifyPending())
+        assertEquals(0, engine.verifyPending(setOf("cal")))
         assertFalse(engine.edit("cal", "b", OutboxOp.Kind.PUT, null, "x".toByteArray()), "an edit was queued while locked")
         store.enqueue("cal", "c", OutboxOp.Kind.PUT, null, "y".toByteArray())
         assertEquals(SyncEngine.PushOutcome.Locked, engine.push())
@@ -146,7 +146,7 @@ class SyncEngineTest {
         bad = setOf("bad")
         api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "good", false), Change(2, "bad", false)), "t1", false))
         engine.pull("cal")
-        assertEquals(1, engine.verifyPending())
+        assertEquals(1, engine.verifyPending(setOf("cal")))
         assertTrue(store.get("cal", "good")!!.verified)
         assertNull(store.get("cal", "bad"), "a quarantined row is still shown")
         // The same bytes served again stay out.
@@ -243,6 +243,23 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aConflictCopySealedWithANewKeyIsCheckedAgainOnceTheKeyIsRead() {
+        val e = SyncEngine(api, store, { store.chain(ChainKind.CALENDAR, "cal").size == 2 }, { _, _ -> "merged".toByteArray() }, { unlocked })
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..1L)
+        e.pullKeys(listOf("cal"))
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L)
+        api.objects["a"] = api.obj("a", "new-key")
+        e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
+        api.writeAnswer = { _, _, ifMatch -> if (ifMatch == "old") ApiResult.Failed(412) else null }
+        api.chainAnswer = { _, _ -> ApiResult.Failed(503) }
+        assertEquals(SyncEngine.PushOutcome.Unreachable, e.push())
+        assertFalse(store.isQuarantined("cal", "a", "new-key"), "a good copy was quarantined without its key")
+        assertEquals("old", store.outbox().single().ifMatch)
+        api.chainAnswer = { _, _ -> null }
+        assertEquals(SyncEngine.PushOutcome.Done, e.push())
+    }
+
+    @Test
     fun aWrittenObjectIsStoredAsTheServerServesIt() {
         engine.edit("cal", "a", OutboxOp.Kind.PUT, null, "x".toByteArray())
         assertEquals(SyncEngine.PushOutcome.Done, engine.push())
@@ -256,7 +273,7 @@ class SyncEngineTest {
         api.chains[ChainKind.CALENDAR to "cal"] = records(1L..130L)
         api.chains[ChainKind.DEVICE to null] = records(1L..2L)
         api.wrapList = ApiResult.Ok(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)))
-        assertTrue(engine.pullKeys(listOf("cal")))
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
         assertEquals((1L..130L).toList(), store.chain(ChainKind.CALENDAR, "cal").map { it.seq })
         assertEquals(listOf("cal/calendar>0", "cal/calendar>64", "cal/calendar>128"), api.chainReads.filter { "calendar>" in it })
         assertEquals(1, store.wraps("cal").size)
@@ -264,7 +281,7 @@ class SyncEngineTest {
 
         api.chainReads.clear()
         api.chains[ChainKind.DEVICE to null] = records(1L..3L)
-        assertTrue(engine.pullKeys(listOf("cal")))
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
         assertTrue("me/device>2" in api.chainReads && "cal/calendar>130" in api.chainReads, "${api.chainReads}")
         assertEquals(listOf(1L, 2L, 3L), store.chain(ChainKind.DEVICE, null).map { it.seq })
     }
@@ -273,11 +290,11 @@ class SyncEngineTest {
     fun oneFailedKeyReadKeepsTheRestAndEverythingStored() {
         api.chains[ChainKind.DEVICE to null] = records(1L..2L)
         api.chains[ChainKind.GRANT to "cal"] = records(1L..1L)
-        assertTrue(engine.pullKeys(listOf("cal")))
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
         api.chains[ChainKind.GRANT to "cal"] = records(1L..2L)
         api.chainAnswer = { kind, _ -> if (kind == ChainKind.DEVICE) ApiResult.Failed(403) else null }
         api.wrapList = ApiResult.Unreachable
-        assertFalse(engine.pullKeys(listOf("cal")))
+        assertTrue(engine.pullKeys(listOf("cal")).let { !it.complete && it.ready.isEmpty() })
         assertEquals(2, store.chain(ChainKind.DEVICE, null).size, "a refused read dropped stored records")
         assertEquals(2, store.chain(ChainKind.GRANT, "cal").size, "one failure stopped the other chains")
     }
@@ -285,7 +302,7 @@ class SyncEngineTest {
     @Test
     fun aChainLongerThanTheCoreAcceptsIsNotFollowed() {
         api.chains[ChainKind.SLOT to null] = records(1L..5000L)
-        assertFalse(engine.pullKeys(emptyList()))
+        assertFalse(engine.pullKeys(emptyList()).complete)
         assertEquals(SyncEngine.MAX_CHAIN, store.chain(ChainKind.SLOT, null).size)
     }
 
