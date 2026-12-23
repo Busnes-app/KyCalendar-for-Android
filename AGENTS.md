@@ -93,25 +93,53 @@ calendar provider.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
   - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
     the handoff packet all succeed for the same account. Any later failure ends the new session on
-    the server too. The app key is zeroed as soon as it has opened; no account key is ever stored.
+    the server too. `cancel()`, which a sign-out calls first, never waits for a running step: the step
+    sees it before it opens the browser and, under `SessionKeeper`'s lock, before a session is saved.
+    One that comes while it is saved ends exactly that session again (`SessionKeeper.undo`) and
+    deletes no store, unless it was part of a sign-out.
+    Counting a cancel and taking the saved session is one step under one lock, and so is completing
+    the sign-in, so a cancel comes wholly before or wholly after; `undo` runs outside that lock.
+    The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
-    person's own sign-out or a confirmed revocation: `401 session_revoked` from two routes
-    (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
+    person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or
+    removed, or organisation deleted) from two routes (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
     again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
     deletes nothing. `/api/auth/me` can't confirm
     a revocation: it answers `200` either way.
   - A `401` in the server's own format (`{"error": …}` without a code), or a revocation the second
     route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
     use and the next accepting answer ends the pause. Any other `401` is an outage.
-  - Access pauses 24 hours after the server last accepted the session and returns with the next valid
-    answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
-    after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
-    `session_expired` pauses until the same account signs in again; another account is refused until
+  - A pause that can't be saved deletes the session file, so an older copy never opens after a
+    restart; the data stays for that account's next sign-in. If that fails too, `hosted_paused`
+    (`MarkFile`) makes the older session start paused until the server accepts it. While not even the
+    mark can be set, the pass answers `Unreachable`, so it is retried, and every load tries again.
+  - Access pauses when the phone restarts and 24 hours after the last request the server accepted was sent,
+    and returns with the next valid answer. Only `elapsedRealtime` within one start of the phone
+    (`BOOT_COUNT`) counts; the wall clock is stored with them but never decides. If one of the three
+    can't be read, access waits for the server's next answer.
+    `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
+    `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
+    server says nothing else), pauses until the same account signs in again; another account is refused until
     the person signs out.
-  - Sign-out first sets a mark that needs no Keystore (`MarkFile`); if that fails it hasn't started,
-    nothing is deleted and the person is told. Then the server is told, for at most 5 seconds, and
+  - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
+    one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says
+    the same as one finished at once. If the mark can't be set, the sign-out hasn't started, nothing
+    is deleted and the person is told. Then the server is told, for at most 5 seconds, and
     then the stores and the session go whether it answered or not. One cut short never becomes active
-    again: the next start finishes the deletion without asking the server.
+    again: the next start finishes the deletion without asking the server, and nobody can sign in
+    before. Only that account's files are deleted, and the mark goes last. A mark about another
+    sign-in ends nothing of the stored one.
+  - `hosted_account` (`MarkFile`) names the signed-in account's store, so signing out of a session
+    that can't be read still deletes that account's store alone. Without that name the sign-in ends
+    and every store stays: the app never guesses whose one is. While signed out with stores left, the
+    sign-in screen offers "Remove all calendar data from this phone", which asks first
+    (`SessionKeeper.removeAll`).
+  - A mark that can't be read keeps everything: nothing is shown or deleted while it is read again,
+    and the person's own sign-out settles it.
+  - A confirmed revocation deletes nothing before its mark is on disk. If the mark can't be set, the
+    stored session is paused or removed first and the mark is tried again.
+  - `SyncedFile` writes out the directory after every rename and deletion, so what a mark or a sealed
+    file reported as done is still done after a power loss.
   - A given-up token is **never kept** to end it later. When the server didn't confirm, the signed-out
     screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
   - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one
@@ -120,15 +148,19 @@ calendar provider.
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
     only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token and reads the feed again.
+    drops the calendar's rows and token in one transaction and reads the feed again. A feed that
+    promises more behind a token it already gave is not followed further; the pass is retried later.
   - A pass stores the whole calendar list and pulls the account's own live calendars only
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
     only grow: they are read from the stored head, a gap is refused and a stored record is never
     replaced. A calendar or wrap the server stops listing is kept.
   - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
-    (`KeyPull.ready`); other rows stay unverified and wait. A failing row goes to quarantine, never shown or sent back,
-    and the same bytes served again stay out. Quarantine removes only the failed version, never a
+    (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
+    version 1) until the feed delivers it again. A verifier answers `Good`, `Bad` or `KeyMissing`.
+    Only `Bad` goes to quarantine, never shown or sent back, and the same bytes served again stay out.
+    `KeyMissing` (the row names a key version not held yet) leaves the row hidden and unverified, and
+    every pass checks it again: a verifier must never answer `Bad` for want of a key. Quarantine removes only the failed version, never a
     newer one stored since.
   - Edits and push run only unlocked. The outbox replays strictly from its head with `If-Match`; a
     `412` rebases the op in place (at most three times); `409 reset_in_progress` holds the whole
@@ -137,13 +169,14 @@ calendar provider.
     `calendars`, `chains`, `wraps`), one database per account; it never holds opened content or an
     opened key. What the server serves readable about an event (name, UID, skeleton, component, worker
     keys, queued writes) is sealed by `core/sync/RowSeal`, and a keyed hash stands in for the name.
-    Its random key is in `store_key.bin`, bound to the account and usable while the phone is locked;
-    it is never a calendar key. Calendar IDs, colours, roles, ETags, sizes, sync state and chain
-    records stay readable. An unreadable key stops syncing and deletes nothing; stores without a key
-    are deleted before a new one is made. A row that doesn't open is left out. Schemas are committed
-    in `app/schemas/`; after a release, every new version needs a migration that keeps rows and
-    queued writes. `RoomLocalStoreTest` (instrumented) holds the
-    store to the `LocalStore` contract.
+    Its random key is in the account's own `store_key.<store ID>.bin` (`storage/AccountStores.kt`),
+    usable while the phone is locked; it is never a calendar key. Calendar IDs, colours, roles,
+    ETags, sizes, sync state and chain records stay readable. An unreadable key stops syncing and
+    deletes nothing; an account's store without a key is deleted before a new one is made. A wipe
+    deletes the key first and touches no other account. A row that doesn't open is left out. Schemas
+    are committed in `app/schemas/`; every version after the first release gets a migration that
+    keeps rows and queued writes. `AccountStoresTest` and `RoomLocalStoreTest` (instrumented) hold
+    the store to these rules and to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;

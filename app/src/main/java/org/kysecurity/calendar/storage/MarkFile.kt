@@ -2,25 +2,12 @@ package org.kysecurity.calendar.storage
 
 import org.kysecurity.calendar.core.session.DurableMark
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 
 /** Set while [file] exists. Keep it in `noBackupFilesDir`: a restored phone has nothing to finish. */
-class MarkFile(private val file: File) : DurableMark {
-    override fun isSet() = file.exists()
+class MarkFile(file: File, syncDirectory: (File) -> Unit = ::syncDirectory) : DurableMark {
+    private val file = SyncedFile(file, syncDirectory)
 
-    override fun set() {
-        try {
-            FileOutputStream(file).use { it.fd.sync() }
-        } catch (e: IOException) {
-            // Reported as not set, so it mustn't be found later. If it can't go either, it is set.
-            file.delete()
-            if (!file.exists()) throw e
-        }
-    }
-
-    override fun clear() {
-        file.delete()
-        if (file.exists()) throw IOException("Could not clear ${file.name}.")
-    }
+    override fun read(): String? = if (file.exists) runCatching { String(file.read()) }.getOrDefault("") else null
+    override fun set(text: String) = file.write(text.toByteArray())
+    override fun clear() = file.delete()
 }

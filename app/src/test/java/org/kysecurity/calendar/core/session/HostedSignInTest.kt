@@ -25,7 +25,12 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 const val ORIGIN = "https://calendar.staging.krotri.app"
 private const val ISSUER = "https://id.staging.krotri.app"
@@ -33,26 +38,41 @@ private const val ISSUER = "https://id.staging.krotri.app"
 class MemoryFile(var bytes: ByteArray? = null) : SealedFile {
     var readFails = false
     var writeFails = false
+    var deleteFails = false
+
+    /** Runs while the file is being written. */
+    var onWrite: () -> Unit = {}
     override fun read(): ByteArray? = if (readFails) error("keystore") else bytes
     override fun write(bytes: ByteArray) {
         if (writeFails) error("disk full")
+        onWrite()
         this.bytes = bytes
     }
     override fun delete() {
+        if (deleteFails) error("busy")
         bytes = null
     }
 }
 
-class MemoryMark(var set: Boolean = false) : DurableMark {
+class MemoryMark(var text: String? = null) : DurableMark {
     var setFails = false
-    override fun isSet() = set
-    override fun set() {
+    var onSet: () -> Unit = {}
+    override fun read() = text
+    override fun set(text: String) {
+        onSet()
         if (setFails) error("disk full")
-        set = true
+        this.text = text
     }
     override fun clear() {
-        set = false
+        text = null
     }
+}
+
+/** Data that [wipe] deletes for one account; whether any is left is up to [any]. */
+fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
+    override fun wipe(storeId: String) = wipe(storeId)
+    override fun any() = any()
+    override fun wipeAll() = wipeAll()
 }
 
 /** The whole sign-in against a loopback server that behaves as the hosted cell does. */
@@ -62,6 +82,9 @@ class HostedSignInTest {
         val seen = CopyOnWriteArrayList<Pair<String, String?>>()
         val overrides = mutableMapOf<String, Pair<Int, String>>()
         val live = mutableSetOf<String>()
+
+        /** Runs while the server works on that request, so before the app has its answer. */
+        var during: Pair<String, () -> Unit>? = null
         var account = "u1"
         var bindingSubject: String? = null
         private var pk = ""
@@ -77,6 +100,7 @@ class HostedSignInTest {
                 val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
                 seen += path to bearer
                 val body = JSONObject(ex.requestBody.readBytes().decodeToString())
+                during?.takeIf { it.first == path.substringAfterLast('/') }?.second?.invoke()
                 val (status, text) = overrides[path.substringAfterLast('/')] ?: answer(path, body, bearer)
                 val bytes = text.toByteArray()
                 ex.sendResponseHeaders(status, bytes.size.toLong())
@@ -161,7 +185,12 @@ class HostedSignInTest {
     private val sessionFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+    private val endingMark = MemoryMark()
+    private val account = MemoryMark()
+    private val pausedMark = MemoryMark()
+    private fun newKeeper() =
+        SessionKeeper(ORIGIN, sessionFile, endingMark, account, pausedMark, localData { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+    private val keeper = newKeeper()
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }
@@ -356,6 +385,173 @@ class HostedSignInTest {
         signIn.begin()
         assertTrue(signIn.state.value is KeyringUiState.UnverifiedBuild)
         assertEquals(2, paths().count { it == "start" }, "an unverified build sent its key")
+    }
+
+    @Test
+    fun `a cancel while the sign-in starts opens no browser`() {
+        cell.during = "start" to { signIn.cancel() }
+        signIn.begin()
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertTrue(phone.opened.isEmpty())
+        assertNull(flows.flow)
+        // The next one is a new sign-in.
+        cell.during = null
+        complete()
+        assertEquals(SessionState.Active, keeper.state.value)
+    }
+
+    @Test
+    fun `a cancel while the code is exchanged or the key fetched keeps no session`() {
+        for (step in listOf("exchange", "keyring-binding")) {
+            cell.during = step to { signIn.cancel() }
+            complete()
+            assertEquals(KeyringUiState.Idle, signIn.state.value, step)
+            assertNull(sessionFile.bytes, step)
+            assertNull(keeper.current(), step)
+            assertTrue(cell.live.isEmpty(), "$step left a session on the server: ${cell.live}")
+        }
+    }
+
+    @Test
+    fun `the 24 hours count from before the sign-in was exchanged`() {
+        cell.during = "exchange" to { now += 60 * 60 * 1000 } // the phone slept before it read the answer
+        complete()
+        assertEquals(SessionState.Active, keeper.load())
+        now += 23 * 60 * 60 * 1000 + 1
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+    }
+
+    @Test
+    fun `a cancel while the session is written ends that session and deletes no data`() {
+        for (earlier in listOf(false, true)) {
+            if (earlier) complete()
+            sessionFile.onWrite = { signIn.cancel() }
+            complete()
+            sessionFile.onWrite = {}
+            assertEquals(KeyringUiState.Idle, signIn.state.value)
+            assertEquals(SessionState.SignedOut(), keeper.state.value, "earlier session: $earlier")
+            assertNull(sessionFile.bytes)
+            assertNull(keeper.current())
+            assertTrue(cell.live.isEmpty(), "left on the server: ${cell.live}")
+            assertNull(endingMark.text)
+            assertEquals(0, wipes, "a cancel deleted data")
+        }
+        complete()
+        assertEquals(SessionState.Active, keeper.state.value)
+    }
+
+    @Test
+    fun `a cancelled session that can't be removed yet never opens, also after a restart`() {
+        sessionFile.onWrite = { signIn.cancel() }
+        sessionFile.deleteFails = true
+        complete()
+        assertNull(keeper.current())
+        assertEquals(SessionState.Ending, keeper.state.value)
+        assertEquals(SessionState.Ending, newKeeper().load())
+        sessionFile.deleteFails = false
+        assertTrue(newKeeper().load() is SessionState.SignedOut)
+        assertNull(sessionFile.bytes)
+        assertEquals(0, wipes)
+    }
+
+    @Test
+    fun `a sign-out while the session is written still deletes the account's data`() {
+        complete()
+        val signingOut = CountDownLatch(1)
+        var signedOut: Future<SignOut>? = null
+        val person = Executors.newSingleThreadExecutor()
+        sessionFile.onWrite = {
+            sessionFile.onWrite = {}
+            signIn.cancel()
+            signedOut = person.submit(Callable { signingOut.countDown(); keeper.signOut() })
+            signingOut.await()
+        }
+        complete()
+        assertEquals(SignOut.DONE, signedOut!!.get(20, TimeUnit.SECONDS))
+        person.shutdown()
+        assertTrue(keeper.load() is SessionState.SignedOut)
+        assertNull(sessionFile.bytes)
+        assertTrue(cell.live.isEmpty(), "${cell.live}")
+        assertEquals(1, wipes)
+    }
+
+    @Test
+    fun `a sign-out right after a cancelled save deletes the account's data`() {
+        sessionFile.onWrite = { signIn.cancel() }
+        complete()
+        assertEquals(0, wipes)
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(1, wipes)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        // Only once: a later one has nothing left to do.
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(1, wipes)
+    }
+
+    @Test
+    fun `a cancel after the sign-in is complete changes nothing`() {
+        complete()
+        signIn.cancel()
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals(setOf("token-1"), cell.live)
+    }
+
+    /** The step has looked for a cancel for the last time, and is about to be complete. */
+    @Test
+    fun `a cancel just before the sign-in is complete ends the session`() {
+        signIn.completing = { decided -> if (!decided && sessionFile.bytes != null) { signIn.completing = null; signIn.cancel() } }
+        complete()
+        assertNull(signIn.completing, "never got that far")
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertNull(sessionFile.bytes)
+        assertTrue(cell.live.isEmpty(), "left on the server: ${cell.live}")
+        assertEquals(0, wipes)
+    }
+
+    /** It can't be counted and still find nothing to end: it comes wholly before or wholly after. */
+    @Test
+    fun `no cancel gets in while the sign-in becomes complete`() {
+        val counted = mutableListOf<Boolean>()
+        var person: Thread? = null
+        signIn.completing = { decided ->
+            if (decided && sessionFile.bytes != null && person == null) {
+                val thread = Thread { signIn.cancel() }.apply { start() }
+                person = thread
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (thread.state != Thread.State.BLOCKED && thread.isAlive && System.nanoTime() < until) Thread.sleep(5)
+                counted += signIn.cancelled()
+            }
+        }
+        complete()
+        person!!.join(20_000)
+        assertEquals(listOf(false), counted)
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals(setOf("token-1"), cell.live)
+    }
+
+    @Test
+    fun `a sign-out during a sign-in leaves nobody signed in`() {
+        complete()
+        cell.during = "keyring-binding" to {
+            signIn.cancel()
+            assertEquals(SignOut.DONE, keeper.signOut())
+        }
+        complete()
+        assertTrue(keeper.load() is SessionState.SignedOut, "${keeper.state.value}")
+        assertNull(sessionFile.bytes)
+        assertTrue(cell.live.isEmpty(), "${cell.live}")
+    }
+
+    @Test
+    fun `a cancel between the browser and the callback spends no code`() {
+        signIn.begin()
+        val callback = cell.callback()
+        signIn.cancel()
+        assertEquals(KeyringUiState.Idle, signIn.state.value)
+        assertFalse(callbacks.deliverCallback(callback))
+        assertFalse(signIn.resume())
+        assertEquals(listOf("start"), paths())
     }
 
     @Test

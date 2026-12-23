@@ -9,6 +9,7 @@ import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.session.AuthApi
 import org.kysecurity.calendar.core.session.HostedSignIn
+import org.kysecurity.calendar.core.session.LocalData
 import org.kysecurity.calendar.core.session.PhoneTime
 import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SignInDevice
@@ -16,19 +17,21 @@ import org.kysecurity.calendar.core.session.SignInFailure
 import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
-import org.kysecurity.calendar.core.sync.RowSeal
+import org.kysecurity.calendar.core.sync.OpenSync
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
+import org.kysecurity.calendar.storage.AccountStores
 import org.kysecurity.calendar.storage.CalendarDatabase
 import org.kysecurity.calendar.storage.KeystoreSealedFile
 import org.kysecurity.calendar.storage.MarkFile
 import org.kysecurity.calendar.storage.RoomLocalStore
 import org.kysecurity.calendar.sync.SyncScheduling
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * The hosted account on this phone: the rules in [SessionKeeper] and [HostedSignIn] with Keystore,
@@ -42,17 +45,19 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** For the sign-out alone: its request is over when [SessionKeeper] stops waiting for it. */
     private val ending by lazy { AuthApi(origin, client.newBuilder().callTimeout(SessionKeeper.TELL_LIMIT_MS, TimeUnit.MILLISECONDS).build()) }
 
-    private class OpenStore(val storeId: String, val db: CalendarDatabase, val runner: SyncRunner)
-
-    /** Guards [open]: a wipe and a new store never overlap. */
-    private val storeLock = Any()
-    private var open: OpenStore? = null
+    private val stores = AccountStores(context)
 
     val keeper = SessionKeeper(
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
-        data = ::wipeStores,
+        account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
+        pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
+        data = object : LocalData {
+            override fun wipe(storeId: String) = openSync.whileClosed { stores.delete(storeId) }
+            override fun any() = stores.any()
+            override fun wipeAll() = openSync.whileClosed { stores.deleteAll() }
+        },
         logout = { ending.logout(it) },
         clock = ::phoneTime,
     )
@@ -80,25 +85,15 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
      * The runner for the signed-in account, or null. It only pulls: nothing here can open or verify
      * an object yet, so every row stays unverified and is never shown.
      */
-    fun syncRunner(): SyncRunner? {
-        keeper.load()
-        return synchronized(storeLock) {
-            val generation = keeper.generation.now
-            // Read inside the lock: a wipe marks the session as ending before it takes the lock.
-            val session = keeper.current() ?: return null
-            open?.takeIf { it.storeId == session.storeId }?.let { return it.runner }
-            open?.db?.close()
-            open = null
-            // Bound to the account; an unreadable key stops syncing and is tried again at the next start.
-            val seal = runCatching {
-                RowSeal.load(KeystoreSealedFile(context, STORE_KEY, session.storeId), clear = ::deleteDatabases)
-            }.getOrNull() ?: return null
-            val db = CalendarDatabase.open(context, session.storeId)
-            val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
-            val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
-            val engine = SyncEngine(api, store, verifier = { false }, merger = { _, _ -> null }, lock = { false })
-            SyncRunner(api, engine, store) { store.current }.also { open = OpenStore(session.storeId, db, it) }
-        }
+    fun syncRunner(): SyncRunner? = openSync.runner()
+
+    private val openSync: OpenSync = OpenSync(keeper) { storeId, generation ->
+        val seal = stores.seal(storeId) ?: return@OpenSync null
+        val db = CalendarDatabase.open(context, storeId)
+        val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
+        val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
+        val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
+        OpenSync.Opened(SyncRunner(api, engine, store) { store.current }, db::close)
     }
 
     /** At start: reads the session, or finishes a sign-out that was cut short. */
@@ -119,24 +114,16 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         return true
     }
 
+    /** Deletes every calendar on this phone, whoever they belong to. False when something is left. */
+    fun removeAll(): Boolean = keeper.removeAll()
+
+    /** For a phone that doesn't count its starts: good for this process only ([PhoneTime.boot]). */
+    private val unknownBoot = -Random.nextInt(1, Int.MAX_VALUE)
+
     private fun phoneTime() = PhoneTime(
         System.currentTimeMillis(), SystemClock.elapsedRealtime(),
-        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull(),
+        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(unknownBoot),
     )
-
-    /** One account at a time lives here, so every store goes, including one a crash left behind. */
-    private fun wipeStores() = synchronized(storeLock) {
-        open?.db?.close()
-        open = null
-        KeystoreSealedFile(context, STORE_KEY).delete() // first: without it the stores can't be read
-        deleteDatabases()
-    }
-
-    private fun deleteDatabases() {
-        val stores = { context.databaseList().filter { it.startsWith(CalendarDatabase.PREFIX) } }
-        stores().forEach { context.deleteDatabase(it) }
-        if (stores().isNotEmpty()) throw IOException("Could not delete the calendar store.")
-    }
 
     private fun message(failure: SignInFailure): Int = when (failure) {
         SignInFailure.OFFLINE -> R.string.signin_failed_offline
@@ -148,9 +135,5 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.NO_KEY -> R.string.signin_failed_no_key
         SignInFailure.OTHER_ACCOUNT -> R.string.signin_failed_other_account
         SignInFailure.STORAGE -> R.string.signin_failed_storage
-    }
-
-    private companion object {
-        const val STORE_KEY = "store_key"
     }
 }

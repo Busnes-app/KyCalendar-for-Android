@@ -10,12 +10,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -26,7 +32,9 @@ import org.kysecurity.calendar.R
 /**
  * The signed-out screen. The sign-in button shows only where [onSignIn] is given: the staging
  * build ([SignInConfig.offered]). Every other build says that sign-in comes later. [revoked] says
- * why the person is signed out, and [untold] that the server may still accept the ended sign-in. Try demo always works offline.
+ * why the person is signed out, and [untold] that the server may still accept the ended sign-in.
+ * [onRemoveAll] is given while calendars are left that no sign-in owns; it runs only once the person has
+ * confirmed. Try demo always works offline.
  */
 @Composable
 fun SignInScreen(
@@ -34,6 +42,7 @@ fun SignInScreen(
     onOpenUrl: (String) -> Unit,
     revoked: Boolean = false,
     untold: Boolean = false,
+    onRemoveAll: (() -> Unit)? = null,
     onSignIn: (() -> Unit)? = null,
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -61,7 +70,7 @@ fun SignInScreen(
                 }
                 if (untold) {
                     Text(
-                        stringResource(R.string.signin_untold, stringResource(R.string.account_brand_name)),
+                        stringResource(if (onRemoveAll == null) R.string.signin_untold else R.string.signin_untold_kept, stringResource(R.string.account_brand_name)),
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                     )
@@ -81,9 +90,34 @@ fun SignInScreen(
                 OutlinedButton(onClick = onTryDemo, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.signin_try_demo))
                 }
+                if (onRemoveAll != null) Leftovers(onRemoveAll)
             }
             LegalFooter(onOpenUrl)
         }
+    }
+}
+
+@Composable
+private fun Leftovers(onRemoveAll: () -> Unit) {
+    var asking by rememberSaveable { mutableStateOf(false) }
+    Text(
+        stringResource(R.string.signin_leftovers),
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+    )
+    TextButton(onClick = { asking = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(stringResource(R.string.remove_all), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.remove_all_title)) },
+            text = { Text(stringResource(R.string.remove_all_body)) },
+            confirmButton = {
+                TextButton(onClick = { asking = false; onRemoveAll() }) { Text(stringResource(R.string.remove_all_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
     }
 }
 

@@ -17,6 +17,7 @@ import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.core.sync.Verdict
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -77,5 +78,5 @@ class SyncSchedulingTest {
         loop.cancel()
     }
 
-    private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { true }, { _, _ -> null }, { true }), it) }
+    private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { Verdict.Good }, { _, _ -> null }, { true }), it) }
 }

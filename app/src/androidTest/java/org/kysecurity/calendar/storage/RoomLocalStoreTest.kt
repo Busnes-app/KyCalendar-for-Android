@@ -84,7 +84,7 @@ class RoomLocalStoreTest {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val name = CalendarDatabase.PREFIX + "seal-test"
         context.deleteDatabase("$name.db")
-        val key = KeystoreSealedFile(context, "store_key_test", "account")
+        val key = KeystoreSealedFile(context, "store_key_test")
         key.delete()
         val onDisk = CalendarDatabase.open(context, "seal-test")
         try {
@@ -97,9 +97,8 @@ class RoomLocalStoreTest {
             val files = context.getDatabasePath("$name.db").parentFile!!.listFiles { f -> f.name.startsWith(name) }!!
             assertTrue("the write isn't on disk", files.sumOf { it.length() } > 0 && files.any { "cal" in it.readBytes().toString(Charsets.ISO_8859_1) })
             for (f in files) assertFalse(f.name, "MARK" in f.readBytes().toString(Charsets.ISO_8859_1))
-            // The key reads back, for this account only.
+            // The key reads back.
             assertEquals("MARK-uid", RoomLocalStore(onDisk.dao(), RowSeal.load(key) { error("cleared") }).get("cal", "MARK-name")!!.obj.uid)
-            assertTrue(runCatching { KeystoreSealedFile(context, "store_key_test", "other").read() }.isFailure)
         } finally {
             onDisk.close()
             context.deleteDatabase("$name.db")
@@ -146,8 +145,7 @@ class RoomLocalStoreTest {
         assertEquals("t1", store.syncToken("cal"))
         store.putServed(obj("a", "e1"))
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
-        store.clearCalendar("cal")
-        store.setSyncToken("cal", null)
+        store.clearCalendar("cal") // the token goes with the rows
         assertNull(store.syncToken("cal"))
         assertNull(store.get("cal", "a"))
         assertTrue(store.get("other", "x") != null)

@@ -1,0 +1,132 @@
+package org.kysecurity.calendar.core.sync
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotSame
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.session.Generation
+import org.kysecurity.calendar.core.session.HostedSession
+import org.kysecurity.calendar.core.session.MemoryFile
+import org.kysecurity.calendar.core.session.MemoryMark
+import org.kysecurity.calendar.core.session.PhoneTime
+import org.kysecurity.calendar.core.session.SessionKeeper
+import org.kysecurity.calendar.core.session.localData
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** The same account signs in again: its calendars sync again, without an app restart. */
+class OpenSyncTest {
+    private val api = FakeApi()
+    private val rows = MemoryStore()
+
+    /** Stores opened and not closed yet. */
+    private val opened = mutableListOf<Long>()
+    @Volatile private var beforeRead: () -> Unit = {}
+    private val keeper = SessionKeeper(
+        "https://calendar.example", MemoryFile(), MemoryMark(), MemoryMark(), MemoryMark(),
+        data = localData(any = { false }, wipeAll = {}) {},
+        logout = { true },
+        generation = Generation(waitMs = 300),
+        tellLimitMs = 300,
+    ) { PhoneTime(1_000, 1_000, 1) }
+
+    @Volatile private var keyReadable = true
+
+    private val sync: OpenSync = OpenSync(keeper) { _, generation ->
+        if (!keyReadable) return@OpenSync null
+        opened += generation
+        var closed = false
+        // As Room does: any use of a closed store throws.
+        val db = object : LocalStore by rows {
+            override fun syncToken(calendar: String): String? {
+                beforeRead()
+                check(!closed) { "the store is closed" }
+                return rows.syncToken(calendar)
+            }
+        }
+        val store = GenerationStore(db, keeper.generation, generation)
+        val checked = keeper.checked(api)
+        OpenSync.Opened(SyncRunner(checked, SyncEngine(checked, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }), store) { store.current }) {
+            closed = true
+            opened -= generation
+        }
+    }
+
+    private fun session(token: String) = HostedSession("https://calendar.example", token, "u1", "o1", "a".repeat(32))
+
+    private fun assertSyncs(times: Int) {
+        assertEquals(SyncRunner.Outcome.Done, sync.runner()!!.run())
+        assertEquals(List(times) { "cal" }, api.pulled, "the pass pulled nothing")
+        assertEquals(1, opened.size, "an old store is still open")
+    }
+
+    @Test
+    fun aSignInCancelledWhileItWasSavedLeavesNoDeadRunnerBehind() {
+        val first = session("t1")
+        keeper.signedIn(first)
+        assertSyncs(1)
+        val old = sync.runner()!!
+        assertSame(old, sync.runner(), "one sign-in has one runner")
+
+        keeper.undo(first)
+        assertNull(sync.runner())
+        assertEquals(SyncRunner.Outcome.SignedOut, old.run())
+
+        keeper.signedIn(session("t2"))
+        assertNotSame(old, sync.runner())
+        assertSyncs(2)
+        assertEquals(SyncRunner.Outcome.SignedOut, old.run(), "the ended sign-in works again")
+    }
+
+    @Test
+    fun aSessionThatExpiredSyncsAgainAfterTheNextSignIn() {
+        keeper.signedIn(session("t1"))
+        assertSyncs(1)
+        val listed = api.calendarList
+        api.calendarList = ApiResult.Failed(401, SessionKeeper.SESSION_EXPIRED)
+        assertEquals(SyncRunner.Outcome.SignedOut, sync.runner()!!.run())
+        assertNull(sync.runner())
+
+        api.calendarList = listed
+        keeper.signedIn(session("t2"))
+        assertSyncs(2)
+    }
+
+    @Test
+    fun aPassStillRunningWhenItsStoreIsClosedEndsAsSignedOut() {
+        val reached = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        val first = session("t1")
+        keeper.signedIn(first)
+        val old = sync.runner()!!
+        beforeRead = {
+            reached.countDown()
+            goOn.await(5, TimeUnit.SECONDS)
+        }
+        var outcome: Result<SyncRunner.Outcome>? = null
+        val pass = thread { outcome = runCatching { old.run() } }
+        assertTrue(reached.await(5, TimeUnit.SECONDS))
+        beforeRead = {}
+
+        keeper.undo(first)
+        keeper.signedIn(session("t2"))
+        assertSyncs(1)
+        goOn.countDown()
+        pass.join(5_000)
+
+        assertEquals(SyncRunner.Outcome.SignedOut, outcome?.getOrThrow())
+        assertSyncs(2)
+    }
+
+    @Test
+    fun aStoreThatCannotBeOpenedIsTriedAgain() {
+        keeper.signedIn(session("t1"))
+        keyReadable = false
+        assertNull(sync.runner())
+        keyReadable = true
+        assertSyncs(1)
+    }
+}
