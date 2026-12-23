@@ -107,10 +107,10 @@ calendar provider.
     restart; the data stays for that account's next sign-in. If that fails too, `hosted_paused`
     (`MarkFile`) makes the older session start paused until the server accepts it. While not even the
     mark can be set, the pass answers `Unreachable`, so it is retried, and every load tries again.
-  - Access pauses 24 hours after the server last accepted the session and returns with the next valid
-    answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
-    after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
-    The three are stored together; if one can't be read, access waits for the server's next answer.
+  - Access pauses when the phone restarts and 24 hours after the server last accepted the session,
+    and returns with the next valid answer. Only `elapsedRealtime` within one start of the phone
+    (`BOOT_COUNT`) counts; the wall clock is stored with them but never decides. If one of the three
+    can't be read, access waits for the server's next answer.
     `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
     `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
     server says nothing else), pauses until the same account signs in again; another account is refused until

@@ -36,8 +36,8 @@ data class PhoneTime(
     /** Since the phone started, asleep or not; nobody can set it. */
     val elapsedMs: Long,
     /**
-     * Counts the phone's starts. Below zero when the phone doesn't say: a number of this process
-     * only, so [elapsedMs] still counts until the app stops and nothing does after that.
+     * Which start of the phone [elapsedMs] counts from. Below zero when the phone doesn't say: a
+     * number of this process only, so [elapsedMs] counts until the app stops.
      */
     val boot: Int,
 ) {
@@ -56,8 +56,6 @@ class SavedSession(
     val expired: Boolean = false,
     /** The server refused the session without saying it is over: nothing is shown until it accepts it again. */
     val refused: Boolean = false,
-    /** The latest wall clock the app has seen: after a restart, an earlier one was set back. */
-    val seenWallMs: Long = confirmed.wallMs,
     /** Names this one sign-in, so that an [EndingMark] can't end a later one. */
     val id: String = newId(),
 ) {
@@ -65,26 +63,21 @@ class SavedSession(
         confirmed: PhoneTime = this.confirmed,
         expired: Boolean = this.expired,
         refused: Boolean = this.refused,
-        seenWallMs: Long = this.seenWallMs,
-    ) = SavedSession(session, confirmed, expired, refused, seenWallMs, id)
+    ) = SavedSession(session, confirmed, expired, refused, id)
 
     /**
-     * Whether the server accepted the session within [limitMs]. Until the phone restarts, setting
-     * its clock changes nothing. After that only the wall clock is left, and one before
-     * [seenWallMs] is refused. Without a boot count on either side nothing can be said: false.
+     * Whether the server accepted the session within [limitMs]. Counted on the clock nobody can
+     * set, which starts again with the phone: after a restart nothing is confirmed until the
+     * server is asked. The wall clock never decides.
      */
     fun confirmedWithin(limitMs: Long, now: PhoneTime): Boolean =
-        when {
-            now.boot == confirmed.boot -> now.elapsedMs - confirmed.elapsedMs in 0..limitMs
-            now.boot < 0 || confirmed.boot < 0 -> false
-            else -> now.wallMs >= seenWallMs && now.wallMs - confirmed.wallMs in 0..limitMs
-        }
+        now.boot == confirmed.boot && now.elapsedMs - confirmed.elapsedMs in 0..limitMs
 
     fun encode(): ByteArray = JSONObject()
         .put("v", 2).put("id", id).put("origin", session.origin).put("token", session.token).put("user_id", session.userId)
         .put("org_id", session.orgId).put("subject", session.subject)
         .put("confirmed_wall_ms", confirmed.wallMs).put("confirmed_elapsed_ms", confirmed.elapsedMs).put("confirmed_boot", confirmed.boot)
-        .put("seen_wall_ms", seenWallMs).put("expired", expired).put("refused", refused)
+        .put("expired", expired).put("refused", refused)
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -97,16 +90,15 @@ class SavedSession(
             val j = JSONObject(String(bytes, Charsets.UTF_8))
             if (j.strictLong("v") != 2L) throw JSONException("unknown session version")
             // The three times belong together: if one is missing, access waits for the server's next answer.
-            val times = runCatching {
-                PhoneTime(j.strictLong("confirmed_wall_ms"), j.strictLong("confirmed_elapsed_ms"), Math.toIntExact(j.strictLong("confirmed_boot"))) to
-                    j.strictLong("seen_wall_ms")
-            }.getOrDefault(PhoneTime.NEVER to 0L)
+            val confirmed = runCatching {
+                PhoneTime(j.strictLong("confirmed_wall_ms"), j.strictLong("confirmed_elapsed_ms"), Math.toIntExact(j.strictLong("confirmed_boot")))
+            }.getOrDefault(PhoneTime.NEVER)
             return SavedSession(
                 HostedSession(
                     j.strictString("origin"), j.strictString("token"), j.strictString("user_id"),
                     j.strictString("org_id"), j.strictString("subject"),
                 ),
-                times.first, j.strictBoolean("expired"), j.strictBoolean("refused"), times.second, j.strictString("id"),
+                confirmed, j.strictBoolean("expired"), j.strictBoolean("refused"), j.strictString("id"),
             )
         }
     }

@@ -87,8 +87,8 @@ enum class SignOut {
  * - **A refusal** in the server's own format, and a revocation the second route didn't confirm,
  *   pause access at once. The token stays in use, so the next answer that accepts it ends the pause.
  *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
- * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
- *   access pauses until it does again ([SavedSession.confirmedWithin]).
+ * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session, or until
+ *   the phone restarts; then access pauses until it does again ([SavedSession.confirmedWithin]).
  * - **A session the server ended** ([SESSION_REVOKED] from both routes, or [SESSION_EXPIRED]) is
  *   only signed out: its token isn't used again and the data waits, hidden, for the same account's
  *   next sign-in. It never deletes.
@@ -209,15 +209,12 @@ class SessionKeeper(
 
     private fun refresh() {
         if (ending) return
-        val now = clock()
-        val before = saved ?: return
-        val s = if (now.wallMs > before.seenWallMs) before.copy(seenWallMs = now.wallMs) else before
-        saved = s
-        if (unsaved) unsaved = !(store(s) || forget()) else if (s.seenWallMs - (stored?.seenWallMs ?: 0) >= WRITE_EVERY_MS) store(s)
+        val s = saved ?: return
+        if (unsaved) unsaved = !(store(s) || forget())
         mutableState.value = when {
             s.expired -> SessionState.Paused(expired = true)
             s.refused -> SessionState.Paused(expired = false, refused = true)
-            !s.confirmedWithin(GRACE_MS, now) -> SessionState.Paused(expired = false)
+            !s.confirmedWithin(GRACE_MS, clock()) -> SessionState.Paused(expired = false)
             else -> SessionState.Active
         }
     }
@@ -334,13 +331,11 @@ class SessionKeeper(
 
     private fun confirmed(used: HostedSession) = ifStill(used) {
         val now = clock()
-        val next = it.copy(confirmed = now, refused = false, seenWallMs = now.wallMs)
+        val next = it.copy(confirmed = now, refused = false)
         saved = next
         unsaved = false // an older copy may open again
-        // Written at most every few minutes, but always after a pause, a restart or a changed clock.
-        val written = stored?.confirmed
-        val recent = written != null && now.boot == written.boot && now.wallMs - written.wallMs in 0..WRITE_EVERY_MS
-        if (it.refused || !recent) store(next)
+        // Written at most every few minutes, but always after a pause or a restart.
+        if (it.refused || stored?.confirmedWithin(WRITE_EVERY_MS, now) != true) store(next)
         refresh()
     }
 

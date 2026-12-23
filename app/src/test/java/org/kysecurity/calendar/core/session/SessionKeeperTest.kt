@@ -273,7 +273,7 @@ class SessionKeeperTest {
     }
 
     @Test
-    fun `setting the clock changes nothing until the phone restarts`() {
+    fun `setting the clock changes nothing`() {
         keeper.signedIn(session())
         for (moved in listOf(-300 * hour, 700 * hour)) {
             now += moved
@@ -286,26 +286,21 @@ class SessionKeeperTest {
     }
 
     @Test
-    fun `an outage goes on counting across a restart in flight mode`() {
+    fun `a restarted phone opens only once the server accepts the session`() {
         keeper.signedIn(session())
-        restartPhone(23 * hour)
-        assertEquals(SessionState.Active, keeper.load(), "paused within 24 hours")
-        pass(hour + 1)
-        assertEquals(SessionState.Paused(expired = false), keeper.load())
-        assertKept("an outage")
-    }
-
-    @Test
-    fun `a clock set back across a restart pauses access until the server answers`() {
-        keeper.signedIn(session())
-        pass(20 * hour)
-        keeper.load() // seen, and written
-        restartPhone(-10 * hour) // still after the last answer
-        assertEquals(SessionState.Paused(expired = false), keeper.load())
-        both(ok)
-        api().calendars()
-        assertEquals(SessionState.Active, keeper.state.value)
-        assertEquals(SessionState.Active, keeper().load(), "the answer wasn't kept")
+        for (away in listOf(60_000L, -10 * hour, 700 * hour)) {
+            restartPhone(away)
+            elapsed = 100 * hour // later than the last answer by this clock too, so only the count tells
+            assertEquals(SessionState.Paused(expired = false), keeper.load(), "away $away")
+            both(503 to "")
+            api().calendars()
+            assertEquals(SessionState.Paused(expired = false), keeper.state.value, "an outage opened it")
+            assertKept("a restart")
+            both(ok)
+            api().calendars()
+            assertEquals(SessionState.Active, keeper.state.value)
+            assertEquals(SessionState.Active, keeper().load(), "the answer wasn't kept")
+        }
     }
 
     @Test
@@ -330,7 +325,7 @@ class SessionKeeperTest {
     fun `a time that can't be read pauses until the server answers`() {
         keeper.signedIn(session())
         val whole = sessionFile.bytes!!.decodeToString()
-        for (field in listOf("confirmed_wall_ms", "confirmed_elapsed_ms", "confirmed_boot", "seen_wall_ms")) {
+        for (field in listOf("confirmed_wall_ms", "confirmed_elapsed_ms", "confirmed_boot")) {
             sessionFile.bytes = org.json.JSONObject(whole).put(field, "x").toString().toByteArray()
             keeper = keeper()
             assertEquals(SessionState.Paused(expired = false), keeper.load(), field)
