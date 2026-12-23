@@ -55,6 +55,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
         account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
+        pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
         data = ::wipeStores,
         logout = { ending.logout(it) },
         clock = ::phoneTime,

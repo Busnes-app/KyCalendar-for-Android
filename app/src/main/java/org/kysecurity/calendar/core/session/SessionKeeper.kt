@@ -111,6 +111,8 @@ class SessionKeeper(
     private val endingMark: DurableMark,
     /** Names the signed-in account's store ([HostedSession.storeId]) without needing the session. */
     private val account: DurableMark,
+    /** Set when a pause could be neither saved nor its older session removed: that one starts paused. */
+    private val pausedMark: DurableMark,
     private val data: LocalData,
     private val logout: (token: String) -> Boolean,
     val generation: Generation = Generation(),
@@ -184,7 +186,8 @@ class SessionKeeper(
                 mutableState.value = SessionState.Unreadable
             }
             else -> {
-                saved = found
+                unsaved = found != null && pausedMark.read() != null
+                saved = if (unsaved) found?.copy(refused = true) else found
                 stored = found
                 ending = false
                 if (found == null) mutableState.value = SessionState.SignedOut() else refresh()
@@ -222,15 +225,23 @@ class SessionKeeper(
     /** Best effort: losing the latest write only pauses access sooner. A pause needs more, see [pause]. */
     private fun store(s: SavedSession): Boolean {
         val written = runCatching { sessionFile.write(s.encode()) }.isSuccess
-        if (written) stored = s
+        if (written) {
+            stored = s
+            runCatching { pausedMark.clear() } // one that stays only asks the server first
+        }
         return written
     }
 
-    /** Takes the session off the disk; the next start then needs a sign-in, and the data stays. */
+    /**
+     * Takes the session off the disk; the next start then needs a sign-in, and the data stays. If
+     * it won't go, it is marked to start paused.
+     */
     private fun forget(): Boolean {
-        val gone = runCatching { sessionFile.delete() }.isSuccess
-        if (gone) stored = null
-        return gone
+        if (runCatching { sessionFile.delete() }.isSuccess) {
+            stored = null
+            return true
+        }
+        return runCatching { pausedMark.set("paused") }.isSuccess
     }
 
     /**
@@ -253,6 +264,7 @@ class SessionKeeper(
             saved = next
             stored = next
             unsaved = false
+            runCatching { pausedMark.clear() }
             refresh()
             before?.takeIf { !it.expired }
         }
@@ -400,6 +412,7 @@ class SessionKeeper(
             if (!recorded) record(ended)
             data.wipe(ended.storeId)
             sessionFile.delete()
+            pausedMark.clear()
             account.clear()
             endingMark.clear()
             saved = null
@@ -416,12 +429,12 @@ class SessionKeeper(
 
     /**
      * Puts a revocation's mark on disk, or throws. If that fails, the stored session is closed
-     * first, paused or removed, so that a restart doesn't open it: paused, the server confirms the
+     * first, paused, removed or marked, so that a restart doesn't open it: paused, the server confirms the
      * revocation again. Removing it needs no room and may make some, so the mark is tried once more.
      */
     private fun record(mark: EndingMark) {
         if (runCatching { endingMark.set(mark.toString()) }.isFailure) {
-            if (saved?.let { store(it.copy(refused = true)) } != true) sessionFile.delete()
+            if (saved?.let { store(it.copy(refused = true)) } != true) forget()
             endingMark.set(mark.toString())
         }
         recorded = true

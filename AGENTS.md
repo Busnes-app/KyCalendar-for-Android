@@ -104,8 +104,9 @@ calendar provider.
     route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
     use and the next accepting answer ends the pause. Any other `401` is an outage.
   - A pause that can't be saved deletes the session file, so an older copy never opens after a
-    restart; the data stays for that account's next sign-in. If that fails too, the pass answers
-    `Unreachable`, so it is retried, and every load tries both again until one holds.
+    restart; the data stays for that account's next sign-in. If that fails too, `hosted_paused`
+    (`MarkFile`) makes the older session start paused until the server accepts it. While not even the
+    mark can be set, the pass answers `Unreachable`, so it is retried, and every load tries again.
   - Access pauses 24 hours after the server last accepted the session and returns with the next valid
     answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
     after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.

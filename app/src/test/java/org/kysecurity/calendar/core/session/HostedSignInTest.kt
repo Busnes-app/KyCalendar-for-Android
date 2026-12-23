@@ -165,7 +165,7 @@ class HostedSignInTest {
     private val sessionFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), MemoryMark(), MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }

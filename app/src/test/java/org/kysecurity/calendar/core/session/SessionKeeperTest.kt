@@ -28,6 +28,7 @@ class SessionKeeperTest {
     private val sessionFile = MemoryFile()
     private val endingMark = MemoryMark()
     private val account = MemoryMark()
+    private val pausedMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
     private val wiped = mutableListOf<String?>()
@@ -52,7 +53,7 @@ class SessionKeeperTest {
     private val http = HttpSyncApi.clientBuilder().build()
 
     private fun keeper() = SessionKeeper(
-        ORIGIN, sessionFile, endingMark, account,
+        ORIGIN, sessionFile, endingMark, account, pausedMark,
         data = { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
@@ -403,7 +404,7 @@ class SessionKeeperTest {
         val asking = CountDownLatch(1)
         val release = CountDownLatch(1)
         keeper = SessionKeeper(
-            ORIGIN, sessionFile, endingMark, account, { data = null },
+            ORIGIN, sessionFile, endingMark, account, pausedMark, { data = null },
             { loggedOut += it; asking.countDown(); release.await(20, TimeUnit.SECONDS) }, tellLimitMs = 20_000,
         ) { PhoneTime(now, elapsed, boot) }
         keeper.signedIn(session())
@@ -667,16 +668,29 @@ class SessionKeeperTest {
             keeper.signedIn(session())
             sessionFile.writeFails = true
             sessionFile.deleteFails = true
+            pausedMark.setFails = true
             both(answer)
             assertEquals(ApiResult.Unreachable, api().calendars(), "$answer: the pass doesn't come back for it")
             assertTrue(keeper.state.value is SessionState.Paused)
             assertEquals(ApiResult.Unreachable, api().calendars(), "$answer: a second pass")
-            sessionFile.deleteFails = false
+            // Once a mark can be set, the older session starts paused, also without the server.
+            pausedMark.setFails = false
             keeper.load()
-            assertNull(sessionFile.bytes, "$answer: the old session can still open")
+            both(503 to "")
+            val restarted = keeper()
+            assertEquals(paused, restarted.load(), "$answer: the older session opened after a restart")
+            api(restarted).calendars()
+            assertEquals(paused, restarted.state.value, "$answer: an outage opened it")
+            both(ok)
+            api(restarted).calendars()
+            assertEquals(SessionState.Active, restarted.state.value, "$answer: a valid answer didn't open it")
+            both(answer)
+            sessionFile.deleteFails = false
             sessionFile.writeFails = false
+            keeper = keeper() // room again: the pause is saved with the next start
             keeper.load()
             assertTrue(keeper().load() is SessionState.Paused, "$answer")
+            assertNull(pausedMark.text, "$answer: the mark outlived the saved pause")
             assertTrue(api().calendars() is ApiResult.Failed, "$answer: still counted as unsaved")
             assertEquals("synced", data)
         }
@@ -705,7 +719,7 @@ class SessionKeeperTest {
                 override fun delete() = step().also { file.delete() }.also { step() }
             }
             fun new(files: SealedFile, mark: DurableMark, name: DurableMark) =
-                SessionKeeper(ORIGIN, files, mark, name, { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
+                SessionKeeper(ORIGIN, files, mark, name, MemoryMark(), { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
             val dying = new(files, stepping(mark), stepping(name))
             dying.signedIn(session())
             left = step

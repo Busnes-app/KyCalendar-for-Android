@@ -184,7 +184,7 @@ class SyncRunnerTest {
             override fun getObject(calendar: String, name: String) = api.getObject(calendar, name).also { generation.raise(); pulls++ }
         }
         serveA()
-        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { true }, { _, _ -> null }, { true }), guarded) { guarded.current }
+        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded) { guarded.current }
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls)
         assertTrue(store.rows.isEmpty() && store.tokens.isEmpty(), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
