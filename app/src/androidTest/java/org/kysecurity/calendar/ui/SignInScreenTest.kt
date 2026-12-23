@@ -45,4 +45,19 @@ class SignInScreenTest {
         assertEquals(1, removed)
         offer.assertDoesNotExist()
     }
+
+    @Test
+    fun aStoreThatDoesNotOpenIsExplainedAndNothingIsRemovedUntilSigningOut() {
+        var unopenable by mutableStateOf(false)
+        var signedOut = 0
+        compose.setContent {
+            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) { SignedInScreen(unopenable) { signedOut++ } }
+        }
+        compose.onNodeWithText(text(R.string.store_unopenable)).assertDoesNotExist()
+        unopenable = true
+        compose.onNodeWithText(text(R.string.store_unopenable)).assertExists()
+        assertEquals(0, signedOut)
+        compose.onNodeWithText(text(R.string.action_sign_out)).performScrollTo().performClick()
+        assertEquals(1, signedOut)
+    }
 }

@@ -1,8 +1,10 @@
 package org.kysecurity.calendar
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import kotlinx.coroutines.flow.StateFlow
 import org.kysecurity.calendar.core.keyring.AllowedBrowser
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
@@ -23,14 +25,13 @@ import org.kysecurity.calendar.core.sync.SyncRunner
 import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
+import org.kysecurity.calendar.storage.AccountStores
 import org.kysecurity.calendar.storage.CalendarDatabase
 import org.kysecurity.calendar.storage.KeystoreSealedFile
 import org.kysecurity.calendar.storage.MarkFile
 import org.kysecurity.calendar.storage.RoomLocalStore
-import org.kysecurity.calendar.storage.syncDirectory
 import org.kysecurity.calendar.sync.SyncScheduling
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -46,6 +47,8 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** For the sign-out alone: its request is over when [SessionKeeper] stops waiting for it. */
     private val ending by lazy { AuthApi(origin, client.newBuilder().callTimeout(SessionKeeper.TELL_LIMIT_MS, TimeUnit.MILLISECONDS).build()) }
 
+    private val stores = AccountStores(context)
+
     val keeper = SessionKeeper(
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
@@ -53,9 +56,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
         pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
         data = object : LocalData {
-            override fun wipe(storeId: String) = delete(CalendarDatabase.PREFIX + storeId)
-            override fun any() = stores(CalendarDatabase.PREFIX).isNotEmpty()
-            override fun wipeAll() = delete(CalendarDatabase.PREFIX)
+            override fun wipe(storeId: String) = openSync.whileClosed { stores.delete(storeId) }
+            override fun any() = stores.any()
+            override fun wipeAll() = openSync.whileClosed { stores.deleteAll() }
         },
         logout = { ending.logout(it) },
         clock = ::phoneTime,
@@ -86,9 +89,21 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
      */
     fun syncRunner(): SyncRunner? = openSync.runner()
 
-    private val openSync: OpenSync = OpenSync(keeper) { storeId, generation ->
-        val db = CalendarDatabase.open(context, storeId)
-        val store = GenerationStore(RoomLocalStore(db.dao()), keeper.generation, generation)
+    /** A sign-in that requests may use is here, whether or not its store opens. */
+    fun signedIn(): Boolean = keeper.current() != null
+
+    /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
+    val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
+
+    private val openSync: OpenSync = OpenSync(
+        keeper,
+        clock = SystemClock::elapsedRealtime,
+        // With no database here it's the new key that couldn't be stored, and signing out mends nothing.
+        telling = { stores.any() && !context.getSystemService(KeyguardManager::class.java).isDeviceLocked },
+    ) { storeId, generation ->
+        val seal = stores.seal(storeId) ?: return@OpenSync null
+        val db = CalendarDatabase.open(context, storeId) ?: return@OpenSync null
+        val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
         val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
         OpenSync.Opened(SyncRunner(api, engine, store) { store.current }, db::close)
@@ -122,16 +137,6 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         System.currentTimeMillis(), SystemClock.elapsedRealtime(),
         runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(unknownBoot),
     )
-
-    private fun stores(prefix: String) = context.databaseList().filter { it.startsWith(prefix) }
-
-    private fun delete(prefix: String) = openSync.whileClosed {
-        stores(prefix).forEach { context.deleteDatabase(it) }
-        if (stores(prefix).isNotEmpty()) throw IOException("Could not delete the calendar store.")
-        // On disk before the mark that asks for it goes.
-        context.getDatabasePath(prefix).parentFile?.takeIf { it.isDirectory }?.let(::syncDirectory)
-        Unit
-    }
 
     private fun message(failure: SignInFailure): Int = when (failure) {
         SignInFailure.OFFLINE -> R.string.signin_failed_offline

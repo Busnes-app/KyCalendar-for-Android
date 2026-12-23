@@ -23,7 +23,7 @@ import org.kysecurity.calendar.R
 
 /** Signed in, before this app can open a calendar: says so and offers Sign out. */
 @Composable
-fun SignedInScreen(onSignOut: () -> Unit) {
+fun SignedInScreen(unopenable: Boolean = false, onSignOut: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -32,7 +32,7 @@ fun SignedInScreen(onSignOut: () -> Unit) {
         ) {
             Text(stringResource(R.string.signed_in_title), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
             Text(
-                stringResource(R.string.signed_in_body),
+                stringResource(if (unopenable) R.string.store_unopenable else R.string.signed_in_body),
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

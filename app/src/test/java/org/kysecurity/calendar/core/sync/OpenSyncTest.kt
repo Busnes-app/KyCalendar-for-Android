@@ -1,6 +1,7 @@
 package org.kysecurity.calendar.core.sync
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
@@ -33,7 +34,12 @@ class OpenSyncTest {
         tellLimitMs = 300,
     ) { PhoneTime(1_000, 1_000, 1) }
 
-    private val sync: OpenSync = OpenSync(keeper) { _, generation ->
+    @Volatile private var keyReadable = true
+    private var phoneLocked = false
+    private var now = 5_000L
+
+    private val sync: OpenSync = OpenSync(keeper, clock = { now }, telling = { !phoneLocked }) { _, generation ->
+        if (!keyReadable) return@OpenSync null
         opened += generation
         var closed = false
         // As Room does: any use of a closed store throws.
@@ -116,5 +122,45 @@ class OpenSyncTest {
 
         assertEquals(SyncRunner.Outcome.SignedOut, outcome?.getOrThrow())
         assertSyncs(2)
+    }
+
+    @Test
+    fun aStoreThatCannotBeOpenedIsTriedAgain() {
+        keeper.signedIn(session("t1"))
+        keyReadable = false
+        assertNull(sync.runner())
+        keyReadable = true
+        assertSyncs(1)
+    }
+
+    @Test
+    fun onlyAStoreThatKeepsFailingIsReported() {
+        fun failAfter(ms: Long): Boolean {
+            now += ms
+            assertNull(sync.runner())
+            return sync.unopenable.value
+        }
+        val first = session("t1")
+        keeper.signedIn(first)
+        keyReadable = false
+        phoneLocked = true
+        assertFalse(failAfter(0) || failAfter(60_000), "a locked phone was reported")
+        phoneLocked = false
+        assertFalse(failAfter(60_000), "one failure was reported")
+        assertFalse(failAfter(10), "two failures in one moment were reported")
+        assertTrue(failAfter(60_000))
+
+        keyReadable = true
+        assertSyncs(1)
+        assertFalse(sync.unopenable.value, "it opens, and is still reported")
+
+        keeper.undo(first)
+        val second = session("t2")
+        keeper.signedIn(second)
+        keyReadable = false
+        assertFalse(failAfter(0))
+        assertTrue(failAfter(60_000))
+        keeper.undo(second)
+        assertFalse(failAfter(0), "reported while signed out")
     }
 }

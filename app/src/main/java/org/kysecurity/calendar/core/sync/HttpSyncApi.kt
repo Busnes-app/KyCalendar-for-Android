@@ -111,12 +111,20 @@ class HttpSyncApi(
             )
         }
 
+    override fun names(calendar: String, after: String?): ApiResult<NamesPage> =
+        call("GET", listOf("calendars", calendar, "objects"), query = listOfNotNull(after?.let { "after" to it })) { body ->
+            val j = JSONObject(body)
+            NamesPage(j.getJSONArray("names").strings().onEach(::requireName), j.strictBoolean("has_more"))
+        }
+
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
         call("GET", listOf("calendars", calendar, "objects", name)) { body ->
             val j = JSONObject(body)
             ServerObject(
                 calendar, j.sameName(name), j.etag(), j.strictLong("parts_version"),
-                j.strictString("skeleton"), j.bytes("sealed"),
+                j.strictString("skeleton"),
+                // The server leaves the field out for an object that has a skeleton only.
+                sealed = if (j.has("sealed")) j.bytes("sealed") else ByteArray(0),
                 uid = j.strictString("uid").ifEmpty { throw JSONException("uid is empty") },
                 component = j.strictString("component").ifEmpty { throw JSONException("component is empty") },
                 workerKeys = if (j.has("worker_keys")) WorkerKeyJson.parse(j.getJSONArray("worker_keys")) else emptyList(),

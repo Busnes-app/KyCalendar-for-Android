@@ -5,8 +5,10 @@ package org.kysecurity.calendar.core.sync
  *
  * - **Keys** ([pullKeys]) are read like rows, locked or not, and stored as served.
  * - **Pull** works whether or not the phone is locked: it only reads, storing rows exactly as
- *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
- *   starts the feed again.
+ *   served and unverified. The sync token moves only once every change on a page is applied. A
+ *   `410 sync_token_expired` starts again. The feed only reaches back so far, so a start without a
+ *   usable token reads every object the server lists ([startOver], [restore]). The stored rows stay
+ *   meanwhile; what the server no longer has goes only once the feed was read to its end as well.
  * - **Verify** runs only while unlocked, and only on calendars whose keys were all read after their
  *   rows ([pullKeys]). A row that fails with its keys present goes to quarantine and is never shown
  *   or sent back. A row whose key version isn't here ([Verdict.KeyMissing]) stays unverified and
@@ -64,13 +66,15 @@ class SyncEngine(
     }
 
     /**
-     * Pulls every page of [calendar]'s change feed. False when the server can't be reached, or
-     * promises more changes behind a token it already gave: following that would never end.
+     * Pulls every page of [calendar]'s change feed. False when the server can't be reached, or keeps
+     * promising more changes: behind a token it already gave, or for [MAX_PAGES] pages.
      */
     fun pull(calendar: String): Boolean {
+        if (store.syncToken(calendar) == null && !startOver(calendar)) return false
+        if (!restore(calendar)) return false
         var restarted = false
         val seen = mutableSetOf(store.syncToken(calendar))
-        while (true) {
+        repeat(MAX_PAGES) {
             when (val page = api.changes(calendar, store.syncToken(calendar))) {
                 is ApiResult.Ok -> {
                     for (change in page.value.changes) {
@@ -78,38 +82,116 @@ class SyncEngine(
                             store.delete(calendar, change.name)
                             continue
                         }
-                        when (val obj = api.getObject(calendar, change.name)) {
-                            is ApiResult.Ok -> if (!store.isQuarantined(calendar, obj.value.name, obj.value.etag)) store.putServed(obj.value)
-                            // Gone since the feed listed it. Any other failure stops the pull before the
-                            // token moves, so the feed delivers this change again next time.
-                            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, change.name) else return false
-                            ApiResult.Unreachable -> return false
-                        }
+                        // A failure stops the pull before the token moves, so the feed delivers this
+                        // change again next time.
+                        if (!fetch(calendar, change.name)) return false
                     }
                     store.setSyncToken(calendar, page.value.syncToken)
-                    if (!page.value.hasMore) return true
+                    if (!page.value.hasMore) {
+                        // Only now: an object the list missed, as it changed meanwhile, came with the feed.
+                        if (store.restoring(calendar)) store.restored(calendar)
+                        return true
+                    }
                     if (!seen.add(page.value.syncToken)) return false
                 }
                 is ApiResult.Failed -> {
-                    if (page.status == 410 && !restarted) {
-                        // The feed can't continue from our token: start it again from nothing.
-                        store.clearCalendar(calendar)
-                        seen.clear()
-                        restarted = true
-                        continue
-                    }
-                    return false
+                    // The feed can't continue from our token.
+                    if (page.status != 410 || restarted) return false
+                    if (!startOver(calendar) || !restore(calendar)) return false
+                    seen.clear()
+                    restarted = true
                 }
                 ApiResult.Unreachable -> return false
             }
         }
+        return false
+    }
+
+    /**
+     * Finds the feed's newest token, applying nothing, and marks every stored row for [restore] to
+     * read again. The feed goes on from that token afterwards, so a change made meanwhile isn't
+     * missed. Until the token is known, nothing stored changes.
+     */
+    private fun startOver(calendar: String): Boolean {
+        val seen = mutableSetOf<String>()
+        var token: String? = null
+        repeat(MAX_PAGES) {
+            val page = (api.changes(calendar, token) as? ApiResult.Ok ?: return false).value
+            if (!page.hasMore) {
+                store.startOver(calendar, page.syncToken)
+                return true
+            }
+            if (!seen.add(page.syncToken)) return false
+            token = page.syncToken
+        }
+        return false
+    }
+
+    /** Stores one object as served, or deletes one that is gone. False when it couldn't be read. */
+    private fun fetch(calendar: String, name: String): Boolean {
+        when (val obj = api.getObject(calendar, name)) {
+            // The older row that stays for a quarantined version is no leftover to delete.
+            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) store.markCurrent(calendar, name) else store.putServed(obj.value)
+            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, name) else return false
+            ApiResult.Unreachable -> return false
+        }
+        return true
+    }
+
+    /**
+     * After [startOver], or with a damaged row: reads every object the server lists whose row is
+     * missing, damaged or marked. A row read is no longer marked, so a run cut short goes on where it
+     * stopped. Rows not listed are marked, not deleted: the list comes in pages, and an object renamed
+     * between two of them is in neither. [pull] deletes what is still marked at the feed's end.
+     */
+    private fun restore(calendar: String): Boolean {
+        store.checkRows(calendar)
+        if (!store.restoring(calendar)) return true
+        val names = names(calendar) ?: return false
+        store.markUnlisted(calendar, names)
+        for (name in names) {
+            val row = store.get(calendar, name)
+            if (row != null && !row.stale) continue
+            val served = when (val obj = api.getObject(calendar, name)) {
+                is ApiResult.Ok -> obj.value
+                is ApiResult.Failed -> if (obj.status == 404) null else return false
+                ApiResult.Unreachable -> return false
+            }
+            when {
+                served == null -> store.delete(calendar, name)
+                store.isQuarantined(calendar, name, served.etag) ->
+                    // A damaged row has nothing to be replaced with; a good older one stays, as in the feed.
+                    if (row == null) store.delete(calendar, name) else store.markCurrent(calendar, name)
+                // Unchanged and verified: it stays in sight.
+                row != null && row.verified && row.obj.etag == served.etag -> store.markCurrent(calendar, name)
+                else -> store.putServed(served)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Every name the server lists. Null when a page can't be read, or when the list doesn't end: a
+     * name given twice, more promised behind an empty page, or over [MAX_NAMES] or [MAX_PAGES]. The
+     * order isn't checked: it is the server's database's own, not that of the characters.
+     */
+    private fun names(calendar: String): Set<String>? {
+        val names = mutableSetOf<String>()
+        var after: String? = null
+        repeat(MAX_PAGES) {
+            val page = (api.names(calendar, after) as? ApiResult.Ok ?: return null).value
+            if (!page.names.all(names::add) || names.size > MAX_NAMES) return null
+            if (!page.hasMore) return names
+            after = page.names.lastOrNull() ?: return null
+        }
+        return null
     }
 
     /**
      * Verifies the stored rows of [calendars] while unlocked; returns how many were quarantined.
      * Only for [KeyPull.ready] calendars, read after the rows: quarantine is for good. A row without
      * a UID was stored by the first store version and lacks what opening needs, so it can't be judged
-     * either: it waits, hidden, until the feed delivers it again.
+     * either: it waits, hidden, until it is read again.
      */
     fun verifyPending(calendars: Set<String>): Int {
         if (!lock.unlocked()) return 0
@@ -245,6 +327,12 @@ class SyncEngine(
 
         /** The most records the Go core accepts in one chain. */
         const val MAX_CHAIN = 1024
+
+        /** The most pages followed in one go: far more than a calendar fills. */
+        const val MAX_PAGES = 2_048
+
+        /** The most objects read for one calendar: five times what the server lets an account have. */
+        const val MAX_NAMES = 100_000
 
         /** Conflicts in a row on one op before a push gives up on it for now. */
         const val MAX_REBASES = 3

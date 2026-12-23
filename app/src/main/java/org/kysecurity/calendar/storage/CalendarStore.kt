@@ -1,7 +1,6 @@
 package org.kysecurity.calendar.storage
 
 import android.content.Context
-import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -11,40 +10,45 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
-import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import org.json.JSONArray
+import org.json.JSONObject
 import org.kysecurity.calendar.core.sync.CalendarWrap
 import org.kysecurity.calendar.core.sync.ChainKind
 import org.kysecurity.calendar.core.sync.ChainRecord
 import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.OutboxOp
 import org.kysecurity.calendar.core.sync.PinSeal
+import org.kysecurity.calendar.core.sync.RowSeal
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.StoredObject
 import org.kysecurity.calendar.core.sync.WorkerKeyJson
 import org.kysecurity.calendar.core.sync.strings
+import java.security.GeneralSecurityException
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The offline store (design §5.2): Room on SQLite in credential-encrypted storage. Rows keep the
- * server's bytes as served (the readable skeleton and the sealed parts) with a `verified` flag;
- * nothing opened is ever written here. Quarantined rows live in their own table, never shown and
- * never sent back.
+ * server's bytes as served with a `verified` flag; nothing opened is ever written here. What the
+ * server serves readable about an event goes in sealed ([RowSeal]) as [details], and [nameId]
+ * stands in for its name. Quarantined rows live in their own table, never shown and never sent back.
  */
-@Entity(tableName = "objects", primaryKeys = ["calendar", "name"])
+@Entity(tableName = "objects", primaryKeys = ["calendar", "nameId"])
 data class ObjectRow(
     val calendar: String,
-    val name: String,
+    val nameId: String,
     val etag: String,
     val partsVersion: Long,
-    val skeleton: String,
+    /** Name, skeleton, UID, component and worker keys, sealed for this calendar, name and ETag. */
+    val details: ByteArray,
     val sealed: ByteArray,
     val verified: Boolean,
-    @ColumnInfo(defaultValue = "") val uid: String,
-    @ColumnInfo(defaultValue = "") val component: String,
-    /** [WorkerKeyJson]: keys as wrapped by the server, never opened ones. */
-    @ColumnInfo(defaultValue = "[]") val workerKeys: String,
+    /** Stored before the feed had to start over, and not read again since. */
+    val stale: Boolean = false,
 )
 
 /** A calendar as last listed. [listed] is false once the server's list leaves it out. */
@@ -86,21 +90,24 @@ data class WrapRow(
     val former: Boolean,
 )
 
-@Entity(tableName = "quarantine", primaryKeys = ["calendar", "name", "etag"])
-data class QuarantineRow(val calendar: String, val name: String, val etag: String)
+@Entity(tableName = "quarantine", primaryKeys = ["calendar", "nameId", "etag"])
+data class QuarantineRow(val calendar: String, val nameId: String, val etag: String)
 
 @Entity(tableName = "outbox", primaryKeys = ["seq"])
 data class OutboxRow(
     val seq: Long,
     val calendar: String,
-    val name: String,
-    val kind: String,
-    val ifMatch: String?,
-    val body: ByteArray?,
+    /** Name, kind, condition and body, sealed for this calendar and [seq]. */
+    val details: ByteArray,
 )
 
 @Entity(tableName = "sync_state", primaryKeys = ["calendar"])
-data class SyncStateRow(val calendar: String, val token: String)
+data class SyncStateRow(
+    val calendar: String,
+    val token: String,
+    /** The server's objects have to be read again before the feed goes on from [token], or a row didn't open. */
+    val restoring: Boolean = false,
+)
 
 @Dao
 interface CalendarDao {
@@ -140,30 +147,64 @@ interface CalendarDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putToken(row: SyncStateRow)
 
-    @Query("DELETE FROM sync_state WHERE calendar = :calendar")
-    fun dropToken(calendar: String)
+    @Query("SELECT COUNT(*) FROM sync_state WHERE calendar = :calendar AND restoring")
+    fun restoring(calendar: String): Int
+
+    @Query("UPDATE sync_state SET restoring = :restoring WHERE calendar = :calendar")
+    fun setRestoring(calendar: String, restoring: Boolean)
+
+    @Transaction
+    fun setToken(calendar: String, token: String) = putToken(SyncStateRow(calendar, token, restoring(calendar) > 0))
+
+    @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar")
+    fun markAllStale(calendar: String)
+
+    @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar AND nameId = :nameId")
+    fun markStale(calendar: String, nameId: String)
+
+    @Query("DELETE FROM objects WHERE calendar = :calendar AND stale")
+    fun deleteStale(calendar: String)
+
+    @Query("UPDATE objects SET stale = 0 WHERE calendar = :calendar AND nameId = :nameId")
+    fun markCurrent(calendar: String, nameId: String)
+
+    /** Both or neither: the new token with rows still counted as current would hide what they missed. */
+    @Transaction
+    fun startOver(row: SyncStateRow) {
+        markAllStale(row.calendar)
+        putToken(row)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putObject(row: ObjectRow)
 
-    @Query("DELETE FROM objects WHERE calendar = :calendar AND name = :name")
-    fun deleteObject(calendar: String, name: String)
+    @Query("DELETE FROM objects WHERE calendar = :calendar AND nameId = :nameId")
+    fun deleteObject(calendar: String, nameId: String)
 
-    @Query("DELETE FROM objects WHERE calendar = :calendar AND name = :name AND etag = :etag")
-    fun deleteVersion(calendar: String, name: String, etag: String)
+    @Query("DELETE FROM objects WHERE calendar = :calendar AND nameId = :nameId AND etag = :etag")
+    fun deleteVersion(calendar: String, nameId: String, etag: String)
 
-    @Query("DELETE FROM objects WHERE calendar = :calendar")
-    fun clearObjects(calendar: String)
+    @Query("SELECT * FROM objects WHERE calendar = :calendar AND nameId = :nameId")
+    fun objectRow(calendar: String, nameId: String): ObjectRow?
 
-    /** Both or neither: rows gone with the old token kept would never be delivered again. */
+    /** Without the sealed bytes, which [ObjectRow.details] doesn't need to open. */
+    @Query("SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified, stale FROM objects WHERE calendar = :calendar")
+    fun detailRows(calendar: String): List<ObjectRow>
+
+    @Query("SELECT nameId FROM objects WHERE calendar = :calendar")
+    fun nameIds(calendar: String): List<String>
+
     @Transaction
-    fun clearCalendar(calendar: String) {
-        clearObjects(calendar)
-        dropToken(calendar)
+    fun markUnlisted(calendar: String, nameIds: Set<String>) {
+        for (id in nameIds(calendar)) if (id !in nameIds) markStale(calendar, id)
+        setRestoring(calendar, true)
     }
 
-    @Query("SELECT * FROM objects WHERE calendar = :calendar AND name = :name")
-    fun objectRow(calendar: String, name: String): ObjectRow?
+    @Transaction
+    fun restored(calendar: String) {
+        deleteStale(calendar)
+        setRestoring(calendar, false)
+    }
 
     @Query("SELECT * FROM objects WHERE NOT verified")
     fun unverified(): List<ObjectRow>
@@ -171,14 +212,14 @@ interface CalendarDao {
     @Query("SELECT * FROM objects WHERE calendar = :calendar AND verified")
     fun verified(calendar: String): List<ObjectRow>
 
-    @Query("UPDATE objects SET verified = 1 WHERE calendar = :calendar AND name = :name AND etag = :etag")
-    fun markVerified(calendar: String, name: String, etag: String)
+    @Query("UPDATE objects SET verified = 1 WHERE calendar = :calendar AND nameId = :nameId AND etag = :etag")
+    fun markVerified(calendar: String, nameId: String, etag: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putQuarantine(row: QuarantineRow)
 
-    @Query("SELECT COUNT(*) FROM quarantine WHERE calendar = :calendar AND name = :name AND etag = :etag")
-    fun quarantined(calendar: String, name: String, etag: String): Int
+    @Query("SELECT COUNT(*) FROM quarantine WHERE calendar = :calendar AND nameId = :nameId AND etag = :etag")
+    fun quarantined(calendar: String, nameId: String, etag: String): Int
 
     @Query("SELECT COALESCE(MAX(seq), 0) FROM outbox")
     fun maxSeq(): Long
@@ -198,40 +239,16 @@ interface CalendarDao {
     @Transaction
     fun quarantine(obj: ObjectRow) {
         // Only the version that failed: a newer one stored since stays, to be verified itself.
-        deleteVersion(obj.calendar, obj.name, obj.etag)
-        putQuarantine(QuarantineRow(obj.calendar, obj.name, obj.etag))
+        deleteVersion(obj.calendar, obj.nameId, obj.etag)
+        putQuarantine(QuarantineRow(obj.calendar, obj.nameId, obj.etag))
     }
 
     @Transaction
-    fun enqueue(calendar: String, name: String, kind: String, ifMatch: String?, body: ByteArray?): Long {
+    fun enqueue(calendar: String, details: (seq: Long) -> ByteArray): Long {
         val seq = maxSeq() + 1
-        insertOp(OutboxRow(seq, calendar, name, kind, ifMatch, body))
+        insertOp(OutboxRow(seq, calendar, details(seq)))
         return seq
     }
-}
-
-/**
- * v1 to v2: what opening needs. Nothing is dropped: rows and queued writes stay. A v1 row lacks its
- * UID, component and worker keys, so it can't be opened: it goes back to unverified, and the sync
- * tokens are cleared so that each feed starts again and delivers the row in full.
- */
-val MIGRATION_1_2_SQL = listOf(
-    "ALTER TABLE `objects` ADD COLUMN `uid` TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE `objects` ADD COLUMN `component` TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE `objects` ADD COLUMN `workerKeys` TEXT NOT NULL DEFAULT '[]'",
-    "UPDATE `objects` SET `verified` = 0",
-    "DELETE FROM `sync_state`",
-    "CREATE TABLE IF NOT EXISTS `calendars` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `role` TEXT NOT NULL, `color` TEXT NOT NULL, " +
-        "`components` TEXT NOT NULL, `sealedMetadata` BLOB, `rotateRequired` INTEGER NOT NULL, `subscribed` INTEGER NOT NULL, " +
-        "`archived` INTEGER NOT NULL, `listed` INTEGER NOT NULL, PRIMARY KEY(`id`))",
-    "CREATE TABLE IF NOT EXISTS `chains` (`calendar` TEXT NOT NULL, `kind` TEXT NOT NULL, `seq` INTEGER NOT NULL, " +
-        "`record` BLOB NOT NULL, `sealed` BLOB, `accountKeyVersion` INTEGER, PRIMARY KEY(`calendar`, `kind`, `seq`))",
-    "CREATE TABLE IF NOT EXISTS `wraps` (`calendar` TEXT NOT NULL, `version` INTEGER NOT NULL, `wrapRecord` BLOB NOT NULL, " +
-        "`wrappedSeed` BLOB NOT NULL, `former` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `version`))",
-)
-
-val MIGRATION_1_2 = object : Migration(1, 2) {
-    override fun migrate(db: SupportSQLiteDatabase) = MIGRATION_1_2_SQL.forEach(db::execSQL)
 }
 
 @Database(
@@ -239,7 +256,8 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         ObjectRow::class, QuarantineRow::class, OutboxRow::class, SyncStateRow::class,
         CalendarRow::class, ChainRow::class, WrapRow::class,
     ],
-    version = 2,
+    // No migration from 1 or 2: no release had them, and one could leave readable text in free pages.
+    version = 3,
     exportSchema = true,
 )
 abstract class CalendarDatabase : RoomDatabase() {
@@ -249,16 +267,42 @@ abstract class CalendarDatabase : RoomDatabase() {
         /** Every store's file name starts with this; sign-out deletes them all by it. */
         const val PREFIX = "calendar-"
 
-        /** The store for one signed-in account, in the app's credential-encrypted data directory. */
-        fun open(context: Context, account: String): CalendarDatabase =
-            Room.databaseBuilder(context, CalendarDatabase::class.java, "$PREFIX$account.db")
-                .addMigrations(MIGRATION_1_2)
+        /**
+         * The store for one signed-in account, in the app's credential-encrypted data directory. Room
+         * opens the file at the first use only, so this reads from it. Null when that fails; the file stays.
+         */
+        fun open(context: Context, account: String): CalendarDatabase? {
+            val db = Room.databaseBuilder(context, CalendarDatabase::class.java, "$PREFIX$account.db")
+                .openHelperFactory(::keepingDamaged)
                 .build()
+            return try {
+                db.also { it.dao().calendars() }
+            } catch (_: RuntimeException) {
+                db.close()
+                null
+            }
+        }
+
+        /** Android deletes a database file that it finds damaged. Here only a sign-out deletes one. */
+        private fun keepingDamaged(c: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+            val room = c.callback
+            val keeping = object : SupportSQLiteOpenHelper.Callback(room.version) {
+                override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
+                override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onUpgrade(db, oldVersion, newVersion)
+                override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onDowngrade(db, oldVersion, newVersion)
+                override fun onOpen(db: SupportSQLiteDatabase) = room.onOpen(db)
+                override fun onCorruption(db: SupportSQLiteDatabase) = Unit
+            }
+            return FrameworkSQLiteOpenHelperFactory().create(
+                SupportSQLiteOpenHelper.Configuration(c.context, c.name, keeping, c.useNoBackupDirectory, c.allowDataLossOnRecovery),
+            )
+        }
     }
 }
 
 /** [LocalStore] over Room; every call is one transaction. */
-class RoomLocalStore(private val dao: CalendarDao) : LocalStore {
+class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : LocalStore {
     override fun putCalendars(calendars: List<ServerCalendar>) = dao.putCalendars(
         calendars.map {
             CalendarRow(
@@ -285,28 +329,82 @@ class RoomLocalStore(private val dao: CalendarDao) : LocalStore {
         ChainRecord(r.seq, r.record, r.sealed?.let { PinSeal(it, r.accountKeyVersion!!) })
     }
     override fun syncToken(calendar: String) = dao.token(calendar)
-    override fun setSyncToken(calendar: String, token: String?) {
-        if (token == null) dao.dropToken(calendar) else dao.putToken(SyncStateRow(calendar, token))
-    }
+    override fun setSyncToken(calendar: String, token: String) = dao.setToken(calendar, token)
+    override fun startOver(calendar: String, token: String) = dao.startOver(SyncStateRow(calendar, token, restoring = true))
+    override fun restoring(calendar: String) = dao.restoring(calendar) > 0
+    override fun markCurrent(calendar: String, name: String) = dao.markCurrent(calendar, seal.nameId(calendar, name))
+    override fun restored(calendar: String) = dao.restored(calendar)
+    override fun markUnlisted(calendar: String, names: Set<String>) = dao.markUnlisted(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
-    override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, name)
-    override fun clearCalendar(calendar: String) = dao.clearCalendar(calendar)
-    override fun get(calendar: String, name: String) = dao.objectRow(calendar, name)?.let { StoredObject(it.served(), it.verified) }
-    override fun unverified() = dao.unverified().map { it.served() }
-    override fun verified(calendar: String) = dao.verified(calendar).map { it.served() }
-    override fun markVerified(calendar: String, name: String, etag: String) = dao.markVerified(calendar, name, etag)
+    override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
+    /** The calendars [checkRows] is done with. */
+    private val checked = ConcurrentHashMap.newKeySet<String>()
+    override fun checkRows(calendar: String) {
+        if (calendar in checked) return
+        dao.detailRows(calendar).any { it.served() == null } // the first damaged one is enough: the mark covers all
+        checked += calendar
+    }
+    override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified, row.stale) } }
+    override fun unverified() = dao.unverified().mapNotNull { it.served() }
+    override fun verified(calendar: String) = dao.verified(calendar).mapNotNull { it.served() }
+    override fun markVerified(calendar: String, name: String, etag: String) = dao.markVerified(calendar, seal.nameId(calendar, name), etag)
     override fun quarantine(obj: ServerObject) = dao.quarantine(obj.row(verified = false))
-    override fun isQuarantined(calendar: String, name: String, etag: String) = dao.quarantined(calendar, name, etag) > 0
+    override fun isQuarantined(calendar: String, name: String, etag: String) = dao.quarantined(calendar, seal.nameId(calendar, name), etag) > 0
     override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =
-        dao.enqueue(calendar, name, kind.name, ifMatch, body)
-    override fun outbox() = dao.outbox().map { OutboxOp(it.seq, it.calendar, it.name, OutboxOp.Kind.valueOf(it.kind), it.ifMatch, it.body) }
-    override fun replaceOp(op: OutboxOp) = dao.replaceOp(OutboxRow(op.seq, op.calendar, op.name, op.kind.name, op.ifMatch, op.body))
+        dao.enqueue(calendar) { seq -> op(seq, name, kind, ifMatch, body, calendar) }
+    override fun outbox() = dao.outbox().map { it.op() }
+    override fun replaceOp(op: OutboxOp) = dao.replaceOp(OutboxRow(op.seq, op.calendar, op(op.seq, op.name, op.kind, op.ifMatch, op.body, op.calendar)))
     override fun dropOp(seq: Long) = dao.dropOp(seq)
 
-    private fun ServerObject.row(verified: Boolean) = ObjectRow(
-        calendar, name, etag, partsVersion, skeleton, sealed, verified, uid, component, WorkerKeyJson.encode(workerKeys),
-    )
-    private fun ObjectRow.served() = ServerObject(
-        calendar, name, etag, partsVersion, skeleton, sealed, uid, component, WorkerKeyJson.parse(JSONArray(workerKeys)),
-    )
+    private fun ServerObject.row(verified: Boolean): ObjectRow {
+        val id = seal.nameId(calendar, name)
+        val details = JSONObject()
+            .put("name", name).put("skeleton", skeleton).put("uid", uid).put("component", component)
+            .put("worker_keys", WorkerKeyJson.encode(workerKeys))
+        return ObjectRow(calendar, id, etag, partsVersion, seal.seal(details.toString().toByteArray(), listOf(OBJECTS, calendar, id, etag)), sealed, verified)
+    }
+
+    /**
+     * Null for a row that doesn't open: damaged or changed on disk. One such row never hides the rest,
+     * and the next pull repairs it.
+     */
+    private fun ObjectRow.served(): ServerObject? =
+        opened() ?: null.also { if (dao.restoring(calendar) == 0) dao.setRestoring(calendar, true) }
+
+    private fun ObjectRow.opened(): ServerObject? = try {
+        val d = JSONObject(String(seal.open(details, listOf(OBJECTS, calendar, nameId, etag)), Charsets.UTF_8))
+        ServerObject(
+            calendar, d.getString("name"), etag, partsVersion, d.getString("skeleton"), sealed,
+            d.getString("uid"), d.getString("component"), WorkerKeyJson.parse(JSONArray(d.getString("worker_keys"))),
+        )
+    } catch (_: GeneralSecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null // too short to be sealed
+    }
+
+    /**
+     * Sealed to its number too, so that two rows can't trade places. A number comes again once the last
+     * op is dropped, so an old copy put back under it would open, as putting back the whole file would.
+     */
+    private fun op(seq: Long, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?, calendar: String): ByteArray {
+        val details = JSONObject().put("name", name).put("kind", kind.name).putOpt("if_match", ifMatch)
+            .putOpt("body", body?.let(Base64.getEncoder()::encodeToString))
+        return seal.seal(details.toString().toByteArray(), listOf(OUTBOX, calendar, seq.toString()))
+    }
+
+    /** Throws when it doesn't open: a queued write is never skipped. */
+    private fun OutboxRow.op(): OutboxOp {
+        val d = JSONObject(String(seal.open(details, listOf(OUTBOX, calendar, seq.toString())), Charsets.UTF_8))
+        return OutboxOp(
+            seq, calendar, d.getString("name"), OutboxOp.Kind.valueOf(d.getString("kind")),
+            if (d.has("if_match")) d.getString("if_match") else null,
+            if (d.has("body")) Base64.getDecoder().decode(d.getString("body")) else null,
+        )
+    }
+
+    private companion object {
+        const val OBJECTS = "objects"
+        const val OUTBOX = "outbox"
+    }
 }

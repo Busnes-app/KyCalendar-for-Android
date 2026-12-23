@@ -16,6 +16,7 @@ import org.kysecurity.calendar.core.sync.ChainKind
 import org.kysecurity.calendar.core.sync.ChainRecord
 import org.kysecurity.calendar.core.sync.OutboxOp
 import org.kysecurity.calendar.core.sync.PinSeal
+import org.kysecurity.calendar.core.sync.RowSeal
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.WorkerKey
@@ -24,7 +25,7 @@ import org.kysecurity.calendar.core.sync.WorkerKey
 @RunWith(AndroidJUnit4::class)
 class RoomLocalStoreTest {
     private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), CalendarDatabase::class.java).build()
-    private val store = RoomLocalStore(db.dao())
+    private val store = RoomLocalStore(db.dao(), RowSeal(ByteArray(32) { 7 }))
 
     @After
     fun close() = db.close()
@@ -79,6 +80,33 @@ class RoomLocalStoreTest {
     }
 
     @Test
+    fun nothingReadableAboutAnEventReachesTheFiles() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val name = CalendarDatabase.PREFIX + "seal-test"
+        context.deleteDatabase("$name.db")
+        val key = KeystoreSealedFile(context, "store_key_test")
+        key.delete()
+        val onDisk = CalendarDatabase.open(context, "seal-test")!!
+        try {
+            val sealed = RoomLocalStore(onDisk.dao(), RowSeal.load(key) { true })
+            val secret = ServerObject("cal", "MARK-name", "e1", 1, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "VEVENT", listOf(WorkerKey("MARK-worker", 1, byteArrayOf(9))))
+            sealed.putServed(secret)
+            sealed.putServed(secret.copy(name = "MARK-other"))
+            sealed.quarantine(secret.copy(name = "MARK-other"))
+            sealed.enqueue("cal", "MARK-queued", OutboxOp.Kind.PUT, null, "MARK-body".toByteArray())
+            val files = context.getDatabasePath("$name.db").parentFile!!.listFiles { f -> f.name.startsWith(name) }!!
+            assertTrue("the write isn't on disk", files.sumOf { it.length() } > 0 && files.any { "cal" in it.readBytes().toString(Charsets.ISO_8859_1) })
+            for (f in files) assertFalse(f.name, "MARK" in f.readBytes().toString(Charsets.ISO_8859_1))
+            // The key reads back.
+            assertEquals("MARK-uid", RoomLocalStore(onDisk.dao(), RowSeal.load(key) { false }).get("cal", "MARK-name")!!.obj.uid)
+        } finally {
+            onDisk.close()
+            context.deleteDatabase("$name.db")
+            key.delete()
+        }
+    }
+
+    @Test
     fun quarantineHidesTheRowForThatVersion() {
         store.putServed(obj("bad", "e1"))
         store.quarantine(obj("bad", "e1"))
@@ -112,14 +140,35 @@ class RoomLocalStoreTest {
     }
 
     @Test
-    fun syncTokensAndClearing() {
+    fun startingOverMarksTheRowsOfOneCalendarUntilTheyAreReadAgain() {
         store.setSyncToken("cal", "t1")
         assertEquals("t1", store.syncToken("cal"))
-        store.putServed(obj("a", "e1"))
+        assertNull(store.syncToken("other"))
+        for (n in listOf("a", "b", "c")) store.putServed(obj(n, "e1"))
+        store.markVerified("cal", "a", "e1")
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
-        store.clearCalendar("cal") // the token goes with the rows
-        assertNull(store.syncToken("cal"))
-        assertNull(store.get("cal", "a"))
+        assertFalse(store.restoring("cal") || store.get("cal", "a")!!.stale)
+
+        store.startOver("cal", "t2")
+        assertEquals("t2", store.syncToken("cal"))
+        assertTrue(store.restoring("cal"))
+        assertFalse(store.restoring("other") || store.get("other", "x")!!.stale)
+        assertTrue(listOf("a", "b", "c").all { store.get("cal", it)!!.stale })
+        assertEquals("a marked row went out of sight", listOf("a"), store.verified("cal").map { it.name })
+
+        store.markCurrent("cal", "a")
+        store.putServed(obj("b", "e2"))
+        assertEquals(listOf(false, false, true), listOf("a", "b", "c").map { store.get("cal", it)!!.stale })
+        assertTrue(store.get("cal", "a")!!.verified)
+
+        store.setSyncToken("cal", "t3")
+        assertTrue("a page of the feed ended it", store.restoring("cal"))
+        val queued = store.enqueue("cal", "c", OutboxOp.Kind.PUT, "e1", byteArrayOf(1))
+        store.restored("cal")
+        assertFalse(store.restoring("cal"))
+        assertEquals("t3", store.syncToken("cal"))
+        assertEquals(listOf(queued), store.outbox().map { it.seq })
+        assertNull(store.get("cal", "c"))
         assertTrue(store.get("other", "x") != null)
     }
 
@@ -134,5 +183,44 @@ class RoomLocalStoreTest {
         store.markVerified("cal", "q", "e1")
         store.quarantine(obj("q", "e1"))
         assertEquals(listOf("a"), store.verified("cal").map { it.name })
+    }
+
+    @Test
+    fun damagedRowsAreFoundAndOnlyListedNamesAreKept() {
+        for (n in listOf("a", "b", "c")) store.putServed(obj(n, "e1"))
+        store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
+        for (c in listOf("cal", "other")) store.setSyncToken(c, "t1")
+        for (c in listOf("cal", "other")) store.checkRows(c)
+        assertFalse(store.restoring("cal") || store.restoring("other"))
+        db.openHelper.writableDatabase.execSQL("UPDATE objects SET details = x'01' WHERE nameId = ?", arrayOf(RowSeal(ByteArray(32) { 7 }).nameId("cal", "b")))
+        store.checkRows("cal")
+        assertFalse("every row was opened again", store.restoring("cal"))
+        assertNull(store.get("cal", "b"))
+        assertTrue(store.restoring("cal"))
+        assertFalse(store.restoring("other"))
+        store.setSyncToken("cal", "t2")
+        assertTrue("a page of the feed took the mark away", store.restoring("cal"))
+        store.markUnlisted("cal", setOf("a"))
+        assertTrue(store.restoring("cal"))
+        assertEquals(listOf(false, true), listOf("a", "c").map { store.get("cal", it)!!.stale })
+        store.restored("cal")
+        assertEquals(listOf("a", "x"), store.unverified().map { it.name }.sorted())
+        assertFalse(store.restoring("cal"))
+        // Another start of the app looks through every row.
+        db.openHelper.writableDatabase.execSQL("UPDATE objects SET details = x'01' WHERE calendar = 'cal'")
+        RoomLocalStore(db.dao(), RowSeal(ByteArray(32) { 7 })).checkRows("cal")
+        assertTrue(store.restoring("cal"))
+        assertFalse(store.restoring("other"))
+    }
+
+    @Test
+    fun queuedWritesCannotTradePlacesOnDisk() {
+        store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
+        store.enqueue("cal", "b", OutboxOp.Kind.PUT, null, byteArrayOf(2))
+        db.openHelper.writableDatabase.apply {
+            execSQL("UPDATE outbox SET seq = 9 WHERE seq = 1")
+            execSQL("UPDATE outbox SET seq = 1 WHERE seq = 2")
+        }
+        assertTrue(runCatching { store.outbox() }.isFailure)
     }
 }

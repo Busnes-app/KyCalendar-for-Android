@@ -52,17 +52,16 @@ class MainActivity : ComponentActivity() {
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
-        val hosted = (application as? CalendarApp)?.hosted
+        val app = application as? CalendarApp
+        val hosted = app?.hosted
         if (hosted != null) {
             lifecycleScope.launch(Dispatchers.IO) { hosted.start() }
             // Signed in: keep the 6-hour schedule armed, and sync on open and every minute while the
-            // calendar is on screen (design §5.1). Signed out, there is no runner and nothing runs.
+            // calendar is on screen (design §5.1), also while its store doesn't open. Signed out, nothing runs.
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
                     hosted.keeper.state.collectLatest {
-                        val runner = withContext(Dispatchers.IO) { hosted.syncRunner() } ?: return@collectLatest
-                        SyncScheduling.schedule(this@MainActivity)
-                        SyncScheduling.foregroundLoop(runner)
+                        SyncScheduling.foregroundLoop(app, onSignedIn = { SyncScheduling.schedule(this@MainActivity) })
                     }
                 }
             }
@@ -101,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private fun Hosted(hosted: HostedAccount, onTryDemo: () -> Unit) {
         val session by hosted.keeper.state.collectAsState()
         val signIn by hosted.signIn.state.collectAsState()
+        val unopenable by hosted.storeUnopenable.collectAsState()
         fun work(step: () -> Unit) {
             lifecycleScope.launch(Dispatchers.IO) { step() }
         }
@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
                 onRemoveAll = if ((session as SessionState.SignedOut).leftovers) ({ work { removeAll(hosted) } }) else null,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
-            else -> SignedInScreen(onSignOut = { work { signOut(hosted) } })
+            else -> SignedInScreen(unopenable = unopenable, onSignOut = { work { signOut(hosted) } })
         }
     }
 
