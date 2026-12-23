@@ -382,6 +382,41 @@ class SessionKeeperTest {
         assertTrue(loggedOut.isEmpty())
     }
 
+    @Test
+    fun `an ending finished later still says what the server knew`() {
+        val ended = SessionState.SignedOut()
+        val byServer = SessionState.SignedOut(revoked = true)
+        val endings = listOf<Pair<SessionState, () -> Unit>>(
+            ended to { keeper.signOut() },
+            SessionState.SignedOut(untold = true) to { logout = offline; keeper.signOut() },
+            byServer to { both(revoked); api().calendars() },
+        )
+        for (restart in listOf(false, true)) {
+            for ((want, end) in endings) {
+                data = "synced"
+                logout = { true }
+                keeper.signedIn(session())
+                wipeFails = true
+                end()
+                assertEquals(SessionState.Ending, keeper.state.value)
+                wipeFails = false
+                if (restart) keeper = keeper()
+                logout = { error("asked") }
+                assertEquals(want, keeper.load(), "restart: $restart")
+                assertNull(data)
+                assertNull(endingMark.text)
+            }
+        }
+        // A sign-out tapped while a revocation is being finished doesn't hide the revocation.
+        both(revoked)
+        keeper.signedIn(session())
+        wipeFails = true
+        api().calendars()
+        wipeFails = false
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(byServer, keeper.state.value)
+    }
+
     private fun markOfStored() = SavedSession.decode(sessionFile.bytes!!).let { EndingMark(it.session.storeId, it.id).toString() }
 
     @Test

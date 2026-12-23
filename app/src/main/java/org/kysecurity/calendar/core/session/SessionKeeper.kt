@@ -119,6 +119,9 @@ class SessionKeeper(
     /** A sign-out or confirmed revocation has begun and isn't finished. */
     @Volatile
     private var ending = false
+
+    /** What the server knows about that ending; also in the mark, for the next start. */
+    private var server = EndingMark.Server.UNTOLD
     private val mutableState = MutableStateFlow<SessionState>(SessionState.Loading)
     val state: StateFlow<SessionState> = mutableState
 
@@ -130,7 +133,7 @@ class SessionKeeper(
         when (mutableState.value) {
             SessionState.Loading, SessionState.Unreadable -> read()
             SessionState.SigningOut -> Unit // [signOut] does the deleting
-            SessionState.Ending -> end(untold = true)
+            SessionState.Ending -> end()
             else -> refresh()
         }
         mutableState.value
@@ -138,17 +141,18 @@ class SessionKeeper(
 
     private fun read() {
         val mark = endingMark.read()
+        server = mark?.let(EndingMark::parse)?.server ?: EndingMark.Server.UNTOLD
         val found = try {
             sessionFile.read()?.let(SavedSession::decode)
         } catch (_: Exception) {
-            if (mark != null) return end(untold = true)
+            if (mark != null) return end()
             mutableState.value = SessionState.Unreadable
             return
         }
         when {
             mark != null && !stale(mark, found) -> {
                 saved = found
-                end(untold = true)
+                end()
             }
             found == null -> mutableState.value = SessionState.SignedOut()
             // Another build's account: its token must not reach this build's server.
@@ -296,9 +300,10 @@ class SessionKeeper(
     }
 
     private fun revoked(used: HostedSession) = ifStill(used) {
+        server = EndingMark.Server.REVOKED
         runCatching { endingMark.set(it.mark()) } // without it, the next answer confirms the revocation again
         beginEnding(SessionState.Ending)
-        end(revoked = true)
+        end()
     }
 
     /**
@@ -310,19 +315,24 @@ class SessionKeeper(
             if (mutableState.value == SessionState.Loading) read()
             if (mutableState.value is SessionState.SignedOut) return SignOut.DONE
             if (mutableState.value == SessionState.SigningOut) return SignOut.UNFINISHED // the first tap is still at it
+            if (!ending) server = EndingMark.Server.UNTOLD
             if (runCatching { endingMark.set(saved?.mark() ?: endingMark.read() ?: EndingMark.UNREADABLE) }.isFailure && !ending) return SignOut.NOT_STARTED
             beginEnding(SessionState.SigningOut)
             saved
         }
         // An expired session has ended by itself; one this device can't read stays untold.
-        val told = leaving != null && (leaving.expired || tell(leaving.session.token))
+        val told = leaving != null && server == EndingMark.Server.UNTOLD && (leaving.expired || tell(leaving.session.token))
         return synchronized(lock) {
-            end(untold = !told)
+            if (told) {
+                server = EndingMark.Server.TOLD
+                runCatching { endingMark.set(leaving.mark()) } // without it, a restart only says less than it knows
+            }
+            end()
             if (ending) SignOut.UNFINISHED else SignOut.DONE
         }
     }
 
-    private fun SavedSession.mark() = EndingMark(session.storeId, id).toString()
+    private fun SavedSession.mark() = EndingMark(session.storeId, id, server).toString()
 
     private fun beginEnding(shown: SessionState) {
         ending = true
@@ -334,7 +344,7 @@ class SessionKeeper(
      * Deletes everything. The mark goes last, so a crash or a failure on the way is finished later
      * and never brings the session back.
      */
-    private fun end(revoked: Boolean = false, untold: Boolean = false) {
+    private fun end() {
         ending = true
         mutableState.value = try {
             data.wipe(saved?.session?.storeId ?: endingMark.read()?.let(EndingMark::parse)?.storeId)
@@ -342,7 +352,7 @@ class SessionKeeper(
             endingMark.clear()
             saved = null
             ending = false
-            SessionState.SignedOut(revoked, untold)
+            SessionState.SignedOut(revoked = server == EndingMark.Server.REVOKED, untold = server == EndingMark.Server.UNTOLD)
         } catch (_: Exception) {
             SessionState.Ending
         }

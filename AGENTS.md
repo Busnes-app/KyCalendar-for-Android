@@ -111,8 +111,9 @@ calendar provider.
     `session_expired` pauses until the same account signs in again; another account is refused until
     the person signs out.
   - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
-    one sign-in (`EndingMark`); if that fails it hasn't started,
-    nothing is deleted and the person is told. Then the server is told, for at most 5 seconds, and
+    one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says
+    the same as one finished at once. If the mark can't be set, the sign-out hasn't started, nothing
+    is deleted and the person is told. Then the server is told, for at most 5 seconds, and
     then the stores and the session go whether it answered or not. One cut short never becomes active
     again: the next start finishes the deletion without asking the server, and nobody can sign in
     before. Only that account's files are deleted, and the mark goes last. A mark about another

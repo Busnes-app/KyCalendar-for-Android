@@ -113,18 +113,32 @@ class SavedSession(
 
 /**
  * What an ending is about: one sign-in ([session]) and its account's files ([storeId], which covers
- * origin, organisation and user). Neither says who it is.
+ * origin, organisation and user). Neither says who it is. [server] is what the server knew when
+ * this was written, so an ending finished after a restart still says the right thing.
  */
-data class EndingMark(val storeId: String, val session: String) {
-    override fun toString() = "$storeId/$session"
+data class EndingMark(val storeId: String, val session: String, val server: Server = Server.UNTOLD) {
+    enum class Server {
+        /** It may still accept the sign-in. */
+        UNTOLD,
+
+        /** It has ended the sign-in because the person signed out. */
+        TOLD,
+
+        /** It ended this device's access itself, and two routes said so. */
+        REVOKED,
+    }
+
+    override fun toString() = "$storeId/$session/$server"
 
     companion object {
-        private val FORMAT = Regex("([0-9a-f]{32})/([0-9a-f]{32})")
+        private val FORMAT = Regex("([0-9a-f]{32})/([0-9a-f]{32})/(${Server.entries.joinToString("|")})")
 
         /** For a session this device can't read: whatever is here is ended. */
         const val UNREADABLE = "unreadable"
 
         /** Null when [text] doesn't say. */
-        fun parse(text: String): EndingMark? = FORMAT.matchEntire(text)?.destructured?.let { (store, session) -> EndingMark(store, session) }
+        fun parse(text: String): EndingMark? = FORMAT.matchEntire(text)?.destructured?.let { (store, session, server) ->
+            EndingMark(store, session, Server.valueOf(server))
+        }
     }
 }
