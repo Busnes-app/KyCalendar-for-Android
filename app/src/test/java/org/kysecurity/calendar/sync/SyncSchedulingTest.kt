@@ -78,9 +78,14 @@ class SyncSchedulingTest {
         loop.cancel()
     }
 
+    private var askedAfterEnd = 0
+
     private fun host(signedIn: Boolean = true, open: () -> SyncRunner?) = object : SyncHost {
         override fun syncRunner() = open()
         override fun signedIn() = signedIn
+        override fun askAfterEnd() {
+            askedAfterEnd++
+        }
     }
 
     @Test
@@ -102,7 +107,11 @@ class SyncSchedulingTest {
         var scheduled = 0
         withTimeout(1_000) { SyncScheduling.foregroundLoop(host(signedIn = false) { null }, { scheduled++ }, intervalMs = 10) }
         assertEquals(0, scheduled)
+        assertEquals(1, askedAfterEnd, "opening the app didn't ask")
         assertEquals(SyncRunner.Outcome.SignedOut, SyncScheduling.pass(host(signedIn = false) { null }, null))
+        assertEquals(2, askedAfterEnd, "the background job didn't ask")
+        SyncScheduling.pass(host { null }, null)
+        assertEquals(2, askedAfterEnd, "asked while signed in")
     }
 
     private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { Verdict.Good }, { _, _ -> null }, { true }), it) }

@@ -123,6 +123,11 @@ calendar provider.
     `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
     server says nothing else), pauses until the same account signs in again; another account is refused until
     the person signs out.
+  - A session the server ended is still asked about for 100 days, by the background job and at every
+    return to the app (`SessionKeeper.askAfterEnd`): only `401 account_revoked` from both routes changes
+    anything, and it deletes. No answer ends the pause. The wall clock counts these days, because the
+    phone may have restarted. A session file without the end's time (older versions) gets the time of its
+    first load.
   - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
     one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says
     the same as one finished at once. If the mark can't be set, the sign-out hasn't started, nothing
