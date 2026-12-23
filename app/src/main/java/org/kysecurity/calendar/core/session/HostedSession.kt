@@ -36,22 +36,23 @@ class SavedSession(
     val confirmedAtMs: Long,
     /** The server said this session has expired: the data stays, the token is no longer used. */
     val expired: Boolean = false,
-    /** A sign-out or confirmed revocation has begun; it is finished even after a crash. */
-    val ending: Boolean = false,
     /** The server refused the session without saying it is over: nothing is shown until it accepts it again. */
     val refused: Boolean = false,
+    /** The same account's earlier tokens that the server has yet to end. */
+    val replaced: List<PendingLogout> = emptyList(),
 ) {
     fun copy(
         confirmedAtMs: Long = this.confirmedAtMs,
         expired: Boolean = this.expired,
-        ending: Boolean = this.ending,
         refused: Boolean = this.refused,
-    ) = SavedSession(session, confirmedAtMs, expired, ending, refused)
+        replaced: List<PendingLogout> = this.replaced,
+    ) = SavedSession(session, confirmedAtMs, expired, refused, replaced)
 
     fun encode(): ByteArray = JSONObject()
         .put("v", 1).put("origin", session.origin).put("token", session.token).put("user_id", session.userId)
         .put("org_id", session.orgId).put("subject", session.subject)
-        .put("confirmed_at_ms", confirmedAtMs).put("expired", expired).put("ending", ending).put("refused", refused)
+        .put("confirmed_at_ms", confirmedAtMs).put("expired", expired).put("refused", refused)
+        .put("replaced", PendingLogout.toJson(replaced))
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -65,8 +66,9 @@ class SavedSession(
                     j.strictString("origin"), j.strictString("token"), j.strictString("user_id"),
                     j.strictString("org_id"), j.strictString("subject"),
                 ),
-                j.strictLong("confirmed_at_ms"), j.strictBoolean("expired"), j.strictBoolean("ending"),
+                j.strictLong("confirmed_at_ms"), j.strictBoolean("expired"),
                 refused = j.has("refused") && j.strictBoolean("refused"),
+                replaced = if (j.has("replaced")) PendingLogout.fromJson(j, "replaced") else emptyList(),
             )
         }
     }
@@ -77,11 +79,14 @@ class PendingLogout(val origin: String, val token: String, val sinceMs: Long) {
     override fun toString() = "PendingLogout(redacted)"
 
     companion object {
-        fun encode(all: List<PendingLogout>): ByteArray = JSONObject().put(
-            "logouts", JSONArray(all.map { JSONObject().put("origin", it.origin).put("token", it.token).put("since_ms", it.sinceMs) }),
-        ).toString().toByteArray(Charsets.UTF_8)
+        fun encode(all: List<PendingLogout>): ByteArray = JSONObject().put("logouts", toJson(all)).toString().toByteArray(Charsets.UTF_8)
 
-        fun decode(bytes: ByteArray): List<PendingLogout> = JSONObject(String(bytes, Charsets.UTF_8)).objects("logouts")
+        fun decode(bytes: ByteArray): List<PendingLogout> = fromJson(JSONObject(String(bytes, Charsets.UTF_8)), "logouts")
+
+        internal fun toJson(all: List<PendingLogout>) =
+            JSONArray(all.map { JSONObject().put("origin", it.origin).put("token", it.token).put("since_ms", it.sinceMs) })
+
+        internal fun fromJson(from: JSONObject, key: String): List<PendingLogout> = from.objects(key)
             .map { PendingLogout(it.strictString("origin"), it.strictString("token"), it.strictLong("since_ms")) }
     }
 }

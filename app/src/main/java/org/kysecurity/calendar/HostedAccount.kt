@@ -10,6 +10,7 @@ import org.kysecurity.calendar.core.session.HostedSignIn
 import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SignInDevice
 import org.kysecurity.calendar.core.session.SignInFailure
+import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
@@ -17,8 +18,10 @@ import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
 import org.kysecurity.calendar.storage.CalendarDatabase
 import org.kysecurity.calendar.storage.KeystoreSealedFile
+import org.kysecurity.calendar.storage.MarkFile
 import org.kysecurity.calendar.storage.RoomLocalStore
 import org.kysecurity.calendar.sync.SyncScheduling
+import java.io.File
 import java.io.IOException
 
 /**
@@ -40,6 +43,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
         logoutFile = KeystoreSealedFile(context, "hosted_logouts"),
+        endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
         data = ::wipeStores,
         logout = { auth.logout(it) },
     )
@@ -91,10 +95,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** Finishes a sign-in whose callback has arrived; true when there was one. */
     fun resumeSignIn(): Boolean = signIn.resume().also { if (it) flushLogouts() }
 
-    fun signOut() {
-        SyncScheduling.cancel(context)
+    /** False when signing out couldn't start: nothing was deleted and syncing goes on. */
+    fun signOut(): Boolean {
         signIn.cancel()
-        if (!keeper.signOut()) SyncScheduling.logoutLater(context)
+        val result = keeper.signOut()
+        if (result == SignOut.NOT_STARTED) return false
+        SyncScheduling.cancel(context)
+        if (result == SignOut.UNFINISHED) SyncScheduling.logoutLater(context)
+        return true
     }
 
     private fun flushLogouts() {

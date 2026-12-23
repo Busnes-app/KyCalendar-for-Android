@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
                 onOpenInstallUrl = ::openUrl,
                 onOpenAppLinkSettings = { startActivity(AndroidAppLinkPreflight.openByDefaultSettingsIntent(it)) },
                 onOpenSettings = null,
-                onSignOut = { work { if (signedIn) hosted.signOut() else hosted.signIn.cancel() } },
+                onSignOut = { work { if (signedIn) signOut(hosted) else hosted.signIn.cancel() } },
                 signedIn = signedIn,
             )
             session is SessionState.SignedOut -> SignInScreen(
@@ -134,8 +134,12 @@ class MainActivity : ComponentActivity() {
                 revoked = (session as SessionState.SignedOut).revoked,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
-            else -> SignedInScreen(onSignOut = { work { hosted.signOut() } })
+            else -> SignedInScreen(onSignOut = { work { signOut(hosted) } })
         }
+    }
+
+    private fun signOut(hosted: HostedAccount) {
+        if (!hosted.signOut()) runOnUiThread { Toast.makeText(this, R.string.sign_out_not_started, Toast.LENGTH_LONG).show() }
     }
 
     private companion object {

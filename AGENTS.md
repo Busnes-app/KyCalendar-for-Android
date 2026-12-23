@@ -106,9 +106,12 @@ calendar provider.
   - Access pauses 24 hours after the server last accepted the session, or when the clock is before
     that time, and returns with the next valid answer. `session_expired` pauses until the same
     account signs in again; another account is refused until the person signs out.
-  - Sign-out marks the session as ending, deletes the stores and the session, and then tells the
-    server; an unfinished one is resumed at the next start. The token waits in its own sealed file
-    (`LogoutWorker`), for at most 30 days.
+  - Sign-out first sets a mark that needs no Keystore (`MarkFile`); if that fails it hasn't started,
+    nothing is deleted and the person is told. Then the stores and the session go, and the server is
+    told. An unfinished one never becomes active again: the next start and `LogoutWorker` finish it.
+  - A token this device gives up is always on disk until the server has ended it, for at most 30
+    days: in its own sealed queue, or in the session file (a replaced sign-in's, or one the queue
+    couldn't take). `LogoutWorker` retries with growing gaps and has no last attempt.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves

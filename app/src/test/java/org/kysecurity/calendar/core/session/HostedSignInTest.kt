@@ -43,6 +43,18 @@ class MemoryFile(var bytes: ByteArray? = null) : SealedFile {
     }
 }
 
+class MemoryMark(var set: Boolean = false) : DurableMark {
+    var setFails = false
+    override fun isSet() = set
+    override fun set() {
+        if (setFails) error("disk full")
+        set = true
+    }
+    override fun clear() {
+        set = false
+    }
+}
+
 /** The whole sign-in against a loopback server that behaves as the hosted cell does. */
 class HostedSignInTest {
     /** The server's side of one sign-in: single-use state, code and handoff. */
@@ -150,7 +162,7 @@ class HostedSignInTest {
     private val logoutFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, logoutFile, { wipes++ }, auth::logout) { now }
+    private val keeper = SessionKeeper(ORIGIN, sessionFile, logoutFile, MemoryMark(), { wipes++ }, auth::logout) { now }
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }

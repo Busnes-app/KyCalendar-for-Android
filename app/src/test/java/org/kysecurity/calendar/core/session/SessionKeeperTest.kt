@@ -1,5 +1,6 @@
 package org.kysecurity.calendar.core.session
 
+import androidx.work.ListenableWorker
 import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.sync.SyncScheduling
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
@@ -20,6 +22,7 @@ class SessionKeeperTest {
     private var now = 100 * hour
     private val sessionFile = MemoryFile()
     private val logoutFile = MemoryFile()
+    private val endingMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
     private var logoutWorks = true
@@ -40,7 +43,7 @@ class SessionKeeperTest {
     private val http = HttpSyncApi.clientBuilder().build()
 
     private fun keeper() = SessionKeeper(
-        ORIGIN, sessionFile, logoutFile,
+        ORIGIN, sessionFile, logoutFile, endingMark,
         data = { if (wipeFails) error("busy") else data = null },
         logout = { logoutWorks.also { ok -> if (ok) loggedOut += it } },
     ) { now }
@@ -204,7 +207,7 @@ class SessionKeeperTest {
     fun `signing out offline removes the data now and tells the server later`() {
         logoutWorks = false
         keeper.signedIn(session())
-        assertFalse(keeper.signOut())
+        assertEquals(SignOut.UNFINISHED, keeper.signOut())
         assertNull(data)
         assertNull(sessionFile.bytes)
         assertEquals(SessionState.SignedOut(), keeper.state.value)
@@ -241,6 +244,115 @@ class SessionKeeperTest {
         assertEquals(SessionState.SignedOut(), keeper.load())
         assertNull(data)
         assertNull(sessionFile.bytes)
+    }
+
+    @Test
+    fun `a sign-out that can't be recorded doesn't start`() {
+        keeper.signedIn(session())
+        endingMark.setFails = true
+        wipeFails = true
+        assertEquals(SignOut.NOT_STARTED, keeper.signOut())
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals("t1", keeper.current()?.token)
+        assertKept("a sign-out that didn't start")
+        assertTrue(loggedOut.isEmpty())
+        assertEquals(SessionState.Active, keeper().load())
+    }
+
+    @Test
+    fun `a recorded sign-out never comes back, whatever fails after it`() {
+        keeper.signedIn(session())
+        wipeFails = true
+        logoutWorks = false
+        sessionFile.writeFails = true
+        logoutFile.writeFails = true
+        assertEquals(SignOut.UNFINISHED, keeper.signOut())
+        for (unreadable in listOf(false, true)) {
+            sessionFile.readFails = unreadable
+            keeper = keeper()
+            assertEquals(SessionState.Ending, keeper.load(), "unreadable: $unreadable")
+            assertNull(keeper.current())
+        }
+        wipeFails = false
+        sessionFile.readFails = false
+        keeper = keeper()
+        assertEquals(SessionState.Ending, keeper.load(), "the only record of the token was deleted")
+        assertNull(data)
+        logoutWorks = true
+        assertTrue(keeper.flushLogouts())
+        assertEquals(listOf("t1"), loggedOut)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertNull(sessionFile.bytes)
+        assertFalse(endingMark.set)
+    }
+
+    @Test
+    fun `a revocation that can't be recorded still deletes`() {
+        keeper.signedIn(session())
+        endingMark.setFails = true
+        both(revoked)
+        api().calendars()
+        assertNull(data)
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        assertNull(logoutFile.bytes, "a token the server ended was queued")
+    }
+
+    @Test
+    fun `a new sign-in keeps the earlier token until the server has ended it`() {
+        keeper.signedIn(session("old"))
+        logoutFile.writeFails = true
+        logoutWorks = false
+        keeper.signedIn(session("new"))
+        assertFalse(keeper.flushLogouts())
+        both(ok)
+        now += hour
+        api().calendars() // an accepted answer rewrites the session
+        keeper = keeper()
+        assertFalse(keeper.flushLogouts(), "a worker that starts the app doesn't see the waiting token")
+        assertEquals("new", keeper.current()?.token)
+        logoutWorks = true
+        assertTrue(keeper.flushLogouts())
+        assertEquals(listOf("old"), loggedOut)
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertTrue(keeper().flushLogouts())
+        assertEquals(listOf("old"), loggedOut, "asked again after a restart")
+    }
+
+    @Test
+    fun `signing out also ends an earlier token still waiting`() {
+        logoutWorks = false
+        keeper.signedIn(session("old"))
+        keeper.signedIn(session("new"))
+        assertEquals(SignOut.UNFINISHED, keeper.signOut())
+        assertNull(sessionFile.bytes)
+        logoutWorks = true
+        assertTrue(keeper().flushLogouts())
+        assertEquals(listOf("old", "new"), loggedOut)
+    }
+
+    @Test
+    fun `an earlier token is dropped after its own life`() {
+        logoutWorks = false
+        keeper.signedIn(session("old"))
+        keeper.signedIn(session("new"))
+        now += 30 * 24 * hour
+        assertFalse(keeper.flushLogouts())
+        now += 1
+        assertTrue(keeper.flushLogouts())
+        assertFalse("old" in sessionFile.bytes!!.decodeToString())
+        assertTrue(loggedOut.isEmpty())
+    }
+
+    @Test
+    fun `the worker keeps trying for as long as a token waits`() {
+        logoutWorks = false
+        keeper.signedIn(session())
+        keeper.signOut()
+        keeper = keeper() // the worker may start the app
+        repeat(20) { assertEquals(ListenableWorker.Result.retry(), SyncScheduling.logoutResult(keeper), "run $it") }
+        logoutWorks = true
+        assertEquals(ListenableWorker.Result.success(), SyncScheduling.logoutResult(keeper))
+        assertEquals(listOf("t1"), loggedOut)
     }
 
     @Test

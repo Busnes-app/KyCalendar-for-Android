@@ -19,6 +19,7 @@
     <string name="session_stale">The server hasn\'t confirmed your sign-in for 24 hours. Your calendars are still on this device and open again once it does.</string>
     <string name="session_unreadable">This device can\'t read your saved sign-in right now. Restart it and try again. Signing out removes the calendars from this device.</string>
     <string name="session_ending">Signing out didn\'t finish. Tap Sign out to try again.</string>
+    <string name="sign_out_not_started">Signing out didn\'t start, and nothing was deleted. Free up some space on this device and try again.</string>
     <string name="signed_in_title">You\'re signed in</string>
     <string name="signed_in_body">This test build syncs your encrypted calendars but can\'t open them yet.</string>
     <string name="signin_try_demo">Try demo</string>
