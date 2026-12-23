@@ -117,8 +117,7 @@ class RoomLocalStoreTest {
         assertEquals("t1", store.syncToken("cal"))
         store.putServed(obj("a", "e1"))
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
-        store.clearCalendar("cal")
-        store.setSyncToken("cal", null)
+        store.clearCalendar("cal") // the token goes with the rows
         assertNull(store.syncToken("cal"))
         assertNull(store.get("cal", "a"))
         assertTrue(store.get("other", "x") != null)

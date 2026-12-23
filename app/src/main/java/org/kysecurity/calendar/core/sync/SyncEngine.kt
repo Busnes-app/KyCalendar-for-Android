@@ -8,8 +8,9 @@ package org.kysecurity.calendar.core.sync
  *   served and unverified. The sync token moves only once every change on a page is applied. A `410 sync_token_expired` drops the calendar's rows and token and
  *   starts the feed again.
  * - **Verify** runs only while unlocked, and only on calendars whose keys were all read after their
- *   rows ([pullKeys]): without a key a good row looks bad. Then a row that fails goes to quarantine
- *   and is never shown or sent back; until then it stays unverified and waits.
+ *   rows ([pullKeys]). A row that fails with its keys present goes to quarantine and is never shown
+ *   or sent back. A row whose key version isn't here ([Verdict.KeyMissing]) stays unverified and
+ *   hidden, and every later pass checks it again.
  * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
  *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
  *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
@@ -62,9 +63,13 @@ class SyncEngine(
         }
     }
 
-    /** Pulls every page of [calendar]'s change feed. False when the server can't be reached. */
+    /**
+     * Pulls every page of [calendar]'s change feed. False when the server can't be reached, or
+     * promises more changes behind a token it already gave: following that would never end.
+     */
     fun pull(calendar: String): Boolean {
         var restarted = false
+        val seen = mutableSetOf(store.syncToken(calendar))
         while (true) {
             when (val page = api.changes(calendar, store.syncToken(calendar))) {
                 is ApiResult.Ok -> {
@@ -83,12 +88,13 @@ class SyncEngine(
                     }
                     store.setSyncToken(calendar, page.value.syncToken)
                     if (!page.value.hasMore) return true
+                    if (!seen.add(page.value.syncToken)) return false
                 }
                 is ApiResult.Failed -> {
                     if (page.status == 410 && !restarted) {
                         // The feed can't continue from our token: start it again from nothing.
                         store.clearCalendar(calendar)
-                        store.setSyncToken(calendar, null)
+                        seen.clear()
                         restarted = true
                         continue
                     }
@@ -110,11 +116,13 @@ class SyncEngine(
         var quarantined = 0
         for (obj in store.unverified()) {
             if (obj.calendar !in calendars || obj.uid.isEmpty()) continue
-            if (verifier.verify(obj)) {
-                store.markVerified(obj.calendar, obj.name, obj.etag)
-            } else {
-                store.quarantine(obj)
-                quarantined++
+            when (verifier.verify(obj)) {
+                Verdict.Good -> store.markVerified(obj.calendar, obj.name, obj.etag)
+                Verdict.Bad -> {
+                    store.quarantine(obj)
+                    quarantined++
+                }
+                Verdict.KeyMissing -> Unit
             }
         }
         return quarantined
@@ -196,12 +204,17 @@ class SyncEngine(
         when (val server = api.getObject(op.calendar, op.name)) {
             is ApiResult.Ok -> {
                 if (store.isQuarantined(op.calendar, server.value.name, server.value.etag)) return Rebase.Rejected
-                if (!verifier.verify(server.value)) {
+                if (verifier.verify(server.value) != Verdict.Good) {
                     // It may need a key newer than the stored ones: only a full read makes this final.
                     if (op.calendar !in pullKeys(listOf(op.calendar)).ready) return Rebase.Unreachable
-                    if (!verifier.verify(server.value)) {
-                        store.quarantine(server.value)
-                        return Rebase.Rejected
+                    when (verifier.verify(server.value)) {
+                        Verdict.Good -> Unit
+                        Verdict.Bad -> {
+                            store.quarantine(server.value)
+                            return Rebase.Rejected
+                        }
+                        // The key isn't published yet: the edit waits, as when a read fails.
+                        Verdict.KeyMissing -> return Rebase.Unreachable
                     }
                 }
                 store.putServed(server.value)

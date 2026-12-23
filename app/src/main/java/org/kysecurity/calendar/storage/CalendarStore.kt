@@ -153,7 +153,14 @@ interface CalendarDao {
     fun deleteVersion(calendar: String, name: String, etag: String)
 
     @Query("DELETE FROM objects WHERE calendar = :calendar")
-    fun clearCalendar(calendar: String)
+    fun clearObjects(calendar: String)
+
+    /** Both or neither: rows gone with the old token kept would never be delivered again. */
+    @Transaction
+    fun clearCalendar(calendar: String) {
+        clearObjects(calendar)
+        dropToken(calendar)
+    }
 
     @Query("SELECT * FROM objects WHERE calendar = :calendar AND name = :name")
     fun objectRow(calendar: String, name: String): ObjectRow?
