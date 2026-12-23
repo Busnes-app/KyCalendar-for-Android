@@ -95,20 +95,23 @@ calendar provider.
     the handoff packet all succeed for the same account. Any later failure ends the new session on
     the server too. The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
-    person's own sign-out or a confirmed revocation: `401 session_revoked` from two routes
-    (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
+    person's own sign-out or a confirmed revocation: `401 account_revoked` (account disabled or
+    removed, or organisation deleted) from two routes (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
     again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
     deletes nothing. `/api/auth/me` can't confirm
     a revocation: it answers `200` either way.
   - A `401` in the server's own format (`{"error": …}` without a code), or a revocation the second
     route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
     use and the next accepting answer ends the pause. Any other `401` is an outage.
+  - A pause that can't be saved deletes the session file, so an older copy never opens after a
+    restart; the data stays for that account's next sign-in.
   - Access pauses 24 hours after the server last accepted the session and returns with the next valid
     answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
     after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
     The three are stored together; if one can't be read, access waits for the server's next answer.
     `403 org_not_active` (a suspended organisation) pauses at once and never deletes.
-    `session_expired` pauses until the same account signs in again; another account is refused until
+    `session_expired`, or `401 session_revoked` from both routes (signed out on the server; an older
+    server says nothing else), pauses until the same account signs in again; another account is refused until
     the person signs out.
   - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
     one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says

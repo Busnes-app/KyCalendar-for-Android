@@ -80,14 +80,17 @@ enum class SignOut {
 /**
  * Owns the hosted session: what is kept, when access pauses and the only two ways data is deleted.
  *
- * - **Deletion** needs the person's own [signOut] or a revocation confirmed by two different
- *   routes ([checked]). A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
+ * - **Deletion** needs the person's own [signOut], or [ACCOUNT_REVOKED] confirmed by two different
+ *   routes ([checked]): the account was disabled or removed, or its organisation deleted. A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
  *   deletes anything.
  * - **A refusal** in the server's own format, and a revocation the second route didn't confirm,
  *   pause access at once. The token stays in use, so the next answer that accepts it ends the pause.
  *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
  * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
  *   access pauses until it does again ([SavedSession.confirmedWithin]).
+ * - **A session the server ended** ([SESSION_REVOKED] from both routes, or [SESSION_EXPIRED]) is
+ *   only signed out: its token isn't used again and the data waits, hidden, for the same account's
+ *   next sign-in. It never deletes.
  * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once and never deletes.
  * - **Sign-out** is recorded in [endingMark] first, for this account and this sign-in. Then the server is told, for at most
  *   [tellLimitMs], and then everything goes, told or not. No token is kept to tell it later: the
@@ -194,9 +197,11 @@ class SessionKeeper(
         }
     }
 
-    /** Best effort: losing the latest write only pauses access sooner. */
-    private fun store(s: SavedSession) {
-        if (runCatching { sessionFile.write(s.encode()) }.isSuccess) stored = s
+    /** Best effort: losing the latest write only pauses access sooner. A pause needs more, see [pause]. */
+    private fun store(s: SavedSession): Boolean {
+        val written = runCatching { sessionFile.write(s.encode()) }.isSuccess
+        if (written) stored = s
+        return written
     }
 
     /**
@@ -242,7 +247,7 @@ class SessionKeeper(
 
     /**
      * [api] with every calendar list read as a check of the session. A list the server gives
-     * confirms it. One `session_revoked` answer isn't enough to end it: a second route must agree.
+     * confirms it. One answer that it was revoked isn't enough to end it: a second route must agree.
      *
      * `403 device_revoked` changes nothing here, because this phone enrols no device.
      * TODO: decide what it must delete before phones enrol.
@@ -253,10 +258,11 @@ class SessionKeeper(
             val list = api.calendars()
             when {
                 list is ApiResult.Ok -> confirmed(used)
-                list.says(SESSION_REVOKED) -> {
+                list.says(ACCOUNT_REVOKED) || list.says(SESSION_REVOKED) -> {
                     val second = api.wraps()
                     when {
-                        second.says(SESSION_REVOKED) -> revoked(used)
+                        list.says(ACCOUNT_REVOKED) && second.says(ACCOUNT_REVOKED) -> revoked(used)
+                        list.says(SESSION_REVOKED) && second.says(SESSION_REVOKED) -> expired(used)
                         second is ApiResult.Ok -> confirmed(used)
                         else -> refused(used)
                     }
@@ -295,7 +301,9 @@ class SessionKeeper(
     private fun pause(used: HostedSession, change: (SavedSession) -> SavedSession) = ifStill(used) {
         val next = change(it)
         saved = next
-        store(next)
+        // The older copy doesn't know of the pause, and a restart in an outage would open it. Without
+        // a session the next start needs a sign-in; the data stays.
+        if (!store(next)) runCatching { sessionFile.delete() }
         refresh()
     }
 
@@ -366,6 +374,10 @@ class SessionKeeper(
         const val TELL_LIMIT_MS = 5_000L
         const val WRITE_EVERY_MS = 5L * 60 * 1000
 
+        /** The account was disabled or removed, or its organisation deleted: the only code that deletes. */
+        const val ACCOUNT_REVOKED = "account_revoked"
+
+        /** Signed out on the server, and all an older server says for any of these. */
         const val SESSION_REVOKED = "session_revoked"
         const val SESSION_EXPIRED = "session_expired"
 

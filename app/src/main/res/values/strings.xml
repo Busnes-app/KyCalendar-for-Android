@@ -4,7 +4,7 @@
     <string name="signin_tagline">End-to-end encrypted calendars that sync privately across your devices.</string>
     <string name="signin_with_account">Sign in with %1$s</string>
     <string name="signin_not_ready">Sign-in arrives in a later build. Try the demo meanwhile.</string>
-    <string name="signin_revoked">Access from this device was ended, so its calendars were removed. Sign in again to get them back.</string>
+    <string name="signin_revoked">This account no longer has access, so its calendars were removed from this device. If that is a mistake, ask whoever manages the account.</string>
     <string name="signin_untold">This phone is signed out and its calendar is deleted. The server may still accept this sign-in until you end the session in your %1$s or it expires, within 30 days.</string>
     <string name="signin_failed_offline">Couldn\'t reach the server. Check your connection and sign in again.</string>
     <string name="signin_failed_server">The server gave an answer this app can\'t use. Try again later.</string>

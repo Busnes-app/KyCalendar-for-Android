@@ -87,7 +87,8 @@ class SessionKeeperTest {
     }
 
     private val ok = 200 to """{"calendars":[],"calendar_wraps":[]}"""
-    private val revoked = 401 to """{"error":"Session revoked","code":"session_revoked"}"""
+    private val revoked = 401 to """{"error":"Account revoked","code":"account_revoked"}"""
+    private val signedOutThere = 401 to """{"error":"Session revoked","code":"session_revoked"}"""
 
     private val refused = 401 to """{"error":"Authentication required"}"""
     private val paused = SessionState.Paused(expired = false, refused = true)
@@ -101,10 +102,10 @@ class SessionKeeperTest {
     fun `nothing but a confirmed revocation deletes data`() {
         keeper.signedIn(session())
         for (answer in listOf(
-            401 to "", 401 to "<html>session_revoked</html>", 401 to "{}", 401 to """{"error":{"code":"session_revoked"}}""",
-            403 to """{"code":"session_revoked"}""", 403 to """{"code":"device_revoked"}""", 403 to "",
-            404 to "", 410 to """{"code":"session_revoked"}""", 429 to "", 500 to """{"code":"session_revoked"}""", 502 to "<html>", 503 to "",
-            200 to "<html>", 200 to "{}", 200 to """{"code":"session_revoked"}""", 302 to "",
+            401 to "", 401 to "<html>account_revoked</html>", 401 to "{}", 401 to """{"error":{"code":"account_revoked"}}""",
+            403 to """{"code":"account_revoked"}""", 403 to """{"code":"device_revoked"}""", 403 to "",
+            404 to "", 410 to """{"code":"account_revoked"}""", 429 to "", 500 to """{"code":"account_revoked"}""", 502 to "<html>", 503 to "",
+            200 to "<html>", 200 to "{}", 200 to """{"code":"account_revoked"}""", 302 to "",
         )) {
             both(answer)
             repeat(3) { api().calendars() }
@@ -118,7 +119,7 @@ class SessionKeeperTest {
     fun `one route saying revoked is not enough`() {
         keeper.signedIn(session())
         answers["calendars"] = revoked
-        for (second in listOf(503 to "", 401 to "", 403 to """{"code":"session_revoked"}""", refused)) {
+        for (second in listOf(503 to "", 401 to "", 403 to """{"code":"account_revoked"}""", refused, signedOutThere)) {
             answers["wraps"] = second
             api().calendars()
             assertKept(second)
@@ -186,6 +187,57 @@ class SessionKeeperTest {
         keeper.signedIn(session("t2"))
         assertEquals(SessionState.Active, keeper.state.value)
         assertEquals("synced", data)
+    }
+
+    @Test
+    fun `a session the server ended keeps the data and waits for the same account`() {
+        for (alone in listOf(503 to "", refused, revoked)) { // the other route says something else
+            keeper.signedIn(session())
+            answers["calendars"] = signedOutThere
+            answers["wraps"] = alone
+            api().calendars()
+            assertKept(alone)
+            assertEquals(paused, keeper.state.value, "$alone")
+        }
+        both(signedOutThere)
+        api().calendars()
+        assertKept("a session ended on the server")
+        assertEquals(SessionState.Paused(expired = true), keeper.state.value)
+        assertNull(keeper.current(), "an ended token is still used")
+        keeper = keeper()
+        assertEquals(SessionState.Paused(expired = true), keeper.load(), "forgotten at restart")
+        assertNotNull(runCatching { keeper.signedIn(session("t3", user = "u2")) }.exceptionOrNull())
+        keeper.signedIn(session("t2"))
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertKept("the next sign-in")
+    }
+
+    @Test
+    fun `a pause that can't be saved never opens after a restart`() {
+        for (answer in listOf(refused, signedOutThere, 403 to """{"error":"x","code":"org_not_active"}""")) {
+            sessionFile.writeFails = false
+            keeper.signedIn(session())
+            sessionFile.writeFails = true
+            both(answer)
+            api().calendars()
+            assertTrue(keeper.state.value is SessionState.Paused, "$answer")
+            both(503 to "")
+            keeper = keeper()
+            assertEquals(SessionState.SignedOut(), keeper.load(), "$answer: the older session opened")
+            assertNull(keeper.current())
+            assertEquals("synced", data)
+        }
+        sessionFile.writeFails = false
+        keeper.signedIn(session("t2"))
+        assertEquals(SessionState.Active, keeper.state.value)
+        // Once there is room again, the answer that ends the pause saves the session.
+        sessionFile.writeFails = true
+        both(refused)
+        api().calendars()
+        sessionFile.writeFails = false
+        both(ok)
+        api().calendars()
+        assertEquals(SessionState.Active, keeper().load())
     }
 
     @Test
