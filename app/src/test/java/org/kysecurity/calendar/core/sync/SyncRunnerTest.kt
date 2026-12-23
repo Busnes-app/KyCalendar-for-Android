@@ -52,6 +52,23 @@ class SyncRunnerTest {
     }
 
     @Test
+    fun aMigratedRowIsJudgedOnlyOnceTheFeedDeliversItAgain() {
+        // As the v1 to v2 migration leaves it: no UID, unverified and no sync token.
+        store.putServed(ServerObject("cal", "a", "e-a", 1, "skel-a", byteArrayOf(1), uid = "", component = ""))
+        val engine = SyncEngine(api, store, { it.uid.isNotEmpty() }, { _, _ -> null }, { unlocked })
+        val runner = SyncRunner(api, engine, store)
+        api.objects["a"] = api.obj("a")
+        api.pages += ApiResult.Failed(503)
+        assertEquals(SyncRunner.Outcome.Retry, runner.run())
+        assertEquals(false, store.get("cal", "a")?.verified, "the row was judged without what opening needs")
+        assertTrue(store.quarantined.isEmpty())
+
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
+        assertEquals(SyncRunner.Outcome.Done, runner.run())
+        assertEquals(true, store.get("cal", "a")?.verified)
+    }
+
+    @Test
     fun aFailedKeyReadStillPullsObjectsAndRetries() {
         api.wrapList = ApiResult.Failed(503)
         assertEquals(SyncRunner.Outcome.Retry, runner.run())

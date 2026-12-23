@@ -2,6 +2,8 @@ package org.kysecurity.calendar.sync
 
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -16,6 +18,7 @@ import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class SyncSchedulingTest {
     @Test
@@ -59,17 +62,19 @@ class SyncSchedulingTest {
 
     @Test
     fun aPassThatThrowsDoesNotEndTheForegroundLoop() = runBlocking {
-        var calls = 0
+        val calls = AtomicInteger()
         val api = object : SyncApi by FakeApi() {
             override fun calendars(): ApiResult<List<ServerCalendar>> {
-                calls++
+                calls.incrementAndGet()
                 throw IllegalStateException("store failure")
             }
         }
         val runner = runner(api)
-        runCatching { withTimeout(250) { SyncScheduling.foregroundLoop(runner, intervalMs = 50) } }
-            .onFailure { assertTrue(it is kotlinx.coroutines.TimeoutCancellationException, "the loop ended with $it") }
-        assertTrue(calls >= 3, "the loop stopped after a failing pass: $calls calls")
+        val loop = launch { SyncScheduling.foregroundLoop(runner, intervalMs = 10) }
+        // Waits for the passes, not for a fixed time: a busy machine is slow, not wrong.
+        withTimeout(20_000) { while (calls.get() < 3) delay(10) }
+        assertTrue(loop.isActive, "the loop ended")
+        loop.cancel()
     }
 
     private fun runner(api: SyncApi) = MemoryStore().let { SyncRunner(api, SyncEngine(api, it, { true }, { _, _ -> null }, { true }), it) }
