@@ -86,8 +86,13 @@ sealed class CallbackParseResult {
  * and ky-ui `src/keyring.js`. Zero Android imports so every vector and guard runs on the JVM.
  */
 object KeyringProtocol {
-    /** The keyring/1 app label for Calendar's wrapped secrets (`openKeyringStore('calendar')` on the web). */
-    const val APP_NAME = "calendar"
+    /**
+     * The keyring/1 label and purpose of Calendar's slot envelope, as the web seals it
+     * (`calendarAccount.ts`). The web's `openKeyringStore('calendar')` only names its IndexedDB
+     * database; no envelope is sealed under that name.
+     */
+    const val WRAP_APP = "kycalendar"
+    const val SLOT_SEED_PURPOSE = "slot-seed"
     const val CALLBACK_PATH = "/auth/android/callback"
     const val XWING_MARKER = "xwing:1"
     const val XWING_PK_B64_LEN = 1622
@@ -136,7 +141,7 @@ object KeyringProtocol {
     }
 
     /**
-     * Validates an `authorize_url` returned by `POST /api/sso/kyidentity/native/start` before
+     * Validates an `authorize_url` returned by `POST /api/sso/kysignon/native/start` before
      * storing the pending flow or opening Custom Tabs (spec §2.3 step 5).
      */
     fun assertNativeAuthorizeUrl(
@@ -449,6 +454,10 @@ object KeyringProtocol {
             wrapKey.fill(0)
         }
     }
+
+    /** Opens the account's `keyring` slot payload (its `wrapped` bytes). The caller zeroes the result. */
+    fun openSlotSeed(subkey: ByteArray, orgId: String, subject: String, wrapped: ByteArray): ByteArray =
+        openKeyringV1(subkey, WRAP_APP, orgId, subject, SLOT_SEED_PURPOSE, wrapped)
 
     fun encodeBase64UrlNoPad(bytes: ByteArray): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)

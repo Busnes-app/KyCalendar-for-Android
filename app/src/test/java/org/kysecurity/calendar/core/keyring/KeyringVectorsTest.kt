@@ -176,6 +176,23 @@ class KeyringVectorsTest {
         }
     }
 
+    /** Sealed by the web's own code (`scripts/slot-seed-vector.mjs`), so the labels must agree with it. */
+    @Test
+    fun theWebsSlotSeedEnvelopeOpens() {
+        val v = loadJsonResource("slot-seed-vector.json")
+        assertEquals(v.getString("app"), KeyringProtocol.WRAP_APP)
+        assertEquals(v.getString("purpose"), KeyringProtocol.SLOT_SEED_PURPOSE)
+        val subkey = hexToBytes(v.getString("subkey_hex"))
+        val envelope = hexToBytes(v.getString("envelope_hex"))
+        val opened = KeyringProtocol.openSlotSeed(subkey, v.getString("org_id"), v.getString("user_id"), envelope)
+        assertEquals(v.getString("plaintext_hex"), bytesToHex(opened))
+        // The label is part of the key: the web's database name opens nothing.
+        val ex = assertThrows(KeyringException::class.java) {
+            KeyringProtocol.openKeyringV1(subkey, "calendar", v.getString("org_id"), v.getString("user_id"), "slot-seed", envelope)
+        }
+        assertEquals(KeyringErrorCode.DECRYPT_FAILED, ex.code)
+    }
+
     @Test
     fun xWingPrimitivesVectorsPassAllValidAndRejectAllInvalid() {
         val root = loadJsonResource("xwing-vectors.json")
