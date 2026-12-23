@@ -5,7 +5,8 @@ import org.kysecurity.calendar.core.session.Generation
 
 /**
  * [store] for work that began at [mine]: once [generation] has moved on, every write throws
- * [EndedException]. Read [mine] before the session it belongs to.
+ * [EndedException]. Read [mine] before the session it belongs to. Reads pass through, with the mark
+ * they leave when a row doesn't open: it holds nothing of the server's and goes with the store.
  */
 class GenerationStore(private val store: LocalStore, private val generation: Generation, private val mine: Long) : LocalStore by store {
 

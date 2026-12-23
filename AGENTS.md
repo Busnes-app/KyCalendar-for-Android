@@ -157,7 +157,8 @@ calendar provider.
     stale once the feed was read to its end is deleted, in one transaction with the end of `restoring`;
     until then the stored rows stay, and verified ones stay in sight. A row read is no longer stale,
     so a run cut short goes on where it stopped. A damaged row alone is repaired the same way,
-    without a new token. The outbox and quarantine stay.
+    without a new token: any read that meets one sets `restoring`. A pull opens every row
+    (`LocalStore.checkRows`) only the first time after the store is opened, never at each pass. The outbox and quarantine stay.
   - A feed or list that doesn't end is left, and the pass is retried later: a token or name given
     twice, more promised behind an empty page, over `MAX_PAGES` or `MAX_NAMES`. The order of the names
     isn't checked: it is the server's database's collation.

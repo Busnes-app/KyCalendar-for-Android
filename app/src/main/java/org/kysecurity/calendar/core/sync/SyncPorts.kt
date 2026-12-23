@@ -95,6 +95,8 @@ interface LocalStore {
      * be read again before the feed goes on from [token]. [restoring] until [restored].
      */
     fun startOver(calendar: String, token: String)
+
+    /** Kept across restarts. Also true from the moment a read finds a damaged row. */
     fun restoring(calendar: String): Boolean
 
     /** The stored version is still the server's: the row is no longer stale. */
@@ -110,8 +112,11 @@ interface LocalStore {
     fun putServed(obj: ServerObject)
     fun delete(calendar: String, name: String)
 
-    /** Whether a row of the calendar is damaged: it doesn't open, and [get] and the lists leave it out. */
-    fun damaged(calendar: String): Boolean
+    /**
+     * Opens every row of the calendar, once for each time the store is opened: later calls do nothing.
+     * A damaged row doesn't open. This, [get] and the lists leave it out and start [restoring].
+     */
+    fun checkRows(calendar: String)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
 

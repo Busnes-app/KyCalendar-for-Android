@@ -12,6 +12,7 @@ import org.kysecurity.calendar.storage.ObjectRow
 import org.kysecurity.calendar.storage.OutboxRow
 import org.kysecurity.calendar.storage.QuarantineRow
 import org.kysecurity.calendar.storage.RoomLocalStore
+import org.kysecurity.calendar.storage.SyncStateRow
 import java.lang.reflect.Proxy
 
 /** What the local store keeps readable about an event: nothing but its calendar, ETag and size. */
@@ -74,9 +75,21 @@ class RowSealTest {
     private val objects = mutableListOf<ObjectRow>()
     private val quarantined = mutableListOf<QuarantineRow>()
     private val queued = mutableListOf<OutboxRow>()
+    private var state: SyncStateRow? = SyncStateRow("cal", "t1")
+    private val reads = mutableListOf<String>()
     private val dao = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(CalendarDao::class.java)) { _, m, a ->
+        reads += m.name
         when (m.name) {
-            "putObject" -> { objects += a[0] as ObjectRow; Unit }
+            "putObject" -> { (a[0] as ObjectRow).let { new -> objects.removeAll { it.calendar == new.calendar && it.nameId == new.nameId }; objects += new }; Unit }
+            "token" -> state?.token?.takeIf { a[0] == "cal" }
+            "setToken" -> { state = state!!.copy(token = a[1] as String); Unit }
+            "restoring" -> if (a[0] == "cal" && state?.restoring == true) 1 else 0
+            "setRestoring" -> { if (a[0] == "cal") state = state?.copy(restoring = a[1] as Boolean); Unit }
+            "markUnlisted" -> {
+                objects.replaceAll { if (it.nameId in (a[1] as Set<*>)) it else it.copy(stale = true) }
+                state = state!!.copy(restoring = true)
+            }
+            "restored" -> { objects.removeAll { it.stale }; state = state!!.copy(restoring = false) }
             "quarantine" -> { (a[0] as ObjectRow).let { quarantined += QuarantineRow(it.calendar, it.nameId, it.etag) }; Unit }
             "enqueue" -> {
                 val seq = queued.size + 1L
@@ -88,6 +101,7 @@ class RowSealTest {
             "detailRows" -> objects.filter { it.calendar == a[0] }
             "objectRow" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }
             "unverified" -> objects.toList()
+            "verified" -> objects.filter { it.calendar == a[0] } // sealed alike, verified or not
             "quarantined" -> quarantined.count { it.nameId == a[1] && it.etag == a[2] }
             "outbox" -> queued.toList()
             else -> error(m.name)
@@ -125,10 +139,65 @@ class RowSealTest {
         objects[0] = objects[0].copy(etag = "e2") // passed off as another version
         assertEquals(listOf("b"), store.unverified().map { it.name })
         assertEquals(null, store.get("cal", "a"))
-        assertTrue(store.damaged("cal"))
-        assertFalse(store.damaged("other"))
         objects[0] = objects[0].copy(details = byteArrayOf(1))
         assertEquals(listOf("b"), store.unverified().map { it.name })
+    }
+
+    private val api = FakeApi()
+    private fun engine(store: LocalStore = this.store) = SyncEngine(api, store, { Verdict.KeyMissing }, { _, _ -> null }, { false })
+    private fun damage(row: Int) { objects[row] = objects[row].copy(details = byteArrayOf(1)) }
+
+    @Test
+    fun `a healthy calendar's rows are opened once, not at every pull`() {
+        for (n in listOf("a", "b")) store.putServed(obj(n))
+        assertTrue(engine().pull("cal"))
+        assertEquals(1, reads.count { it == "detailRows" })
+        reads.clear()
+        repeat(3) { assertTrue(engine().pull("cal")) }
+        assertEquals(setOf("token", "restoring", "setToken"), reads.toSet(), "a pull read rows")
+        assertTrue(api.listed.isEmpty() && api.fetched.isEmpty())
+        // The app starts again.
+        assertTrue(engine(RoomLocalStore(dao, seal)).pull("cal"))
+        assertEquals(1, reads.count { it == "detailRows" })
+    }
+
+    @Test
+    fun `a row damaged after the check is repaired once a read finds it`() {
+        val finds = mapOf<String, (LocalStore) -> Unit>(
+            "get" to { s -> assertEquals(null, s.get("cal", "a")) },
+            "unverified" to { s -> assertEquals(listOf("b"), s.unverified().map { it.name }) },
+            "verified" to { s -> assertEquals(listOf("b"), s.verified("cal").map { it.name }) },
+            "a restart" to { s -> s.checkRows("cal") },
+        )
+        for ((what, find) in finds) {
+            objects.clear()
+            for (n in listOf("a", "b")) {
+                store.putServed(obj(n))
+                api.objects[n] = obj(n)
+            }
+            assertTrue(engine().pull("cal"), what)
+            damage(0)
+            find(if (what == "a restart") RoomLocalStore(dao, seal) else store)
+            assertEquals(true, state?.restoring, "$what left no mark")
+            api.fetched.clear()
+            // The mark is on disk: the app may end before the next pull.
+            assertTrue(engine(RoomLocalStore(dao, seal)).pull("cal"), what)
+            assertEquals(listOf("a"), api.fetched, what)
+            assertEquals(false, state?.restoring, what)
+            assertEquals("a", store.get("cal", "a")?.obj?.name, what)
+        }
+    }
+
+    @Test
+    fun `the mark stays while the repair can't finish, and is written once`() {
+        store.putServed(obj("a"))
+        store.checkRows("cal")
+        damage(0)
+        repeat(3) { store.get("cal", "a") }
+        assertEquals(1, reads.count { it == "setRestoring" })
+        api.namePages += ApiResult.Unreachable
+        assertFalse(engine().pull("cal"))
+        assertEquals(true, state?.restoring)
     }
 
     @Test

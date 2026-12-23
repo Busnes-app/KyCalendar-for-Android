@@ -114,6 +114,12 @@ class HttpSyncApiTest {
     }
 
     @Test
+    fun `an object with a skeleton only comes without sealed bytes`() {
+        val (origin, _) = serve { Reply(200, """{"name":"a.ics","etag":"\"e1\"","parts_version":0,"uid":"u1","component":"VEVENT","skeleton":"S"}""") }
+        assertEquals(0, (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value.sealed.size)
+    }
+
+    @Test
     fun `a chain is read from the stored head, in order and without gaps`() {
         var reply = Reply(200, """{"records":[{"seq":3,"hash":"AA==","record":"AQ==","created_at":"x"},{"seq":4,"record":"Ag=="}]}""")
         val (origin, seen) = serve { reply }
@@ -259,7 +265,7 @@ class HttpSyncApiTest {
             JSONObject(good.toString()).put("parts_version", "1"), // a string, not a number (L1)
             JSONObject(good.toString()).put("parts_version", 1.5),
             JSONObject(good.toString()).put("skeleton", 7),
-            JSONObject(good.toString()).also { it.remove("sealed") },
+            JSONObject(good.toString()).put("sealed", JSONObject.NULL),
             JSONObject(good.toString()).put("sealed", ""),
             JSONObject(good.toString()).also { it.remove("uid") },
             JSONObject(good.toString()).put("uid", ""),

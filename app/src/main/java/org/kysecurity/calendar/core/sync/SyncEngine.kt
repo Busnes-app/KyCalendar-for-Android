@@ -145,7 +145,8 @@ class SyncEngine(
      * between two of them is in neither. [pull] deletes what is still marked at the feed's end.
      */
     private fun restore(calendar: String): Boolean {
-        if (!store.restoring(calendar) && !store.damaged(calendar)) return true
+        store.checkRows(calendar)
+        if (!store.restoring(calendar)) return true
         val names = names(calendar) ?: return false
         store.markUnlisted(calendar, names)
         for (name in names) {

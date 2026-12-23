@@ -29,6 +29,7 @@ import org.kysecurity.calendar.core.sync.WorkerKeyJson
 import org.kysecurity.calendar.core.sync.strings
 import java.security.GeneralSecurityException
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The offline store (design §5.2): Room on SQLite in credential-encrypted storage. Rows keep the
@@ -104,7 +105,7 @@ data class OutboxRow(
 data class SyncStateRow(
     val calendar: String,
     val token: String,
-    /** The server's objects have to be read again before the feed goes on from [token]. */
+    /** The server's objects have to be read again before the feed goes on from [token], or a row didn't open. */
     val restoring: Boolean = false,
 )
 
@@ -336,7 +337,13 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun markUnlisted(calendar: String, names: Set<String>) = dao.markUnlisted(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
-    override fun damaged(calendar: String) = dao.detailRows(calendar).any { it.served() == null }
+    /** The calendars [checkRows] is done with. */
+    private val checked = ConcurrentHashMap.newKeySet<String>()
+    override fun checkRows(calendar: String) {
+        if (calendar in checked) return
+        dao.detailRows(calendar).any { it.served() == null } // the first damaged one is enough: the mark covers all
+        checked += calendar
+    }
     override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified, row.stale) } }
     override fun unverified() = dao.unverified().mapNotNull { it.served() }
     override fun verified(calendar: String) = dao.verified(calendar).mapNotNull { it.served() }
@@ -357,8 +364,14 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         return ObjectRow(calendar, id, etag, partsVersion, seal.seal(details.toString().toByteArray(), listOf(OBJECTS, calendar, id, etag)), sealed, verified)
     }
 
-    /** Null for a row that doesn't open: damaged or changed on disk. One such row never hides the rest. */
-    private fun ObjectRow.served(): ServerObject? = try {
+    /**
+     * Null for a row that doesn't open: damaged or changed on disk. One such row never hides the rest,
+     * and the next pull repairs it.
+     */
+    private fun ObjectRow.served(): ServerObject? =
+        opened() ?: null.also { if (dao.restoring(calendar) == 0) dao.setRestoring(calendar, true) }
+
+    private fun ObjectRow.opened(): ServerObject? = try {
         val d = JSONObject(String(seal.open(details, listOf(OBJECTS, calendar, nameId, etag)), Charsets.UTF_8))
         ServerObject(
             calendar, d.getString("name"), etag, partsVersion, d.getString("skeleton"), sealed,

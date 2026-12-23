@@ -56,7 +56,11 @@ class MemoryStore : LocalStore {
     }
     /** Names whose row doesn't open; writing or deleting the row mends it. */
     val broken = mutableSetOf<Pair<String, String>>()
-    override fun damaged(calendar: String) = broken.any { it.first == calendar && it in rows }
+    /** The calendars whose rows were looked through since the app started. */
+    val checked = mutableSetOf<String>()
+    override fun checkRows(calendar: String) {
+        if (checked.add(calendar) && broken.any { it.first == calendar && it in rows }) restoring += calendar
+    }
     override fun markUnlisted(calendar: String, names: Set<String>) {
         for ((k, row) in rows.toMap()) if (k.first == calendar && k.second !in names) rows[k] = row.copy(stale = true)
         restoring += calendar
@@ -65,7 +69,9 @@ class MemoryStore : LocalStore {
         rows.entries.removeAll { it.key.first == calendar && it.value.stale }
         restoring -= calendar
     }
-    override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf { calendar to name !in broken }
+    override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf {
+        (calendar to name !in broken).also { opens -> if (!opens) restoring += calendar }
+    }
     override fun unverified() = rows.values.filter { !it.verified }.map { it.obj }
     override fun verified(calendar: String) = rows.values.filter { it.verified && it.obj.calendar == calendar }.map { it.obj }
     override fun markVerified(calendar: String, name: String, etag: String) {
@@ -643,13 +649,14 @@ class SyncEngineTest {
         assertEquals("t0", store.syncToken("cal"))
     }
 
-    /** "bad" is damaged, "gone" was deleted on the server while its row was damaged, "good" is fine. */
+    /** The app starts with "bad" damaged, "gone" damaged and deleted on the server, and "good" fine. */
     private fun damage() {
         for (n in listOf("good", "bad", "gone")) store.putServed(api.obj(n))
         store.markVerified("cal", "good", "e-good")
         store.setSyncToken("cal", "t5")
         store.enqueue("cal", "queued", OutboxOp.Kind.PUT, null, "x".toByteArray())
         store.broken += setOf("cal" to "bad", "cal" to "gone")
+        store.checked.clear()
         for (n in listOf("good", "bad")) api.objects[n] = api.obj(n)
     }
 
@@ -662,7 +669,7 @@ class SyncEngineTest {
         assertTrue(store.get("cal", "good")!!.verified, "a good row was hidden")
         assertEquals("t5", store.syncToken("cal"))
         assertEquals(listOf("queued"), store.outbox().map { it.name })
-        assertFalse(store.damaged("cal"))
+        assertTrue(store.broken.none { it in store.rows })
         engine.pull("cal")
         assertEquals(1, api.listed.size, "listed again without a damaged row")
     }
