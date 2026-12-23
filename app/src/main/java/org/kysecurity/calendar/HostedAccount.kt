@@ -17,6 +17,7 @@ import org.kysecurity.calendar.core.session.SignInFailure
 import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
+import org.kysecurity.calendar.core.sync.OpenSync
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
 import org.kysecurity.calendar.core.sync.Verdict
@@ -44,12 +45,6 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
 
     /** For the sign-out alone: its request is over when [SessionKeeper] stops waiting for it. */
     private val ending by lazy { AuthApi(origin, client.newBuilder().callTimeout(SessionKeeper.TELL_LIMIT_MS, TimeUnit.MILLISECONDS).build()) }
-
-    private class OpenStore(val storeId: String, val db: CalendarDatabase, val runner: SyncRunner)
-
-    /** Guards [open]: a wipe and a new store never overlap. */
-    private val storeLock = Any()
-    private var open: OpenStore? = null
 
     val keeper = SessionKeeper(
         origin = origin,
@@ -89,20 +84,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
      * The runner for the signed-in account, or null. It only pulls: nothing here can open or verify
      * an object yet, so every row stays unverified and is never shown.
      */
-    fun syncRunner(): SyncRunner? {
-        keeper.load()
-        return synchronized(storeLock) {
-            val generation = keeper.generation.now
-            // Read inside the lock: a wipe marks the session as ending before it takes the lock.
-            val session = keeper.current() ?: return null
-            open?.takeIf { it.storeId == session.storeId }?.let { return it.runner }
-            open?.db?.close()
-            val db = CalendarDatabase.open(context, session.storeId)
-            val store = GenerationStore(RoomLocalStore(db.dao()), keeper.generation, generation)
-            val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
-            val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
-            SyncRunner(api, engine, store) { store.current }.also { open = OpenStore(session.storeId, db, it) }
-        }
+    fun syncRunner(): SyncRunner? = openSync.runner()
+
+    private val openSync: OpenSync = OpenSync(keeper) { storeId, generation ->
+        val db = CalendarDatabase.open(context, storeId)
+        val store = GenerationStore(RoomLocalStore(db.dao()), keeper.generation, generation)
+        val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
+        val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
+        OpenSync.Opened(SyncRunner(api, engine, store) { store.current }, db::close)
     }
 
     /** At start: reads the session, or finishes a sign-out that was cut short. */
@@ -136,9 +125,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
 
     private fun stores(prefix: String) = context.databaseList().filter { it.startsWith(prefix) }
 
-    private fun delete(prefix: String) = synchronized(storeLock) {
-        open?.db?.close()
-        open = null
+    private fun delete(prefix: String) = openSync.whileClosed {
         stores(prefix).forEach { context.deleteDatabase(it) }
         if (stores(prefix).isNotEmpty()) throw IOException("Could not delete the calendar store.")
         // On disk before the mark that asks for it goes.
