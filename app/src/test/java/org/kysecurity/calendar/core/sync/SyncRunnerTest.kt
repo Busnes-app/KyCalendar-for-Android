@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.sync
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.session.Generation
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -154,6 +155,24 @@ class SyncRunnerTest {
         api.pages += ApiResult.Failed(503)
         assertEquals(SyncRunner.Outcome.Retry, runner.run())
         assertEquals(listOf("cal", "team"), api.pulled)
+    }
+
+    @Test
+    fun aPassWhoseSessionEndsWritesNothingMore() {
+        val generation = Generation()
+        val guarded = GenerationStore(store, generation, generation.now)
+        var pulls = 0
+        // The sign-out comes while an object is being fetched.
+        val ending = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String) = api.getObject(calendar, name).also { generation.raise(); pulls++ }
+        }
+        serveA()
+        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { true }, { _, _ -> null }, { true }), guarded) { guarded.current }
+        assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        assertEquals(1, pulls)
+        assertTrue(store.rows.isEmpty() && store.tokens.isEmpty(), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
+        assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
+        assertEquals(1, pulls, "an ended runner asked the server again")
     }
 
     @Test

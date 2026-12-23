@@ -5,6 +5,7 @@
     <string name="signin_with_account">Sign in with %1$s</string>
     <string name="signin_not_ready">Sign-in arrives in a later build. Try the demo meanwhile.</string>
     <string name="signin_revoked">Access from this device was ended, so its calendars were removed. Sign in again to get them back.</string>
+    <string name="signin_untold">This phone is signed out and its calendar is deleted. The server may still accept this sign-in until you end the session in your %1$s or it expires, within 30 days.</string>
     <string name="signin_failed_offline">Couldn\'t reach the server. Check your connection and sign in again.</string>
     <string name="signin_failed_server">The server gave an answer this app can\'t use. Try again later.</string>
     <string name="signin_failed_busy">Too many sign-in attempts. Wait a minute, then sign in again.</string>
@@ -18,6 +19,8 @@
     <string name="session_refused">The server isn\'t accepting your sign-in right now. Your calendars are still on this device and open again once it does. You can also sign in again.</string>
     <string name="session_stale">The server hasn\'t confirmed your sign-in for 24 hours. Your calendars are still on this device and open again once it does.</string>
     <string name="session_unreadable">This device can\'t read your saved sign-in right now. Restart it and try again. Signing out removes the calendars from this device.</string>
+    <string name="signing_out_title">Signing out…</string>
+    <string name="signing_out_body">Telling the server, then deleting the calendars on this phone.</string>
     <string name="session_ending">Signing out didn\'t finish. Tap Sign out to try again.</string>
     <string name="sign_out_not_started">Signing out didn\'t start, and nothing was deleted. Free up some space on this device and try again.</string>
     <string name="signed_in_title">You\'re signed in</string>

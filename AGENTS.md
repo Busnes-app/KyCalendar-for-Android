@@ -103,15 +103,19 @@ calendar provider.
   - A `401` in the server's own format (`{"error": …}` without a code), or a revocation the second
     route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
     use and the next accepting answer ends the pause. Any other `401` is an outage.
-  - Access pauses 24 hours after the server last accepted the session, or when the clock is before
-    that time, and returns with the next valid answer. `session_expired` pauses until the same
-    account signs in again; another account is refused until the person signs out.
+  - Access pauses 24 hours after the server last accepted the session and returns with the next valid
+    answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
+    after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
+    `session_expired` pauses until the same account signs in again; another account is refused until
+    the person signs out.
   - Sign-out first sets a mark that needs no Keystore (`MarkFile`); if that fails it hasn't started,
-    nothing is deleted and the person is told. Then the stores and the session go, and the server is
-    told. An unfinished one never becomes active again: the next start and `LogoutWorker` finish it.
-  - A token this device gives up is always on disk until the server has ended it, for at most 30
-    days: in its own sealed queue, or in the session file (a replaced sign-in's, or one the queue
-    couldn't take). `LogoutWorker` retries with growing gaps and has no last attempt.
+    nothing is deleted and the person is told. Then the server is told, for at most 5 seconds, and
+    then the stores and the session go whether it answered or not. One cut short never becomes active
+    again: the next start finishes the deletion without asking the server.
+  - A given-up token is **never kept** to end it later. When the server didn't confirm, the signed-out
+    screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
+  - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one
+    generation: every write checks it under one lock, so nothing begun before can write afterwards.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves

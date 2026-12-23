@@ -1,7 +1,6 @@
 package org.kysecurity.calendar.sync
 
 import android.content.Context
-import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -14,15 +13,12 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import org.kysecurity.calendar.CalendarApp
-import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -39,7 +35,6 @@ fun interface SyncHost {
 object SyncScheduling {
     const val PERIODIC_WORK = "calendar-sync-periodic"
     const val WAKE_WORK = "calendar-sync-wake"
-    const val LOGOUT_WORK = "calendar-logout"
     const val PERIOD_HOURS = 6L
     const val FOREGROUND_INTERVAL_MS = 60_000L
 
@@ -67,25 +62,6 @@ object SyncScheduling {
     fun syncNow(context: Context) {
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(WAKE_WORK, ExistingWorkPolicy.KEEP, wakeRequest())
-    }
-
-    /** Again after 30 seconds, then after twice as long each time, up to WorkManager's 5 hours. */
-    fun logoutRequest(): OneTimeWorkRequest =
-        OneTimeWorkRequestBuilder<LogoutWorker>()
-            .setConstraints(network)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.DEFAULT_BACKOFF_DELAY_MILLIS, TimeUnit.MILLISECONDS)
-            .build()
-
-    /**
-     * Unlike a sync pass this has no last attempt: nothing else may ever run in a signed-out app,
-     * and until the server is told, the token still works. [SessionKeeper] drops it after 30 days.
-     */
-    fun logoutResult(keeper: SessionKeeper): ListenableWorker.Result =
-        if (keeper.flushLogouts()) ListenableWorker.Result.success() else ListenableWorker.Result.retry()
-
-    /** Tells the server about a sign-out made offline, once there is a network. */
-    fun logoutLater(context: Context) {
-        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(LOGOUT_WORK, ExistingWorkPolicy.KEEP, logoutRequest())
     }
 
     /** At sign-out. */
@@ -117,13 +93,6 @@ object SyncScheduling {
     fun workerResult(outcome: SyncRunner.Outcome, attempt: Int): ListenableWorker.Result = when {
         outcome == SyncRunner.Outcome.Retry && attempt + 1 < MAX_ATTEMPTS -> ListenableWorker.Result.retry()
         else -> ListenableWorker.Result.success()
-    }
-}
-
-class LogoutWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
-        val keeper = (applicationContext as? CalendarApp)?.hosted?.keeper ?: return Result.success()
-        return withContext(Dispatchers.IO) { SyncScheduling.logoutResult(keeper) }
     }
 }
 

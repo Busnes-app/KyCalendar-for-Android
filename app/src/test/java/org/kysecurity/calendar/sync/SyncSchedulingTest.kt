@@ -1,6 +1,5 @@
 package org.kysecurity.calendar.sync
 
-import androidx.work.BackoffPolicy
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import kotlinx.coroutines.delay
@@ -33,13 +32,6 @@ class SyncSchedulingTest {
     fun aWakeIsExpeditedOnANetwork() {
         val spec = SyncScheduling.wakeRequest().workSpec
         assertTrue(spec.expedited, "a wake sync is not expedited")
-        assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
-    }
-
-    @Test
-    fun aLogoutRetriesWithGrowingGapsOnANetwork() {
-        val spec = SyncScheduling.logoutRequest().workSpec
-        assertEquals(BackoffPolicy.EXPONENTIAL, spec.backoffPolicy)
         assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
     }
 

@@ -6,6 +6,10 @@ import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.SyncApi
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 
 /** One small secret on disk, sealed. Android implements it under Keystore. */
 interface SealedFile {
@@ -38,8 +42,11 @@ sealed class SessionState {
     /** Not read from disk yet. */
     data object Loading : SessionState()
 
-    /** [revoked]: the server confirmed that this device's access was ended. */
-    data class SignedOut(val revoked: Boolean = false) : SessionState()
+    /**
+     * [revoked]: the server confirmed that this device's access was ended. [untold]: this device
+     * is signed out, but the server didn't confirm it and may accept the sign-in until it expires.
+     */
+    data class SignedOut(val revoked: Boolean = false, val untold: Boolean = false) : SessionState()
     data object Active : SessionState()
 
     /** Signed in, but nothing may be shown: [expired], [refused], or too long since the server accepted it. */
@@ -48,15 +55,18 @@ sealed class SessionState {
     /** There is a session this device can't read now. Nothing is deleted unless the person signs out. */
     data object Unreadable : SessionState()
 
+    /** A sign-out is under way: the server is being told, for a few seconds at most. */
+    data object SigningOut : SessionState()
+
     /** A sign-out or revocation has begun and couldn't be finished; it is tried again. */
     data object Ending : SessionState()
 }
 
 enum class SignOut {
-    /** Done on this device and on the server. */
+    /** This device holds nothing any more; [SessionState.SignedOut.untold] says if the server was told. */
     DONE,
 
-    /** Begun: the server hasn't been told yet, or something on this device is left to delete. */
+    /** Begun, but something on this device is left to delete. */
     UNFINISHED,
 
     /** It couldn't be recorded: nothing was deleted and the session goes on. */
@@ -73,28 +83,32 @@ enum class SignOut {
  *   pause access at once. The token stays in use, so the next answer that accepts it ends the pause.
  *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
  * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session; then
- *   access pauses until it does again. A clock set back pauses too.
- * - **Sign-out** works offline. It is recorded in [endingMark] before anything is deleted. The local
- *   data goes first; the token waits in its own sealed file until the server has ended it, for at
- *   most [LOGOUT_KEEP_MS].
+ *   access pauses until it does again ([SavedSession.confirmedWithin]).
+ * - **Sign-out** is recorded in [endingMark] first. Then the server is told, for at most
+ *   [tellLimitMs], and then everything goes, told or not. No token is kept to tell it later: the
+ *   person hears that the sign-in may live on. A sign-out cut short is finished at the next start,
+ *   without asking the server first.
+ * - **[generation]** is raised when an ending begins, before anything is deleted.
  *
  * [current] never blocks. Everything else does disk or network work, off the main thread.
  */
 class SessionKeeper(
     private val origin: String,
     private val sessionFile: SealedFile,
-    private val logoutFile: SealedFile,
     private val endingMark: DurableMark,
     private val data: LocalData,
     private val logout: (token: String) -> Boolean,
-    private val clock: () -> Long = System::currentTimeMillis,
+    val generation: Generation = Generation(),
+    private val tellLimitMs: Long = TELL_LIMIT_MS,
+    private val clock: () -> PhoneTime,
 ) {
     private val lock = Any()
-    private val logoutLock = Any()
 
     @Volatile
     private var saved: SavedSession? = null
-    private var savedAtMs = 0L
+
+    /** What the session file holds; [saved] may be a few minutes ahead of it. */
+    private var stored: SavedSession? = null
 
     /** A sign-out or confirmed revocation has begun and isn't finished. */
     @Volatile
@@ -109,7 +123,8 @@ class SessionKeeper(
     fun load(): SessionState = synchronized(lock) {
         when (mutableState.value) {
             SessionState.Loading, SessionState.Unreadable -> read()
-            SessionState.Ending -> end(revoked = false)
+            SessionState.SigningOut -> Unit // [signOut] does the deleting
+            SessionState.Ending -> end(untold = true)
             else -> refresh()
         }
         mutableState.value
@@ -119,65 +134,85 @@ class SessionKeeper(
         val found = try {
             sessionFile.read()?.let(SavedSession::decode)
         } catch (_: Exception) {
-            if (endingMark.isSet()) return end(revoked = false)
+            if (endingMark.isSet()) return end(untold = true)
             mutableState.value = SessionState.Unreadable
             return
         }
         when {
             endingMark.isSet() -> {
                 saved = found
-                end(revoked = false)
+                end(untold = true)
             }
             found == null -> mutableState.value = SessionState.SignedOut()
             // Another build's account: its token must not reach this build's server.
             found.session.origin != origin -> mutableState.value = SessionState.Unreadable
             else -> {
                 saved = found
-                savedAtMs = found.confirmedAtMs
+                stored = found
                 refresh()
             }
         }
     }
 
     private fun refresh() {
-        val s = saved ?: return
-        val age = clock() - s.confirmedAtMs
+        if (ending) return
+        val now = clock()
+        val before = saved ?: return
+        val s = if (now.wallMs > before.seenWallMs) before.copy(seenWallMs = now.wallMs) else before
+        saved = s
+        if (s.seenWallMs - (stored?.seenWallMs ?: 0) >= WRITE_EVERY_MS) store(s)
         mutableState.value = when {
             s.expired -> SessionState.Paused(expired = true)
             s.refused -> SessionState.Paused(expired = false, refused = true)
-            age !in 0..GRACE_MS -> SessionState.Paused(expired = false)
+            !s.confirmedWithin(GRACE_MS, now) -> SessionState.Paused(expired = false)
             else -> SessionState.Active
         }
     }
 
+    /** Best effort: losing the latest write only pauses access sooner. */
+    private fun store(s: SavedSession) {
+        if (runCatching { sessionFile.write(s.encode()) }.isSuccess) stored = s
+    }
+
     /**
-     * Keeps a completed sign-in. The same account's data stays and its earlier token is ended.
-     * Another account's sign-in is refused: its data is never replaced without a sign-out.
+     * Keeps a completed sign-in. The same account's data stays, and the server is told to end its
+     * earlier token. Another account's sign-in is refused: its data is never replaced without a sign-out.
      */
     fun signedIn(session: HostedSession) {
         load()
-        synchronized(lock) {
+        val earlier = synchronized(lock) {
             val before = saved
-            if (mutableState.value == SessionState.Unreadable || mutableState.value == SessionState.Ending) throw SignInException(SignInFailure.OTHER_ACCOUNT)
+            if (ending || mutableState.value == SessionState.Unreadable) throw SignInException(SignInFailure.OTHER_ACCOUNT)
             if (before != null && !before.session.sameAccount(session)) throw SignInException(SignInFailure.OTHER_ACCOUNT)
-            // One write replaces the token and keeps the earlier one, until the server has ended it.
-            val replaced = before?.let { it.replaced + PendingLogout(it.session.origin, it.session.token, it.confirmedAtMs) }.orEmpty()
-            val next = SavedSession(session, clock(), replaced = replaced)
+            val next = SavedSession(session, clock())
             try {
                 sessionFile.write(next.encode())
             } catch (_: Exception) {
                 throw SignInException(SignInFailure.STORAGE)
             }
             saved = next
-            savedAtMs = next.confirmedAtMs
+            stored = next
             refresh()
+            before?.takeIf { !it.expired }
         }
+        if (earlier != null) tell(earlier.session.token)
     }
 
     /** Ends a session that was started but not kept. */
     fun discard(session: HostedSession) {
-        runCatching { queueLogouts(listOf(PendingLogout(session.origin, session.token, clock()))) }.onFailure { logout(session.token) }
-        flushLogouts()
+        tell(session.token)
+    }
+
+    /** Asks the server to end [token], for at most [tellLimitMs]. True once it says it has. */
+    private fun tell(token: String): Boolean {
+        val answer = CompletableFuture<Boolean>()
+        // Its own thread: a name lookup, for one, can't be interrupted.
+        thread(isDaemon = true, name = "calendar-logout") { answer.complete(runCatching { logout(token) }.getOrDefault(false)) }
+        return try {
+            answer.get(tellLimitMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            false
+        }
     }
 
     /**
@@ -219,10 +254,12 @@ class SessionKeeper(
 
     private fun confirmed(used: HostedSession) = ifStill(used) {
         val now = clock()
-        val next = it.copy(confirmedAtMs = now, refused = false)
+        val next = it.copy(confirmed = now, refused = false, seenWallMs = now.wallMs)
         saved = next
-        // Written at most every few minutes: losing the last one only pauses access sooner.
-        if ((it.refused || now - savedAtMs !in 0..WRITE_EVERY_MS) && runCatching { sessionFile.write(next.encode()) }.isSuccess) savedAtMs = now
+        // Written at most every few minutes, but always after a pause, a restart or a changed clock.
+        val written = stored?.confirmed
+        val recent = written != null && now.boot == written.boot && now.wallMs - written.wallMs in 0..WRITE_EVERY_MS
+        if (it.refused || !recent) store(next)
         refresh()
     }
 
@@ -233,106 +270,67 @@ class SessionKeeper(
     private fun pause(used: HostedSession, change: (SavedSession) -> SavedSession) = ifStill(used) {
         val next = change(it)
         saved = next
-        runCatching { sessionFile.write(next.encode()) }
+        store(next)
         refresh()
     }
 
     private fun revoked(used: HostedSession) = ifStill(used) {
         runCatching { endingMark.set() } // without it, the next answer confirms the revocation again
-        end(revoked = true, told = setOf(used.token))
+        beginEnding(SessionState.Ending)
+        end(revoked = true)
     }
 
     /**
-     * The person's own sign-out: this device's data goes now, whatever the network does. It is
-     * recorded first; when even that fails nothing has begun, so the session simply stays.
+     * The person's own sign-out. It is recorded first; when even that fails nothing has begun, so
+     * the session simply stays. Takes [tellLimitMs] at most before the deletion starts.
      */
     fun signOut(): SignOut {
-        synchronized(lock) {
+        val leaving = synchronized(lock) {
             if (mutableState.value == SessionState.Loading) read()
+            if (mutableState.value is SessionState.SignedOut) return SignOut.DONE
+            if (mutableState.value == SessionState.SigningOut) return SignOut.UNFINISHED // the first tap is still at it
             if (runCatching { endingMark.set() }.isFailure && !ending) return SignOut.NOT_STARTED
-            end(revoked = false)
+            beginEnding(SessionState.SigningOut)
+            saved
         }
-        return if (flushLogouts()) SignOut.DONE else SignOut.UNFINISHED
+        // An expired session has ended by itself; one this device can't read stays untold.
+        val told = leaving != null && (leaving.expired || tell(leaving.session.token))
+        return synchronized(lock) {
+            end(untold = !told)
+            if (ending) SignOut.UNFINISHED else SignOut.DONE
+        }
+    }
+
+    private fun beginEnding(shown: SessionState) {
+        ending = true
+        mutableState.value = shown
+        generation.raise()
     }
 
     /**
      * Deletes everything. The mark goes last, so a crash or a failure on the way is finished later
-     * and never brings the session back. The session goes only once each token the server hasn't
-     * ended ([told] has been) waits in the logout queue: until then this file is their only record.
+     * and never brings the session back.
      */
-    private fun end(revoked: Boolean, told: Set<String> = emptySet()) {
+    private fun end(revoked: Boolean = false, untold: Boolean = false) {
         ending = true
         mutableState.value = try {
             data.wipe()
-            val waiting = tokensToEnd().filter { it.token !in told }
-            if (waiting.isNotEmpty()) queueLogouts(waiting)
             sessionFile.delete()
             endingMark.clear()
             saved = null
             ending = false
-            SessionState.SignedOut(revoked)
+            SessionState.SignedOut(revoked, untold)
         } catch (_: Exception) {
             SessionState.Ending
         }
     }
 
-    /** The tokens in the session file that this device has given up. */
-    private fun tokensToEnd(): List<PendingLogout> = saved?.let {
-        // The server ends a session at most LOGOUT_KEEP_MS after it last accepted it.
-        if (ending) it.replaced + PendingLogout(it.session.origin, it.session.token, it.confirmedAtMs) else it.replaced
-    }.orEmpty()
-
-    private fun queueLogouts(added: List<PendingLogout>) = synchronized(logoutLock) {
-        // An unreadable queue is replaced: its tokens are lost either way, and these aren't yet.
-        val queued = runCatching { queuedLogouts() }.getOrDefault(emptyList())
-        val known = queued.map { it.token }.toSet()
-        logoutFile.write(PendingLogout.encode(queued + added.filter { it.token !in known }))
-    }
-
-    /**
-     * Finishes what can be finished of a sign-out, and tells the server about every token this
-     * device has given up. True when nothing is left to do.
-     */
-    fun flushLogouts(): Boolean {
-        load()
-        val queued = runCatching { queuedLogouts() }.getOrNull()
-        val held = synchronized(lock) { tokensToEnd() }
-        // The requests run outside the locks: a slow server never holds up a sign-out.
-        val told = (queued.orEmpty() + held).distinctBy { it.token }
-            .filter { clock() - it.sinceMs > LOGOUT_KEEP_MS || (it.origin == origin && logout(it.token)) }
-            .map { it.token }.toSet()
-        val queueEmpty = queued != null && runCatching { dropQueued(told) }.getOrDefault(false)
-        return synchronized(lock) {
-            if (ending) end(revoked = false, told) else dropReplaced(told)
-            queueEmpty && !ending && tokensToEnd().isEmpty()
-        }
-    }
-
-    /** True when the queue is empty afterwards. */
-    private fun dropQueued(told: Set<String>): Boolean = synchronized(logoutLock) {
-        val queued = queuedLogouts()
-        val left = queued.filter { it.token !in told }
-        if (left.isEmpty()) logoutFile.delete() else if (left.size < queued.size) logoutFile.write(PendingLogout.encode(left))
-        left.isEmpty()
-    }
-
-    private fun dropReplaced(told: Set<String>) {
-        val s = saved ?: return
-        if (s.replaced.none { it.token in told }) return
-        val next = s.copy(replaced = s.replaced.filter { it.token !in told })
-        saved = next
-        // If this fails the server is only told once more after a restart.
-        if (runCatching { sessionFile.write(next.encode()) }.isSuccess) savedAtMs = next.confirmedAtMs
-    }
-
-    private fun queuedLogouts() = synchronized(logoutLock) { logoutFile.read()?.let(PendingLogout::decode).orEmpty() }
-
     companion object {
         /** How long an outage is tolerated before access pauses (owner rule). */
         const val GRACE_MS = 24L * 60 * 60 * 1000
 
-        /** The server's own cap on a native session's life: an older token has ended by itself. */
-        const val LOGOUT_KEEP_MS = 30L * 24 * 60 * 60 * 1000
+        /** How long a sign-out waits for the server before it deletes. */
+        const val TELL_LIMIT_MS = 5_000L
         const val WRITE_EVERY_MS = 5L * 60 * 1000
 
         const val SESSION_REVOKED = "session_revoked"

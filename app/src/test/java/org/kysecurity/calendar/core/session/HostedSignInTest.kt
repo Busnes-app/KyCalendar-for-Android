@@ -159,10 +159,9 @@ class HostedSignInTest {
     private val phone = Phone()
     private var now = 1_000_000L
     private val sessionFile = MemoryFile()
-    private val logoutFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, logoutFile, MemoryMark(), { wipes++ }, auth::logout) { now }
+    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }
@@ -197,7 +196,7 @@ class HostedSignInTest {
         assertEquals(listOf(null, null, "token-1"), cell.seen.map { it.second })
         assertNull(flows.flow)
         // Neither the app key nor the seed that opened it is kept.
-        val disk = sessionFile.bytes!!.decodeToString() + logoutFile.bytes?.decodeToString().orEmpty()
+        val disk = sessionFile.bytes!!.decodeToString()
         for (secret in listOf(ByteArray(32) { 9 }, seed)) {
             assertFalse(KeyringProtocol.encodeBase64UrlNoPad(secret) in disk || java.util.Base64.getEncoder().encodeToString(secret) in disk)
         }
@@ -329,7 +328,6 @@ class HostedSignInTest {
         complete()
         complete()
         assertEquals("token-2", keeper.current()!!.token)
-        assertTrue(keeper.flushLogouts())
         assertEquals(setOf("token-2"), cell.live)
         assertEquals(0, wipes)
     }
@@ -372,7 +370,7 @@ class HostedSignInTest {
     @Test
     fun `secrets never print`() {
         val s = HostedSession(ORIGIN, "secret-token", "u", "o", "s")
-        assertFalse(listOf(s, SavedSession(s, 1), PendingLogout(ORIGIN, "secret-token", 1)).any { "secret" in it.toString() })
+        assertFalse(listOf(s, SavedSession(s, PhoneTime(1, 1, 1))).any { "secret" in it.toString() })
     }
 
     @Test

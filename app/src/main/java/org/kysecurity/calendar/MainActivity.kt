@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
         }
         val signedIn = session !is SessionState.SignedOut
         val gate = if (signIn != KeyringUiState.Idle) signIn else when (val s = session) {
-            SessionState.Loading -> KeyringUiState.Unlocking
+            SessionState.Loading, SessionState.SigningOut -> KeyringUiState.Unlocking
             is SessionState.Paused -> KeyringUiState.Locked(
                 stringResource(if (s.expired) R.string.session_expired else if (s.refused) R.string.session_refused else R.string.session_stale),
             )
@@ -127,11 +127,13 @@ class MainActivity : ComponentActivity() {
                 onOpenSettings = null,
                 onSignOut = { work { if (signedIn) signOut(hosted) else hosted.signIn.cancel() } },
                 signedIn = signedIn,
+                signingOut = session == SessionState.SigningOut,
             )
             session is SessionState.SignedOut -> SignInScreen(
                 onTryDemo = onTryDemo,
                 onOpenUrl = ::openUrl,
                 revoked = (session as SessionState.SignedOut).revoked,
+                untold = (session as SessionState.SignedOut).untold,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
             else -> SignedInScreen(onSignOut = { work { signOut(hosted) } })

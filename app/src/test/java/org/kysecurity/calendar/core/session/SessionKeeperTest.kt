@@ -1,6 +1,5 @@
 package org.kysecurity.calendar.core.session
 
-import androidx.work.ListenableWorker
 import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -12,21 +11,29 @@ import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.SyncApi
-import org.kysecurity.calendar.sync.SyncScheduling
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** What keeps a session, what pauses it, and the only two things that delete data. */
 class SessionKeeperTest {
     private val hour = 60L * 60 * 1000
+
+    /** The wall clock; the person can set it. [pass] moves both clocks, as time does. */
     private var now = 100 * hour
+    private var elapsed = 7 * hour
+    private var boot: Int? = 3
     private val sessionFile = MemoryFile()
-    private val logoutFile = MemoryFile()
     private val endingMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
-    private var logoutWorks = true
+
+    /** The server's side of a sign-out: true once it has ended the token. */
+    private var logout: (String) -> Boolean = { true }
     private val loggedOut = mutableListOf<String>()
+    private val offline: (String) -> Boolean = { throw java.io.IOException("no network") }
 
     private val answers = mutableMapOf<String, Pair<Int, String>>()
     private val asked = mutableListOf<String>()
@@ -43,10 +50,25 @@ class SessionKeeperTest {
     private val http = HttpSyncApi.clientBuilder().build()
 
     private fun keeper() = SessionKeeper(
-        ORIGIN, sessionFile, logoutFile, endingMark,
+        ORIGIN, sessionFile, endingMark,
         data = { if (wipeFails) error("busy") else data = null },
-        logout = { logoutWorks.also { ok -> if (ok) loggedOut += it } },
-    ) { now }
+        logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
+        generation = Generation(waitMs = 300),
+        tellLimitMs = 300,
+    ) { PhoneTime(now, elapsed, boot) }
+
+    private fun pass(ms: Long) {
+        now += ms
+        elapsed += ms
+    }
+
+    /** Starts the phone again, [away] later by the clock it then has. */
+    private fun restartPhone(away: Long) {
+        now += away
+        elapsed = 1_000
+        boot = boot?.plus(1)
+        keeper = keeper()
+    }
 
     private var keeper = keeper()
 
@@ -169,10 +191,10 @@ class SessionKeeperTest {
     fun `an outage pauses access after 24 hours and ends when the server answers`() {
         keeper.signedIn(session())
         both(503 to "")
-        now += 24 * hour
+        pass(24 * hour)
         api().calendars()
         assertEquals(SessionState.Active, keeper.state.value, "paused within 24 hours")
-        now += 1
+        pass(1)
         api().calendars()
         assertEquals(SessionState.Paused(expired = false), keeper.state.value)
         assertKept("an outage")
@@ -187,61 +209,152 @@ class SessionKeeperTest {
     @Test
     fun `no network at all is an outage, not an end`() {
         keeper.signedIn(session())
-        val offline = api()
+        val api = api()
         server.stop(0)
-        now += 25 * hour
-        assertEquals(ApiResult.Unreachable, offline.calendars())
+        pass(25 * hour)
+        assertEquals(ApiResult.Unreachable, api.calendars())
         assertEquals(SessionState.Paused(expired = false), keeper.state.value)
         assertKept("no network")
     }
 
     @Test
-    fun `a clock set back pauses access`() {
+    fun `setting the clock changes nothing until the phone restarts`() {
         keeper.signedIn(session())
-        now -= hour
-        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        for (moved in listOf(-300 * hour, 700 * hour)) {
+            now += moved
+            assertEquals(SessionState.Active, keeper.load(), "moved by $moved")
+        }
+        elapsed += 24 * hour + 1
+        now -= 400 * hour
+        assertEquals(SessionState.Paused(expired = false), keeper.load(), "a clock set back hid an outage")
         assertKept("a clock change")
     }
 
     @Test
-    fun `signing out offline removes the data now and tells the server later`() {
-        logoutWorks = false
+    fun `an outage goes on counting across a restart in flight mode`() {
         keeper.signedIn(session())
-        assertEquals(SignOut.UNFINISHED, keeper.signOut())
+        restartPhone(23 * hour)
+        assertEquals(SessionState.Active, keeper.load(), "paused within 24 hours")
+        pass(hour + 1)
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        assertKept("an outage")
+    }
+
+    @Test
+    fun `a clock set back across a restart pauses access until the server answers`() {
+        keeper.signedIn(session())
+        pass(20 * hour)
+        keeper.load() // seen, and written
+        restartPhone(-10 * hour) // still after the last answer
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        both(ok)
+        api().calendars()
+        assertEquals(SessionState.Active, keeper.state.value)
+        assertEquals(SessionState.Active, keeper().load(), "the answer wasn't kept")
+    }
+
+    @Test
+    fun `without a boot count only the wall clock counts`() {
+        boot = null
+        keeper.signedIn(session())
+        pass(23 * hour)
+        assertEquals(SessionState.Active, keeper.load())
+        now -= hour
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+        now += 2 * hour + 1
+        assertEquals(SessionState.Paused(expired = false), keeper.load())
+    }
+
+    @Test
+    fun `signing out tells the server before it deletes`() {
+        keeper.signedIn(session())
+        var held: String? = null
+        logout = { held = data; assertTrue(endingMark.set); assertEquals(SessionState.SigningOut, keeper.state.value); true }
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals("synced", held, "deleted before the server was told")
+        assertEquals(listOf("t1"), loggedOut)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
         assertNull(data)
         assertNull(sessionFile.bytes)
-        assertEquals(SessionState.SignedOut(), keeper.state.value)
-        assertTrue(loggedOut.isEmpty())
-        logoutWorks = true
-        assertTrue(keeper().flushLogouts())
-        assertEquals(listOf("t1"), loggedOut)
-        assertNull(logoutFile.bytes)
+        assertFalse(endingMark.set)
     }
 
     @Test
-    fun `a sign-out the server never hears of is dropped after the token's own life`() {
-        logoutWorks = false
+    fun `signing out offline deletes everything, the token too, and says so`() {
+        for (failing in listOf(offline, { _: String -> false })) {
+            data = "synced"
+            keeper.signedIn(session())
+            logout = failing
+            assertEquals(SignOut.DONE, keeper.signOut())
+            assertNull(data)
+            assertNull(sessionFile.bytes, "the token stayed on this device")
+            assertEquals(SessionState.SignedOut(untold = true), keeper.state.value)
+        }
+    }
+
+    @Test
+    fun `a server that never answers holds a sign-out up only for its limit`() {
+        val release = CountDownLatch(1)
         keeper.signedIn(session())
-        keeper.signOut()
-        now += 30 * 24 * hour
-        assertFalse(keeper.flushLogouts())
-        now += 1
-        assertTrue(keeper.flushLogouts())
-        assertNull(logoutFile.bytes)
+        logout = { release.await(20, TimeUnit.SECONDS) }
+        val started = System.nanoTime()
+        assertEquals(SignOut.DONE, keeper.signOut())
+        val took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        release.countDown()
+        assertTrue(took in 250..10_000, "took $took ms")
+        assertNull(data)
+        assertEquals(SessionState.SignedOut(untold = true), keeper.state.value)
+        assertEquals(5_000L, SessionKeeper.TELL_LIMIT_MS)
     }
 
     @Test
-    fun `a sign-out cut short is finished at the next start`() {
+    fun `a second tap while the server is told changes nothing`() {
+        val asking = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        keeper = SessionKeeper(
+            ORIGIN, sessionFile, endingMark, { data = null },
+            { loggedOut += it; asking.countDown(); release.await(20, TimeUnit.SECONDS) }, tellLimitMs = 20_000,
+        ) { PhoneTime(now, elapsed, boot) }
+        keeper.signedIn(session())
+        val first = thread { keeper.signOut() }
+        assertTrue(asking.await(10, TimeUnit.SECONDS))
+        assertEquals(SignOut.UNFINISHED, keeper.signOut())
+        assertEquals(SessionState.SigningOut, keeper.load())
+        assertEquals("synced", data)
+        assertNull(keeper.current(), "a session being ended is still used")
+        assertEquals(SignInFailure.OTHER_ACCOUNT, runCatching { keeper.signedIn(session("t2")) }.exceptionOrNull().let { (it as SignInException).failure })
+        release.countDown()
+        first.join()
+        assertEquals(listOf("t1"), loggedOut)
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(listOf("t1"), loggedOut)
+    }
+
+    @Test
+    fun `a sign-out cut short is finished at the next start without asking the server`() {
+        keeper.signedIn(session())
+        endingMark.set = true // the app stopped while the server was being told
+        logout = { error("asked") }
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(untold = true), keeper.load())
+        assertNull(data)
+        assertNull(sessionFile.bytes)
+        assertFalse(endingMark.set)
+        assertTrue(loggedOut.isEmpty())
+    }
+
+    @Test
+    fun `a deletion that fails is tried again until it works`() {
         keeper.signedIn(session())
         wipeFails = true
-        keeper.signOut()
+        assertEquals(SignOut.UNFINISHED, keeper.signOut())
         assertEquals(SessionState.Ending, keeper.state.value)
         assertNull(keeper.current(), "a session being ended is still used")
-        assertNotNull(sessionFile.bytes)
         keeper = keeper()
         assertEquals(SessionState.Ending, keeper.load(), "a restart brought the session back")
         wipeFails = false
-        assertEquals(SessionState.SignedOut(), keeper.load())
+        assertTrue(keeper.load() is SessionState.SignedOut)
         assertNull(data)
         assertNull(sessionFile.bytes)
     }
@@ -263,9 +376,8 @@ class SessionKeeperTest {
     fun `a recorded sign-out never comes back, whatever fails after it`() {
         keeper.signedIn(session())
         wipeFails = true
-        logoutWorks = false
+        logout = offline
         sessionFile.writeFails = true
-        logoutFile.writeFails = true
         assertEquals(SignOut.UNFINISHED, keeper.signOut())
         for (unreadable in listOf(false, true)) {
             sessionFile.readFails = unreadable
@@ -274,14 +386,8 @@ class SessionKeeperTest {
             assertNull(keeper.current())
         }
         wipeFails = false
-        sessionFile.readFails = false
-        keeper = keeper()
-        assertEquals(SessionState.Ending, keeper.load(), "the only record of the token was deleted")
+        assertEquals(SessionState.SignedOut(untold = true), keeper.load(), "an unreadable token kept the data")
         assertNull(data)
-        logoutWorks = true
-        assertTrue(keeper.flushLogouts())
-        assertEquals(listOf("t1"), loggedOut)
-        assertEquals(SessionState.SignedOut(), keeper.state.value)
         assertNull(sessionFile.bytes)
         assertFalse(endingMark.set)
     }
@@ -294,65 +400,66 @@ class SessionKeeperTest {
         api().calendars()
         assertNull(data)
         assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
-        assertNull(logoutFile.bytes, "a token the server ended was queued")
+        assertTrue(loggedOut.isEmpty(), "asked to end a token the server had ended")
     }
 
     @Test
-    fun `a new sign-in keeps the earlier token until the server has ended it`() {
+    fun `a new sign-in ends the earlier token and never keeps it`() {
         keeper.signedIn(session("old"))
-        logoutFile.writeFails = true
-        logoutWorks = false
         keeper.signedIn(session("new"))
-        assertFalse(keeper.flushLogouts())
-        both(ok)
-        now += hour
-        api().calendars() // an accepted answer rewrites the session
-        keeper = keeper()
-        assertFalse(keeper.flushLogouts(), "a worker that starts the app doesn't see the waiting token")
-        assertEquals("new", keeper.current()?.token)
-        logoutWorks = true
-        assertTrue(keeper.flushLogouts())
         assertEquals(listOf("old"), loggedOut)
+        logout = offline
+        keeper.signedIn(session("newer"))
+        assertEquals("newer", keeper.current()?.token)
         assertEquals(SessionState.Active, keeper.state.value)
-        assertTrue(keeper().flushLogouts())
-        assertEquals(listOf("old"), loggedOut, "asked again after a restart")
+        assertFalse("\"new\"" in sessionFile.bytes!!.decodeToString(), "a replaced token stayed on this device")
+        assertEquals("synced", data)
     }
 
     @Test
-    fun `signing out also ends an earlier token still waiting`() {
-        logoutWorks = false
-        keeper.signedIn(session("old"))
-        keeper.signedIn(session("new"))
-        assertEquals(SignOut.UNFINISHED, keeper.signOut())
-        assertNull(sessionFile.bytes)
-        logoutWorks = true
-        assertTrue(keeper().flushLogouts())
-        assertEquals(listOf("old", "new"), loggedOut)
-    }
-
-    @Test
-    fun `an earlier token is dropped after its own life`() {
-        logoutWorks = false
-        keeper.signedIn(session("old"))
-        keeper.signedIn(session("new"))
-        now += 30 * 24 * hour
-        assertFalse(keeper.flushLogouts())
-        now += 1
-        assertTrue(keeper.flushLogouts())
-        assertFalse("old" in sessionFile.bytes!!.decodeToString())
-        assertTrue(loggedOut.isEmpty())
-    }
-
-    @Test
-    fun `the worker keeps trying for as long as a token waits`() {
-        logoutWorks = false
+    fun `an expired session is signed out without asking the server`() {
         keeper.signedIn(session())
+        both(401 to """{"code":"session_expired"}""")
+        api().calendars()
+        logout = { error("asked") }
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+    }
+
+    @Test
+    fun `nothing started before an ending can write after it`() {
+        keeper.signedIn(session())
+        val generation = keeper.generation
+        val before = generation.now
+        var written = 0
+        generation.commit(before) { written++ }
+        logout = { runCatching { generation.commit(before) { written++ } }; true }
         keeper.signOut()
-        keeper = keeper() // the worker may start the app
-        repeat(20) { assertEquals(ListenableWorker.Result.retry(), SyncScheduling.logoutResult(keeper), "run $it") }
-        logoutWorks = true
-        assertEquals(ListenableWorker.Result.success(), SyncScheduling.logoutResult(keeper))
-        assertEquals(listOf("t1"), loggedOut)
+        assertEquals(1, written, "a write went through while the server was told")
+        assertTrue(runCatching { generation.commit(before) { written++ } }.exceptionOrNull() is EndedException)
+        keeper.signedIn(session("t2"))
+        both(revoked)
+        val second = generation.now
+        api().calendars()
+        assertTrue(runCatching { generation.commit(second) { written++ } }.exceptionOrNull() is EndedException)
+        assertEquals(1, written)
+    }
+
+    @Test
+    fun `an ending waits for a write under way, but not for one that hangs`() {
+        for ((hangs, waitMs) in listOf(false to 20_000L, true to 200L)) {
+            val generation = Generation(waitMs)
+            val inside = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            var over = false
+            val writer = thread { generation.commit(0) { inside.countDown(); release.await(20, TimeUnit.SECONDS); over = true } }
+            assertTrue(inside.await(10, TimeUnit.SECONDS))
+            if (!hangs) thread { Thread.sleep(100); release.countDown() }
+            generation.raise()
+            assertEquals(!hangs, over)
+            release.countDown()
+            writer.join()
+        }
     }
 
     @Test
@@ -369,14 +476,15 @@ class SessionKeeperTest {
         sessionFile.readFails = true
         keeper = keeper()
         keeper.load()
-        keeper.signOut()
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(SessionState.SignedOut(untold = true), keeper.state.value, "nobody could tell the server")
         assertNull(data)
         assertNull(sessionFile.bytes)
     }
 
     @Test
     fun `a session for another server is never used`() {
-        sessionFile.bytes = SavedSession(HostedSession("https://calendar.krotri.app", "prod", "u", "o", "s"), now).encode()
+        sessionFile.bytes = SavedSession(HostedSession("https://calendar.krotri.app", "prod", "u", "o", "s"), PhoneTime(now, elapsed, boot)).encode()
         assertEquals(SessionState.Unreadable, keeper.load())
         assertNull(keeper.current())
         assertKept("another build's session")

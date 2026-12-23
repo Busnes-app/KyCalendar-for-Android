@@ -11,7 +11,13 @@ import java.util.concurrent.locks.ReentrantLock
  * Passes never overlap: the scheduled job, an expedited wake and the foreground loop share one
  * runner, and a pass that finds another running skips rather than waits.
  */
-class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, private val store: LocalStore) {
+class SyncRunner(
+    private val api: SyncApi,
+    private val engine: SyncEngine,
+    private val store: LocalStore,
+    /** False once the session this runner was made for has ended. */
+    private val current: () -> Boolean = { true },
+) {
     enum class Outcome {
         /** Every calendar pulled, or another pass was already running. */
         Done,
@@ -30,6 +36,7 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
     private val running = ReentrantLock()
 
     fun run(): Outcome {
+        if (!current()) return Outcome.SignedOut
         if (!running.tryLock()) return Outcome.Done
         try {
             val calendars = when (val list = api.calendars()) {
@@ -52,6 +59,10 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine, priva
             engine.verifyPending(keys.ready)
             if (!keys.complete) complete = false
             return if (complete) Outcome.Done else Outcome.Retry
+        } catch (e: Exception) {
+            // Ended in the middle of a pass: its writes are refused and its store may be closed.
+            if (current()) throw e
+            return Outcome.SignedOut
         } finally {
             running.unlock()
         }

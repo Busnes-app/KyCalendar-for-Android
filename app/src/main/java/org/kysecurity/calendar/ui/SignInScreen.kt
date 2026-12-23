@@ -26,10 +26,16 @@ import org.kysecurity.calendar.R
 /**
  * The signed-out screen. The sign-in button shows only where [onSignIn] is given: the staging
  * build ([SignInConfig.offered]). Every other build says that sign-in comes later. [revoked] says
- * why the person is signed out. Try demo always works offline.
+ * why the person is signed out, and [untold] that the server may still accept the ended sign-in. Try demo always works offline.
  */
 @Composable
-fun SignInScreen(onTryDemo: () -> Unit, onOpenUrl: (String) -> Unit, revoked: Boolean = false, onSignIn: (() -> Unit)? = null) {
+fun SignInScreen(
+    onTryDemo: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    revoked: Boolean = false,
+    untold: Boolean = false,
+    onSignIn: (() -> Unit)? = null,
+) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(
@@ -51,6 +57,13 @@ fun SignInScreen(onTryDemo: () -> Unit, onOpenUrl: (String) -> Unit, revoked: Bo
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (untold) {
+                    Text(
+                        stringResource(R.string.signin_untold, stringResource(R.string.account_brand_name)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
                     )
                 }
                 if (onSignIn != null) {

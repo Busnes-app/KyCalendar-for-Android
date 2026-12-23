@@ -59,6 +59,8 @@ fun KeyringLockScreen(
     onSignOut: () -> Unit,
     /** False while no account is on this device: leaving the sign-in is then a cancel. */
     signedIn: Boolean = true,
+    /** The progress shown is that of a sign-out. */
+    signingOut: Boolean = false,
 ) {
     Surface(
         modifier = Modifier
@@ -104,14 +106,14 @@ fun KeyringLockScreen(
 
                     if (keyringState.inProgress) {
                         Text(
-                            text = stringResource(R.string.keyring_unlocking_title),
+                            text = stringResource(if (signingOut) R.string.signing_out_title else R.string.keyring_unlocking_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center,
                         )
                         CircularProgressIndicator(modifier = Modifier.padding(vertical = 8.dp))
                         Text(
-                            text = stringResource(R.string.keyring_unlocking_body),
+                            text = stringResource(if (signingOut) R.string.signing_out_body else R.string.keyring_unlocking_body),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
