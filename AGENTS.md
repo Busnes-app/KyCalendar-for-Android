@@ -196,6 +196,9 @@ calendar provider.
 - **Play upload:** the last job of `release.yml`, `publish-play`, sends the signed bundle to Play's
   internal track as a draft, which somebody rolls out in the console. Without
   `PLAY_SERVICE_ACCOUNT_JSON` in the `release` environment it only warns.
+  It runs after the GitHub release is public. If it fails, rerun that job alone within 7 days,
+  while the `play-bundle` artifact is kept, or upload the release's `*-play.aab` in the console
+  by hand. Never run the whole workflow again: the version is used.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
   protected by `concurrency: release`). The unsigned `validate-and-build` job checks out the exact
