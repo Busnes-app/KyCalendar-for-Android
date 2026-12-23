@@ -177,7 +177,22 @@ class SessionKeeper(
             SessionState.Ending -> if (about == null) read() else end()
             else -> refresh()
         }
+        dateEnd()
         mutableState.value
+    }
+
+    /**
+     * An older version of the app didn't store when the session ended, and the last accepted request may
+     * be long before that: the days of [askAfterEnd] start now. If that can't be saved, it holds for this
+     * process and the next [load] tries again.
+     */
+    private fun dateEnd() {
+        val ended = saved?.takeIf { !ending && it.expired } ?: return
+        val dated = if (ended.expiredWallMs == null) ended.copy(expiredWallMs = clock().wallMs) else ended
+        saved = dated
+        if (stored?.let { it.expired && it.expiredWallMs == null } == true) {
+            runCatching { sessionFile.write(dated.encode()) }.onSuccess { stored = dated }
+        }
     }
 
     private fun read() {

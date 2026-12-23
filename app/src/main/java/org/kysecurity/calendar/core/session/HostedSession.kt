@@ -60,7 +60,7 @@ class SavedSession(
     val suspended: Boolean = false,
     /** Names this one sign-in, so that an [EndingMark] can't end a later one. */
     val id: String = newId(),
-    /** With [expired]: the wall clock when the server said so. */
+    /** With [expired]: the wall clock when the server said so. Older files lack it, see [SessionKeeper.load]. */
     val expiredWallMs: Long? = null,
 ) {
     fun copy(
@@ -75,7 +75,7 @@ class SavedSession(
      * Whether an ended sign-in may still be asked about, [limitMs] long. The phone may have restarted
      * since, so only the wall clock can tell; it decides how long to ask, never what may be shown.
      */
-    fun endedWithin(limitMs: Long, now: PhoneTime): Boolean = expired && now.wallMs - (expiredWallMs ?: confirmed.wallMs) <= limitMs
+    fun endedWithin(limitMs: Long, now: PhoneTime): Boolean = expired && expiredWallMs != null && now.wallMs - expiredWallMs <= limitMs
 
     /**
      * Whether the server accepted the session within [limitMs]. Counted on the clock nobody can

@@ -286,13 +286,38 @@ class SessionKeeperTest {
         assertEquals("t1", keeper.ended()?.token)
     }
 
-    @Test
-    fun `an ended session of an older app version is asked about too`() {
+    /** An ended session as an older version of the app stored it, [away] after the last accepted request. */
+    private fun endedInAnOlderVersion(away: Long) {
         endThere()
         sessionFile.bytes = org.json.JSONObject(sessionFile.bytes!!.decodeToString()).apply { remove("expired_wall_ms") }.toString().toByteArray()
-        keeper = keeper()
+        restartPhone(away)
+        both(revoked)
+    }
+
+    @Test
+    fun `an ended session of an older app version is asked about from now on`() {
+        endedInAnOlderVersion(away = 150 * 24 * hour)
         keeper.load()
-        assertEquals("t1", keeper.ended()?.token)
+        askAfterEnd()
+        assertNull(data)
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+    }
+
+    @Test
+    fun `the days of an older app version's ended session start once, as soon as that can be saved`() {
+        endedInAnOlderVersion(away = 150 * 24 * hour)
+        sessionFile.writeFails = true
+        keeper.load()
+        assertEquals("t1", keeper.ended()?.token, "for this process")
+        assertKept("a failed save")
+
+        pass(60 * 24 * hour)
+        sessionFile.writeFails = false
+        keeper.load() // the same start of the app saves it later, with the time it began
+        restartPhone(away = 41 * 24 * hour)
+        keeper.load()
+        assertNull(keeper.ended())
+        assertKept("100 days")
     }
 
     @Test
