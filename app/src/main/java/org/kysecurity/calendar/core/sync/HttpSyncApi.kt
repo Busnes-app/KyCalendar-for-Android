@@ -111,6 +111,12 @@ class HttpSyncApi(
             )
         }
 
+    override fun names(calendar: String, after: String?): ApiResult<NamesPage> =
+        call("GET", listOf("calendars", calendar, "objects"), query = listOfNotNull(after?.let { "after" to it })) { body ->
+            val j = JSONObject(body)
+            NamesPage(j.getJSONArray("names").strings().onEach(::requireName), j.strictBoolean("has_more"))
+        }
+
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
         call("GET", listOf("calendars", calendar, "objects", name)) { body ->
             val j = JSONObject(body)

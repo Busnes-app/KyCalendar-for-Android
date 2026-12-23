@@ -11,7 +11,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.kysecurity.calendar.core.session.HostedSession
+import org.kysecurity.calendar.core.session.LocalData
+import org.kysecurity.calendar.core.session.PhoneTime
+import org.kysecurity.calendar.core.session.SessionKeeper
+import org.kysecurity.calendar.core.session.SignOut
 import java.io.File
+import java.security.KeyStore
 
 /** One account's files go without touching another's, and an unreadable key deletes nothing. */
 class AccountStoresTest {
@@ -62,11 +68,53 @@ class AccountStoresTest {
     }
 
     @Test
-    fun aStoreWithoutItsKeyIsReplacedAndNoOther() {
+    fun aStoreWithoutItsKeyIsNeitherDeletedNorGivenANewOne() {
         make("aa")
         make("bb")
         assertTrue(keyFile("aa").delete())
+        assertNull(stores.seal("aa"))
+        assertFalse(keyFile("aa").exists())
+        assertTrue(database("aa").exists() && database("bb").exists())
+        // As a wipe cut short after the key went: the next try finishes it.
+        stores.delete("aa")
+        assertFalse(database("aa").exists())
         assertNotNull(stores.seal("aa"))
-        assertEquals(listOf(false, true), listOf(database("aa").exists(), database("bb").exists()))
+        assertNotNull(stores.seal("bb"))
+    }
+
+    /** Keystore lost the key for good: signing out needs none, and the next sign-in starts afresh. */
+    @Test
+    fun signingOutAndInMendsAStoreWhoseKeystoreKeyIsGone() {
+        fun mark(name: String) = MarkFile(File(context.noBackupFilesDir, name)).also { it.clear() }
+        val sessionFile = KeystoreSealedFile(context, "test_session").also { it.delete() }
+        val keeper = SessionKeeper(
+            "https://calendar.example", sessionFile, mark("test_ending"), mark("test_account"), mark("test_paused"),
+            data = object : LocalData {
+                override fun wipe(storeId: String) = stores.delete(storeId)
+                override fun any() = stores.any()
+                override fun wipeAll() = stores.deleteAll()
+            },
+            logout = { true },
+        ) { PhoneTime(1_000, 1_000, 1) }
+        val session = HostedSession("https://calendar.example", "t1", "u1", "o1", "s1")
+        val id = session.storeId
+        try {
+            keeper.signedIn(session)
+            make(id)
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.apply {
+                val alias = aliases().toList().single { id in it }
+                deleteEntry(alias)
+            }
+            assertNull(stores.seal(id))
+            assertTrue("deleted without a sign-out", database(id).exists() && keyFile(id).exists())
+
+            assertEquals(SignOut.DONE, keeper.signOut())
+            assertFalse(database(id).exists() || keyFile(id).exists())
+            keeper.signedIn(HostedSession("https://calendar.example", "t2", "u1", "o1", "s1"))
+            assertArrayEquals(byteArrayOf(5), stores.seal(id)!!.let { it.open(it.seal(byteArrayOf(5), place), place) })
+        } finally {
+            keeper.signOut()
+            sessionFile.delete()
+        }
     }
 }

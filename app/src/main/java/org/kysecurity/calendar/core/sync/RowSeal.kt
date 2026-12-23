@@ -56,13 +56,13 @@ class RowSeal(key: ByteArray) {
         private fun derive(key: ByteArray, use: String) = mac(SecretKeySpec(key, HMAC), "$PURPOSE/v1/$use")
 
         /**
-         * The seal whose key is in [file]. Without a key, no store can be read, so [clear] deletes
-         * any that is left before a new key is made. A key that can't be read throws and nothing is
-         * deleted: Keystore may work again later.
+         * The seal whose key is in [file]. A new key is made only while [fresh]: there is no store
+         * yet. A key that is missing beside its store, or can't be read, throws and nothing is
+         * deleted: only the person's own sign-out gives the store up.
          */
-        fun load(file: SealedFile, clear: () -> Unit): RowSeal {
+        fun load(file: SealedFile, fresh: () -> Boolean): RowSeal {
             val key = file.read()?.let(::decode) ?: run {
-                clear()
+                check(fresh()) { "the store's key is missing" }
                 ByteArray(KEY_BYTES).also {
                     SecureRandom().nextBytes(it)
                     file.write(encode(it))

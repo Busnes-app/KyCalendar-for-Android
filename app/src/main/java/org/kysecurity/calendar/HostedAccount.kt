@@ -1,8 +1,10 @@
 package org.kysecurity.calendar
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import kotlinx.coroutines.flow.StateFlow
 import org.kysecurity.calendar.core.keyring.AllowedBrowser
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
@@ -87,7 +89,18 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
      */
     fun syncRunner(): SyncRunner? = openSync.runner()
 
-    private val openSync: OpenSync = OpenSync(keeper) { storeId, generation ->
+    /** A sign-in that requests may use is here, whether or not its store opens. */
+    fun signedIn(): Boolean = keeper.current() != null
+
+    /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
+    val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
+
+    private val openSync: OpenSync = OpenSync(
+        keeper,
+        clock = SystemClock::elapsedRealtime,
+        // With no database here it's the new key that couldn't be stored, and signing out mends nothing.
+        telling = { stores.any() && !context.getSystemService(KeyguardManager::class.java).isDeviceLocked },
+    ) { storeId, generation ->
         val seal = stores.seal(storeId) ?: return@OpenSync null
         val db = CalendarDatabase.open(context, storeId)
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)

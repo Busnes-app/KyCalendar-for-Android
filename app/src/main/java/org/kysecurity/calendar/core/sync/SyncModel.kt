@@ -6,6 +6,9 @@ data class Change(val seq: Long, val name: String, val deleted: Boolean)
 /** A page of the change feed; continue with [syncToken] while [hasMore]. */
 data class ChangesPage(val changes: List<Change>, val syncToken: String, val hasMore: Boolean)
 
+/** A page of a calendar's object names; continue after the last while [hasMore]. */
+data class NamesPage(val names: List<String>, val hasMore: Boolean)
+
 /**
  * One calendar as the server lists it (`GET /api/e2ee/v1/calendars`). [sealedMetadata] holds its
  * name, sealed; null when the server has none. [kind], [role] and [components] keep the server's

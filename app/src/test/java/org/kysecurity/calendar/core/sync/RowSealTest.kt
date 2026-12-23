@@ -42,33 +42,32 @@ class RowSealTest {
     }
 
     @Test
-    fun `a key is made once, and stores without one are cleared first`() {
+    fun `a key is made once, and never for a store that has lost its own`() {
         val file = MemoryFile()
-        var cleared = 0
-        val first = RowSeal.load(file) { assertEquals(null, file.bytes, "the key came first"); cleared++ }
-        assertEquals(1, cleared)
-        val again = RowSeal.load(file) { cleared++ }
-        assertEquals(1, cleared)
+        assertTrue(runCatching { RowSeal.load(file) { false } }.isFailure)
+        assertEquals(null, file.bytes, "a new key was made beside an old store")
+        val first = RowSeal.load(file) { true }
+        val again = RowSeal.load(file) { false }
         assertArrayEquals("x".toByteArray(), again.open(first.seal("x".toByteArray(), place), place))
-        assertNotEquals(first.nameId("c", "n"), RowSeal.load(MemoryFile()) {}.nameId("c", "n"), "two stores share a key")
+        assertNotEquals(first.nameId("c", "n"), RowSeal.load(MemoryFile()) { true }.nameId("c", "n"), "two stores share a key")
     }
 
     @Test
     fun `a key that can't be read deletes nothing and is never replaced`() {
         val file = MemoryFile()
-        RowSeal.load(file) {}
+        RowSeal.load(file) { true }
         val good = file.bytes!!
         file.readFails = true
-        assertTrue(runCatching { RowSeal.load(file) { error("cleared") } }.exceptionOrNull()!!.message == "keystore")
+        assertTrue(runCatching { RowSeal.load(file) { true } }.exceptionOrNull()!!.message == "keystore")
         file.readFails = false
         for (bad in listOf("{}", good.decodeToString().replace("calendar-rows", "calendar-keys"), """{"v":1,"purpose":"calendar-rows","key":"AAAA"}""")) {
             file.bytes = bad.toByteArray()
-            assertTrue(runCatching { RowSeal.load(file) { error("cleared") } }.exceptionOrNull() is org.json.JSONException, bad)
+            assertTrue(runCatching { RowSeal.load(file) { true } }.exceptionOrNull() is org.json.JSONException, bad)
             assertEquals(bad, file.bytes!!.decodeToString())
         }
         file.bytes = null
         file.writeFails = true
-        assertTrue(runCatching { RowSeal.load(file) {} }.isFailure, "a key that wasn't kept was used")
+        assertTrue(runCatching { RowSeal.load(file) { true } }.isFailure, "a key that wasn't kept was used")
     }
 
     /** Room's DAO as three lists, holding rows exactly as they would go to disk. */
@@ -79,7 +78,14 @@ class RowSealTest {
         when (m.name) {
             "putObject" -> { objects += a[0] as ObjectRow; Unit }
             "quarantine" -> { (a[0] as ObjectRow).let { quarantined += QuarantineRow(it.calendar, it.nameId, it.etag) }; Unit }
-            "enqueue" -> { queued += OutboxRow(1, a[0] as String, a[1] as ByteArray); 1L }
+            "enqueue" -> {
+                val seq = queued.size + 1L
+                @Suppress("UNCHECKED_CAST")
+                queued += OutboxRow(seq, a[0] as String, (a[1] as (Long) -> ByteArray)(seq))
+                seq
+            }
+            "replaceOp" -> { queued.replaceAll { if (it.seq == (a[0] as OutboxRow).seq) a[0] as OutboxRow else it }; Unit }
+            "detailRows" -> objects.filter { it.calendar == a[0] }
             "objectRow" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }
             "unverified" -> objects.toList()
             "quarantined" -> quarantined.count { it.nameId == a[1] && it.etag == a[2] }
@@ -119,6 +125,8 @@ class RowSealTest {
         objects[0] = objects[0].copy(etag = "e2") // passed off as another version
         assertEquals(listOf("b"), store.unverified().map { it.name })
         assertEquals(null, store.get("cal", "a"))
+        assertTrue(store.damaged("cal"))
+        assertFalse(store.damaged("other"))
         objects[0] = objects[0].copy(details = byteArrayOf(1))
         assertEquals(listOf("b"), store.unverified().map { it.name })
     }
@@ -127,6 +135,18 @@ class RowSealTest {
     fun `a queued write that doesn't open stops the queue`() {
         store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
         queued[0] = queued[0].copy(calendar = "other")
+        assertTrue(runCatching { store.outbox() }.isFailure)
+    }
+
+    @Test
+    fun `queued writes can't trade places, and a replaced one keeps its own`() {
+        store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
+        store.enqueue("cal", "b", OutboxOp.Kind.PUT, null, byteArrayOf(2))
+        store.replaceOp(store.outbox()[1].copy(ifMatch = "e9"))
+        assertEquals(listOf(1L to null, 2L to "e9"), store.outbox().map { it.seq to it.ifMatch })
+        val (a, b) = queued.toList()
+        queued[0] = a.copy(details = b.details)
+        queued[1] = b.copy(details = a.details)
         assertTrue(runCatching { store.outbox() }.isFailure)
     }
 }

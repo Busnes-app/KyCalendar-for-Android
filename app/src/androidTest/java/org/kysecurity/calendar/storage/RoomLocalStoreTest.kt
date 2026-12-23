@@ -88,7 +88,7 @@ class RoomLocalStoreTest {
         key.delete()
         val onDisk = CalendarDatabase.open(context, "seal-test")
         try {
-            val sealed = RoomLocalStore(onDisk.dao(), RowSeal.load(key) {})
+            val sealed = RoomLocalStore(onDisk.dao(), RowSeal.load(key) { true })
             val secret = ServerObject("cal", "MARK-name", "e1", 1, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "VEVENT", listOf(WorkerKey("MARK-worker", 1, byteArrayOf(9))))
             sealed.putServed(secret)
             sealed.putServed(secret.copy(name = "MARK-other"))
@@ -98,7 +98,7 @@ class RoomLocalStoreTest {
             assertTrue("the write isn't on disk", files.sumOf { it.length() } > 0 && files.any { "cal" in it.readBytes().toString(Charsets.ISO_8859_1) })
             for (f in files) assertFalse(f.name, "MARK" in f.readBytes().toString(Charsets.ISO_8859_1))
             // The key reads back.
-            assertEquals("MARK-uid", RoomLocalStore(onDisk.dao(), RowSeal.load(key) { error("cleared") }).get("cal", "MARK-name")!!.obj.uid)
+            assertEquals("MARK-uid", RoomLocalStore(onDisk.dao(), RowSeal.load(key) { false }).get("cal", "MARK-name")!!.obj.uid)
         } finally {
             onDisk.close()
             context.deleteDatabase("$name.db")
@@ -162,5 +162,30 @@ class RoomLocalStoreTest {
         store.markVerified("cal", "q", "e1")
         store.quarantine(obj("q", "e1"))
         assertEquals(listOf("a"), store.verified("cal").map { it.name })
+    }
+
+    @Test
+    fun damagedRowsAreFoundAndOnlyListedNamesAreKept() {
+        for (n in listOf("a", "b", "c")) store.putServed(obj(n, "e1"))
+        store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))
+        assertFalse(store.damaged("cal"))
+        db.openHelper.writableDatabase.execSQL("UPDATE objects SET details = x'01' WHERE nameId = ?", arrayOf(RowSeal(ByteArray(32) { 7 }).nameId("cal", "b")))
+        assertTrue(store.damaged("cal"))
+        assertFalse(store.damaged("other"))
+        assertNull(store.get("cal", "b"))
+        store.retain("cal", setOf("a"))
+        assertFalse(store.damaged("cal"))
+        assertEquals(listOf("a", "x"), store.unverified().map { it.name }.sorted())
+    }
+
+    @Test
+    fun queuedWritesCannotTradePlacesOnDisk() {
+        store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
+        store.enqueue("cal", "b", OutboxOp.Kind.PUT, null, byteArrayOf(2))
+        db.openHelper.writableDatabase.apply {
+            execSQL("UPDATE outbox SET seq = 9 WHERE seq = 1")
+            execSQL("UPDATE outbox SET seq = 1 WHERE seq = 2")
+        }
+        assertTrue(runCatching { store.outbox() }.isFailure)
     }
 }

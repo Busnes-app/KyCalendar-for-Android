@@ -335,4 +335,18 @@ class HttpSyncApiTest {
         val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         assertEquals(ApiResult.Unreachable, api("http://127.0.0.1:$port").changes("cal_1", null))
     }
+
+    @Test
+    fun `object names are listed page by page and checked`() {
+        var reply = Reply(200, """{"names":["a.ics","b.ics"],"has_more":true}""")
+        val (origin, seen) = serve { reply }
+        assertEquals(ApiResult.Ok(NamesPage(listOf("a.ics", "b.ics"), true)), api(origin).names("cal_1", null))
+        api(origin).names("cal_1", "b +.ics")
+        assertEquals(listOf("/api/e2ee/v1/calendars/cal_1/objects"), seen.map { it.rawPath }.distinct())
+        assertEquals(listOf(null, "after=b%20%2B.ics"), seen.map { it.query })
+        for (page in listOf("""{"names":["../x"],"has_more":false}""", """{"names":[1],"has_more":false}""", """{"names":["a"]}""", """{"has_more":false}""")) {
+            reply = Reply(200, page)
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).names("cal_1", null), page)
+        }
+    }
 }

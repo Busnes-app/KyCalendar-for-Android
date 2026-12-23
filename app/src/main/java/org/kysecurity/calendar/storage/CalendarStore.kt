@@ -91,7 +91,7 @@ data class QuarantineRow(val calendar: String, val nameId: String, val etag: Str
 data class OutboxRow(
     val seq: Long,
     val calendar: String,
-    /** Name, kind, condition and body, sealed for this calendar. */
+    /** Name, kind, condition and body, sealed for this calendar and [seq]. */
     val details: ByteArray,
 )
 
@@ -161,6 +161,18 @@ interface CalendarDao {
     @Query("SELECT * FROM objects WHERE calendar = :calendar AND nameId = :nameId")
     fun objectRow(calendar: String, nameId: String): ObjectRow?
 
+    /** Without the sealed bytes, which [ObjectRow.details] doesn't need to open. */
+    @Query("SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified FROM objects WHERE calendar = :calendar")
+    fun detailRows(calendar: String): List<ObjectRow>
+
+    @Query("SELECT nameId FROM objects WHERE calendar = :calendar")
+    fun nameIds(calendar: String): List<String>
+
+    @Transaction
+    fun retain(calendar: String, nameIds: Set<String>) {
+        for (id in nameIds(calendar)) if (id !in nameIds) deleteObject(calendar, id)
+    }
+
     @Query("SELECT * FROM objects WHERE NOT verified")
     fun unverified(): List<ObjectRow>
 
@@ -199,9 +211,9 @@ interface CalendarDao {
     }
 
     @Transaction
-    fun enqueue(calendar: String, details: ByteArray): Long {
+    fun enqueue(calendar: String, details: (seq: Long) -> ByteArray): Long {
         val seq = maxSeq() + 1
-        insertOp(OutboxRow(seq, calendar, details))
+        insertOp(OutboxRow(seq, calendar, details(seq)))
         return seq
     }
 }
@@ -262,6 +274,8 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     }
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
+    override fun damaged(calendar: String) = dao.detailRows(calendar).any { it.served() == null }
+    override fun retain(calendar: String, names: Set<String>) = dao.retain(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun clearCalendar(calendar: String) = dao.clearCalendar(calendar)
     override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified) } }
     override fun unverified() = dao.unverified().mapNotNull { it.served() }
@@ -270,9 +284,9 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun quarantine(obj: ServerObject) = dao.quarantine(obj.row(verified = false))
     override fun isQuarantined(calendar: String, name: String, etag: String) = dao.quarantined(calendar, seal.nameId(calendar, name), etag) > 0
     override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =
-        dao.enqueue(calendar, op(name, kind, ifMatch, body, calendar))
+        dao.enqueue(calendar) { seq -> op(seq, name, kind, ifMatch, body, calendar) }
     override fun outbox() = dao.outbox().map { it.op() }
-    override fun replaceOp(op: OutboxOp) = dao.replaceOp(OutboxRow(op.seq, op.calendar, op(op.name, op.kind, op.ifMatch, op.body, op.calendar)))
+    override fun replaceOp(op: OutboxOp) = dao.replaceOp(OutboxRow(op.seq, op.calendar, op(op.seq, op.name, op.kind, op.ifMatch, op.body, op.calendar)))
     override fun dropOp(seq: Long) = dao.dropOp(seq)
 
     private fun ServerObject.row(verified: Boolean): ObjectRow {
@@ -296,15 +310,19 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         null // too short to be sealed
     }
 
-    private fun op(name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?, calendar: String): ByteArray {
+    /**
+     * Sealed to its number too, so that two rows can't trade places. A number comes again once the last
+     * op is dropped, so an old copy put back under it would open, as putting back the whole file would.
+     */
+    private fun op(seq: Long, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?, calendar: String): ByteArray {
         val details = JSONObject().put("name", name).put("kind", kind.name).putOpt("if_match", ifMatch)
             .putOpt("body", body?.let(Base64.getEncoder()::encodeToString))
-        return seal.seal(details.toString().toByteArray(), listOf(OUTBOX, calendar))
+        return seal.seal(details.toString().toByteArray(), listOf(OUTBOX, calendar, seq.toString()))
     }
 
     /** Throws when it doesn't open: a queued write is never skipped. */
     private fun OutboxRow.op(): OutboxOp {
-        val d = JSONObject(String(seal.open(details, listOf(OUTBOX, calendar)), Charsets.UTF_8))
+        val d = JSONObject(String(seal.open(details, listOf(OUTBOX, calendar, seq.toString())), Charsets.UTF_8))
         return OutboxOp(
             seq, calendar, d.getString("name"), OutboxOp.Kind.valueOf(d.getString("kind")),
             if (d.has("if_match")) d.getString("if_match") else null,

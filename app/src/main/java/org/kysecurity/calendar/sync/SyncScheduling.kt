@@ -23,12 +23,13 @@ import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
-/**
- * Implemented by the Application once a person is signed in: the one [SyncRunner] every trigger
- * shares. Null while signed out, and then every trigger does nothing.
- */
-fun interface SyncHost {
+/** Implemented by the Application. Signed out, every trigger does nothing. */
+interface SyncHost {
+    /** The one runner every trigger shares. Null while signed out, or while the store can't be opened. */
     fun syncRunner(): SyncRunner?
+
+    /** Tells the two apart; ask after [syncRunner], which reads the session. */
+    fun signedIn(): Boolean
 }
 
 /** The three sync triggers of design §5.1. Each runs a pull-and-verify pass only (see [SyncRunner]). */
@@ -73,13 +74,20 @@ object SyncScheduling {
 
     /**
      * In the foreground: a pass on open, then every [intervalMs], until the caller is cancelled or
-     * the session is gone ([SyncRunner.Outcome.SignedOut]). A pass that throws is retried at the
-     * next interval: one bad pass never takes the screen down.
+     * the session is gone ([SyncRunner.Outcome.SignedOut]). A store that doesn't open and a pass that
+     * throws are tried again at the next interval: neither takes the screen down. [onSignedIn] runs
+     * once, before the first pass, whether or not the store opens.
      */
-    suspend fun foregroundLoop(runner: SyncRunner, intervalMs: Long = FOREGROUND_INTERVAL_MS) {
+    suspend fun foregroundLoop(host: SyncHost, onSignedIn: () -> Unit = {}, intervalMs: Long = FOREGROUND_INTERVAL_MS) {
+        var runner = withContext(Dispatchers.IO) { host.syncRunner() }
+        if (runner == null && !host.signedIn()) return
+        onSignedIn()
         while (coroutineContext.isActive) {
             val outcome = try {
-                withContext(Dispatchers.IO) { runner.run() }
+                withContext(Dispatchers.IO) {
+                    runner = runner ?: host.syncRunner()
+                    pass(host, runner)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -90,6 +98,10 @@ object SyncScheduling {
         }
     }
 
+    /** One pass; without a [runner] a signed-in account's is tried again. */
+    fun pass(host: SyncHost, runner: SyncRunner?): SyncRunner.Outcome =
+        runner?.run() ?: if (host.signedIn()) SyncRunner.Outcome.Retry else SyncRunner.Outcome.SignedOut
+
     fun workerResult(outcome: SyncRunner.Outcome, attempt: Int): ListenableWorker.Result = when {
         outcome == SyncRunner.Outcome.Retry && attempt + 1 < MAX_ATTEMPTS -> ListenableWorker.Result.retry()
         else -> ListenableWorker.Result.success()
@@ -98,8 +110,8 @@ object SyncScheduling {
 
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val runner = (applicationContext as? SyncHost)?.syncRunner() ?: return Result.success()
-        val outcome = withContext(Dispatchers.IO) { runner.run() }
+        val host = applicationContext as? SyncHost ?: return Result.success()
+        val outcome = withContext(Dispatchers.IO) { SyncScheduling.pass(host, host.syncRunner()) }
         return SyncScheduling.workerResult(outcome, runAttemptCount)
     }
 }

@@ -10,11 +10,11 @@ class AccountStores(private val context: Context) {
     fun any(): Boolean = databases("").isNotEmpty()
 
     /**
-     * The seal for one account's rows. Null while its key can't be read or stored: nothing opens
-     * then, and a key that is there stays, with its rows, for a later try.
+     * The seal for one account's rows. Null while its key can't be read or stored, or is missing
+     * beside its database: nothing opens then and nothing is deleted.
      */
     fun seal(storeId: String): RowSeal? =
-        runCatching { RowSeal.load(key(storeId), clear = { deleteDatabases(storeId) }) }.getOrNull()
+        runCatching { RowSeal.load(key(storeId), fresh = { databases(storeId).isEmpty() }) }.getOrNull()
 
     /** Deletes one account's files and no other's. Throws when any is left. */
     fun delete(storeId: String) {

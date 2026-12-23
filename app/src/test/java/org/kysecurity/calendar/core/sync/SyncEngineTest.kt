@@ -39,15 +39,22 @@ class MemoryStore : LocalStore {
     }
     override fun putServed(obj: ServerObject) {
         rows[obj.calendar to obj.name] = StoredObject(obj, verified = false)
+        broken -= obj.calendar to obj.name
     }
     override fun delete(calendar: String, name: String) {
         rows.remove(calendar to name)
+    }
+    /** Names whose row doesn't open; writing or deleting the row mends it. */
+    val broken = mutableSetOf<Pair<String, String>>()
+    override fun damaged(calendar: String) = broken.any { it.first == calendar && it in rows }
+    override fun retain(calendar: String, names: Set<String>) {
+        rows.keys.removeAll { it.first == calendar && it.second !in names }
     }
     override fun clearCalendar(calendar: String) {
         rows.keys.removeAll { it.first == calendar }
         tokens.remove(calendar)
     }
-    override fun get(calendar: String, name: String) = rows[calendar to name]
+    override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf { calendar to name !in broken }
     override fun unverified() = rows.values.filter { !it.verified }.map { it.obj }
     override fun verified(calendar: String) = rows.values.filter { it.verified && it.obj.calendar == calendar }.map { it.obj }
     override fun markVerified(calendar: String, name: String, etag: String) {
@@ -97,8 +104,16 @@ class FakeApi : SyncApi {
     fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1), "uid-$name", "VEVENT")
 
     override fun changes(calendar: String, syncToken: String?) = pulled.add(calendar).let { pages.removeFirstOrNull() } ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
-    override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
-        objects[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
+    /** The whole list, or [namePages] one by one. */
+    val namePages = ArrayDeque<ApiResult<NamesPage>>()
+    val listed = mutableListOf<String?>()
+    val fetched = mutableListOf<String>()
+    override fun names(calendar: String, after: String?): ApiResult<NamesPage> {
+        listed += after
+        return namePages.removeFirstOrNull() ?: ApiResult.Ok(NamesPage(if (calendar == "cal") objects.keys.sorted() else emptyList(), false))
+    }
+    override fun getObject(calendar: String, name: String): ApiResult<ServerObject> = fetched.add(name).let { objects[name] }
+        ?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
     override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
         writes += "PUT $name if=$ifMatch body=${String(body)}"
         writeAnswer(OutboxOp.Kind.PUT, name, ifMatch)?.let { return it }
@@ -172,6 +187,7 @@ class SyncEngineTest {
         engine.pull("cal")
         assertNull(store.get("cal", "a"))
 
+        api.objects.remove("a")
         // 410: the token is no good; drop the calendar's rows and read the feed from the start.
         api.pages += ApiResult.Failed(410, "sync_token_expired")
         api.pages += ApiResult.Ok(ChangesPage(listOf(Change(9, "b", false)), "fresh", false))
@@ -401,5 +417,87 @@ class SyncEngineTest {
         val e = SyncEngine(failing, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
         assertFalse(e.pull("cal"))
         assertEquals("t0", store.syncToken("cal"), "the token moved past a change that wasn't applied")
+    }
+
+    @Test
+    fun aNewPhoneGetsWhatTheFeedHasForgotten() {
+        for (n in listOf("old", "older", "recent")) api.objects[n] = api.obj(n)
+        api.namePages += ApiResult.Ok(NamesPage(listOf("old", "older"), true))
+        api.namePages += ApiResult.Ok(NamesPage(listOf("recent"), false))
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(900, "recent", false)), "t1", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("old", "older", "recent"), store.unverified().map { it.name }.toSet())
+        assertEquals(listOf(null, "older"), api.listed)
+        assertEquals("t1", store.syncToken("cal"))
+
+        engine.pull("cal")
+        assertEquals(2, api.listed.size, "a calendar in order was listed again")
+    }
+
+    @Test
+    fun aFirstSyncCutShortGoesOnWhereItStopped() {
+        for (n in listOf("a", "b")) api.objects[n] = api.obj(n)
+        val cut = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String) = if (name == "b") ApiResult.Unreachable else api.getObject(calendar, name)
+        }
+        assertFalse(SyncEngine(cut, store, { Verdict.Good }, { _, _ -> null }, { unlocked }).pull("cal"))
+        assertNull(store.syncToken("cal"), "a token was kept for a list that isn't here")
+        api.fetched.clear()
+        assertTrue(engine.pull("cal"))
+        assertEquals(listOf("b"), api.fetched)
+        assertEquals("t0", store.syncToken("cal"))
+    }
+
+    /** "bad" is damaged, "gone" was deleted on the server while its row was damaged, "good" is fine. */
+    private fun damage() {
+        for (n in listOf("good", "bad", "gone")) store.putServed(api.obj(n))
+        store.markVerified("cal", "good", "e-good")
+        store.setSyncToken("cal", "t5")
+        store.enqueue("cal", "queued", OutboxOp.Kind.PUT, null, "x".toByteArray())
+        store.broken += setOf("cal" to "bad", "cal" to "gone")
+        for (n in listOf("good", "bad")) api.objects[n] = api.obj(n)
+    }
+
+    @Test
+    fun aDamagedRowIsFetchedAgainAndTheGoodOnesStay() {
+        damage()
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("good", "bad"), store.rows.keys.map { it.second }.toSet())
+        assertEquals(listOf("bad"), api.fetched)
+        assertTrue(store.get("cal", "good")!!.verified, "a good row was hidden")
+        assertEquals("t5", store.syncToken("cal"))
+        assertEquals(listOf("queued"), store.outbox().map { it.name })
+        assertFalse(store.damaged("cal"))
+        engine.pull("cal")
+        assertEquals(1, api.listed.size, "listed again without a damaged row")
+    }
+
+    @Test
+    fun aRepairThatCannotFinishDeletesNothing() {
+        val failures = listOf<() -> Unit>(
+            { api.namePages += ApiResult.Unreachable },
+            { api.namePages += ApiResult.Ok(NamesPage(listOf("good"), true)); api.namePages += ApiResult.Failed(503) },
+            { api.namePages += ApiResult.Ok(NamesPage(emptyList(), true)) },
+            { repeat(2) { api.namePages += ApiResult.Ok(NamesPage(listOf("good"), true)) } },
+        )
+        for ((i, fail) in failures.withIndex()) {
+            damage()
+            fail()
+            assertFalse(engine.pull("cal"), "$i")
+            assertEquals(setOf("good", "bad", "gone"), store.rows.keys.map { it.second }.toSet(), "$i")
+            assertTrue(api.namePages.isEmpty(), "$i")
+            store.ops.clear()
+        }
+        assertTrue(api.pulled.isEmpty(), "the feed was read past an unfinished repair")
+    }
+
+    @Test
+    fun aDamagedRowWhoseServerVersionIsQuarantinedIsNotAskedForForEver() {
+        damage()
+        store.quarantined += Triple("cal", "bad", "e-bad")
+        assertTrue(engine.pull("cal"))
+        assertEquals(setOf("good"), store.rows.keys.map { it.second }.toSet())
+        engine.pull("cal")
+        assertEquals(1, api.listed.size)
     }
 }

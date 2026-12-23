@@ -17,6 +17,12 @@ interface SyncApi {
     /** Every calendar key wrapped to this account. */
     fun wraps(): ApiResult<List<CalendarWrap>>
     fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage>
+
+    /**
+     * The names of the calendar's objects after [after] (null for the start), in the server's order.
+     * The change feed forgets old changes; this list doesn't.
+     */
+    fun names(calendar: String, after: String?): ApiResult<NamesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
     fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written>
     fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit>
@@ -88,6 +94,12 @@ interface LocalStore {
 
     /** Drops the calendar's rows and its sync token together, so the feed starts again from nothing. */
     fun clearCalendar(calendar: String)
+
+    /** Whether a row of the calendar is damaged: it doesn't open, and [get] and the lists leave it out. */
+    fun damaged(calendar: String): Boolean
+
+    /** Deletes the calendar's rows, damaged ones too, whose name isn't in [names]. */
+    fun retain(calendar: String, names: Set<String>)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
 

@@ -148,8 +148,13 @@ calendar provider.
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
     only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token in one transaction and reads the feed again. A feed that
+    drops the calendar's rows and token in one transaction and starts again. A feed that
     promises more behind a token it already gave is not followed further; the pass is retried later.
+  - The server's feed forgets changes older than 90 days. So a start without a token, and a calendar
+    with a damaged row, first read the full list of object names (`SyncApi.names`,
+    `SyncEngine.restore`): missing and damaged rows are fetched, and rows the list leaves out are
+    deleted only once every read has worked. Good rows, the outbox and quarantine stay. It leaves no
+    damaged row behind, so it can't repeat every pass.
   - A pass stores the whole calendar list and pulls the account's own live calendars only
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
@@ -171,10 +176,12 @@ calendar provider.
     keys, queued writes) is sealed by `core/sync/RowSeal`, and a keyed hash stands in for the name.
     Its random key is in the account's own `store_key.<store ID>.bin` (`storage/AccountStores.kt`),
     usable while the phone is locked; it is never a calendar key. Calendar IDs, colours, roles,
-    ETags, sizes, sync state and chain records stay readable. An unreadable key stops syncing and
-    deletes nothing; an account's store without a key is deleted before a new one is made. A wipe
-    deletes the key first and touches no other account. A row that doesn't open is left out. Schemas
-    are committed in `app/schemas/`; every version after the first release gets a migration that
+    ETags, sizes, sync state and chain records stay readable. A key that can't be read, or
+    is missing beside its database, opens nothing and deletes nothing: a new key is made only for an
+    account without a database, and `OpenSync.unopenable` tells the person, after more than one
+    failure, that signing out and in again mends it. A wipe deletes the key first and touches no
+    other account. A row that doesn't open is left out until the next pull repairs it. A queued write
+    is sealed to its number, and one that doesn't open stops the queue. Schemas are committed in `app/schemas/`; every version after the first release gets a migration that
     keeps rows and queued writes. `AccountStoresTest` and `RoomLocalStoreTest` (instrumented) hold
     the store to these rules and to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
@@ -242,7 +249,9 @@ calendar provider.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   6-hour network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
-  enrollment exists. The Application provides the runner (`SyncHost`); none means signed out.
+  enrollment exists. The Application provides the runner (`SyncHost`). None while
+  signed in means that the store doesn't open: the schedule stays armed, the worker retries within
+  `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
   Each pass starts with a session check (`SessionKeeper.checked`). Until the Go core can open an
   object, the staging build's runner verifies nothing, so no synced row is shown.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in

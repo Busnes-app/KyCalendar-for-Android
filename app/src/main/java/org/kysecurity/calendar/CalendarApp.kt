@@ -29,4 +29,5 @@ class CalendarApp : Application(), SyncHost {
     val hosted: HostedAccount? by lazy { if (SignInConfig.offered(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)) HostedAccount(this, pending, signIn) else null }
 
     override fun syncRunner(): SyncRunner? = hosted?.syncRunner()
+    override fun signedIn(): Boolean = hosted?.signedIn() == true
 }
