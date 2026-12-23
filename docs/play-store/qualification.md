@@ -10,7 +10,7 @@
 ## Current Build Scope & Reviewer Access
 
 - **Try demo (offline):** Tap **Try demo** on the sign-in screen to inspect Month, Week, Work week, Day, and Agenda views plus the event and task editor screens offline with zero network, disk, or Keystore writes.
-- **Not yet enabled in this build:** Account sign-in (`C-1`), device enrollment / CW6 verified-client reset (`C-2`/`A-3`), saving edits, background push sync, and `KR-` review pairing remain disabled. Sign-in itself no longer waits for the server or the Go core: KyCalendar serves `POST /api/sso/kysignon/native/start` and `/native/exchange` (hosted cells), and the app side is what is missing. Showing synced calendars still waits for `gocore/KyCalendar/mobile` to export opening an account and its objects; device enrollment and saving wait for its enrollment, sealing, and `X-Ky-Device-Proof` signing exports. Do not promote to Google Play Production until those land and store metadata / Data Safety are updated accordingly.
+- **Not yet enabled in this build:** Account sign-in (`C-1`), device enrollment / CW6 verified-client reset (`C-2`/`A-3`), saving edits, background push sync, and `KR-` review pairing remain disabled. Account sign-in exists in the `staging` build only (`SignInConfig.offered`), against the staging cell; released builds show no sign-in button. Showing synced calendars still waits for `gocore/KyCalendar/mobile` to export opening an account and its objects; device enrollment and saving wait for its enrollment, sealing, and `X-Ky-Device-Proof` signing exports. Do not promote to Google Play Production until those land and store metadata / Data Safety are updated accordingly.
 
 ## Build & Signing Checklist
 

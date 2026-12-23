@@ -1,0 +1,29 @@
+package org.kysecurity.calendar.core.sync
+
+import org.kysecurity.calendar.core.session.EndedException
+import org.kysecurity.calendar.core.session.Generation
+
+/**
+ * [store] for work that began at [mine]: once [generation] has moved on, every write throws
+ * [EndedException]. Read [mine] before the session it belongs to.
+ */
+class GenerationStore(private val store: LocalStore, private val generation: Generation, private val mine: Long) : LocalStore by store {
+
+    val current: Boolean get() = generation.now == mine
+
+    private fun <T> commit(write: () -> T): T = generation.commit(mine, write)
+
+    override fun putCalendars(calendars: List<ServerCalendar>) = commit { store.putCalendars(calendars) }
+    override fun putWraps(wraps: List<CalendarWrap>) = commit { store.putWraps(wraps) }
+    override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) = commit { store.appendChain(kind, calendar, records) }
+    override fun setSyncToken(calendar: String, token: String?) = commit { store.setSyncToken(calendar, token) }
+    override fun putServed(obj: ServerObject) = commit { store.putServed(obj) }
+    override fun delete(calendar: String, name: String) = commit { store.delete(calendar, name) }
+    override fun clearCalendar(calendar: String) = commit { store.clearCalendar(calendar) }
+    override fun markVerified(calendar: String, name: String, etag: String) = commit { store.markVerified(calendar, name, etag) }
+    override fun quarantine(obj: ServerObject) = commit { store.quarantine(obj) }
+    override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =
+        commit { store.enqueue(calendar, name, kind, ifMatch, body) }
+    override fun replaceOp(op: OutboxOp) = commit { store.replaceOp(op) }
+    override fun dropOp(seq: Long) = commit { store.dropOp(seq) }
+}

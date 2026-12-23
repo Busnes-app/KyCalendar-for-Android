@@ -3,15 +3,21 @@ package org.kysecurity.calendar.core.sync
 import java.util.concurrent.locks.ReentrantLock
 
 /**
- * One background sync pass (design §5.1): pull every calendar the account can read, then verify
- * what arrived if the phone is unlocked. It never pushes. Until device enrollment lands
+ * One background sync pass (design §5.1): pull the account's own live calendars and then its keys,
+ * and verify what arrived if the phone is unlocked and those keys are complete. It never pushes. Until device enrollment lands
  * (C-2/A-3) the phone has no device key, so it can't sign a write; the outbox is left for a
  * later push.
  *
  * Passes never overlap: the scheduled job, an expedited wake and the foreground loop share one
  * runner, and a pass that finds another running skips rather than waits.
  */
-class SyncRunner(private val api: SyncApi, private val engine: SyncEngine) {
+class SyncRunner(
+    private val api: SyncApi,
+    private val engine: SyncEngine,
+    private val store: LocalStore,
+    /** False once the session this runner was made for has ended. */
+    private val current: () -> Boolean = { true },
+) {
     enum class Outcome {
         /** Every calendar pulled, or another pass was already running. */
         Done,
@@ -23,22 +29,40 @@ class SyncRunner(private val api: SyncApi, private val engine: SyncEngine) {
         SignedOut,
     }
 
+    private companion object {
+        val ENDED = setOf(HttpSyncApi.SIGNED_OUT, "session_expired")
+    }
+
     private val running = ReentrantLock()
 
     fun run(): Outcome {
+        if (!current()) return Outcome.SignedOut
         if (!running.tryLock()) return Outcome.Done
         try {
             val calendars = when (val list = api.calendars()) {
                 is ApiResult.Ok -> list.value
-                is ApiResult.Failed -> return if (list.status == 401 || list.status == 403) Outcome.SignedOut else Outcome.Retry
+                // Only an answer that says so ends the session's work: a proxy or a server fault can
+                // send a plain 401 or 403, and those are tried again.
+                is ApiResult.Failed -> return if (list.status == 401 && list.code in ENDED) Outcome.SignedOut else Outcome.Retry
                 ApiResult.Unreachable -> return Outcome.Retry
             }
+            store.putCalendars(calendars)
+            // The first release shows the account's own calendars and tasks. Shared and group
+            // calendars also need other people's chains, which nothing here reads yet.
+            val own = calendars.filter { it.own }.map { it.id }
             var complete = true
-            for (calendar in calendars) {
+            for (calendar in own) {
                 if (!engine.pull(calendar)) complete = false
             }
-            engine.verifyPending()
+            // After the objects: a key they were sealed with is then on the server already.
+            val keys = engine.pullKeys(own)
+            engine.verifyPending(keys.ready)
+            if (!keys.complete) complete = false
             return if (complete) Outcome.Done else Outcome.Retry
+        } catch (e: Exception) {
+            // Ended in the middle of a pass: its writes are refused and its store may be closed.
+            if (current()) throw e
+            return Outcome.SignedOut
         } finally {
             running.unlock()
         }
