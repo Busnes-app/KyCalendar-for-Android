@@ -139,7 +139,8 @@ calendar provider.
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
     only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token and reads the feed again.
+    drops the calendar's rows and token in one transaction and reads the feed again. A feed that
+    promises more behind a token it already gave is not followed further; the pass is retried later.
   - A pass stores the whole calendar list and pulls the account's own live calendars only
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
@@ -147,8 +148,10 @@ calendar provider.
     replaced. A calendar or wrap the server stops listing is kept.
   - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
     (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
-    version 1) until the feed delivers it again. A failing row goes to quarantine, never shown or sent back,
-    and the same bytes served again stay out. Quarantine removes only the failed version, never a
+    version 1) until the feed delivers it again. A verifier answers `Good`, `Bad` or `KeyMissing`.
+    Only `Bad` goes to quarantine, never shown or sent back, and the same bytes served again stay out.
+    `KeyMissing` (the row names a key version not held yet) leaves the row hidden and unverified, and
+    every pass checks it again: a verifier must never answer `Bad` for want of a key. Quarantine removes only the failed version, never a
     newer one stored since.
   - Edits and push run only unlocked. The outbox replays strictly from its head with `If-Match`; a
     `412` rebases the op in place (at most three times); `409 reset_in_progress` holds the whole

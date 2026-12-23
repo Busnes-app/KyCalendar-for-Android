@@ -12,7 +12,7 @@ class SyncRunnerTest {
     private val store = MemoryStore()
     private val api = FakeApi()
     private var unlocked = true
-    private val engine = SyncEngine(api, store, { true }, { _, _ -> null }, { unlocked })
+    private val engine = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
     private val runner = SyncRunner(api, engine, store)
 
     @Test
@@ -56,7 +56,7 @@ class SyncRunnerTest {
     fun aMigratedRowIsJudgedOnlyOnceTheFeedDeliversItAgain() {
         // As the v1 to v2 migration leaves it: no UID, unverified and no sync token.
         store.putServed(ServerObject("cal", "a", "e-a", 1, "skel-a", byteArrayOf(1), uid = "", component = ""))
-        val engine = SyncEngine(api, store, { it.uid.isNotEmpty() }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(api, store, { verdict(it.uid.isNotEmpty()) }, { _, _ -> null }, { unlocked })
         val runner = SyncRunner(api, engine, store)
         api.objects["a"] = api.obj("a")
         api.pages += ApiResult.Failed(503)
@@ -79,7 +79,7 @@ class SyncRunnerTest {
     /** Good only with every record of the calendar's chain and its wrap, as with the real core. */
     private val keyed = SyncRunner(
         api,
-        SyncEngine(api, store, { store.chain(ChainKind.CALENDAR, it.calendar).size == 2 && store.wraps(it.calendar).isNotEmpty() }, { _, _ -> null }, { unlocked }),
+        SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, it.calendar).size == 2 && store.wraps(it.calendar).isNotEmpty()) }, { _, _ -> null }, { unlocked }),
         store,
     )
     private val wrap = CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)
@@ -120,7 +120,7 @@ class SyncRunnerTest {
             override fun getObject(calendar: String, name: String) =
                 api.getObject(calendar, name).also { api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L) }
         }
-        val engine = SyncEngine(rotating, store, { store.chain(ChainKind.CALENDAR, "cal").size == 2 }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(rotating, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> null }, { unlocked })
         assertEquals(SyncRunner.Outcome.Done, SyncRunner(rotating, engine, store).run())
         assertTrue(store.get("cal", "a")!!.verified)
     }
@@ -137,7 +137,7 @@ class SyncRunnerTest {
     @Test
     fun anObjectThatFailsWithEveryKeyPresentIsQuarantined() {
         serveA()
-        val engine = SyncEngine(api, store, { false }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(api, store, { Verdict.Bad }, { _, _ -> null }, { unlocked })
         assertEquals(SyncRunner.Outcome.Done, SyncRunner(api, engine, store).run())
         assertTrue(store.isQuarantined("cal", "a", "e-a"))
     }

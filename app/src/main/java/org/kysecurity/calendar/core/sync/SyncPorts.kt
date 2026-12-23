@@ -29,7 +29,18 @@ interface SyncApi {
 
 /** Checks a served object against the signed chains (the Go core, design §3.1). */
 fun interface Verifier {
-    fun verify(obj: ServerObject): Boolean
+    fun verify(obj: ServerObject): Verdict
+}
+
+/** What checking an object found. */
+enum class Verdict {
+    Good,
+
+    /** Every key it needs is here and it still fails. The only answer that quarantines. */
+    Bad,
+
+    /** It names a key version this phone doesn't hold (yet), so it can't be judged. */
+    KeyMissing,
 }
 
 /**
@@ -74,6 +85,8 @@ interface LocalStore {
     /** Stores an object as served, unverified until [markVerified]. */
     fun putServed(obj: ServerObject)
     fun delete(calendar: String, name: String)
+
+    /** Drops the calendar's rows and its sync token together, so the feed starts again from nothing. */
     fun clearCalendar(calendar: String)
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
