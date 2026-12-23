@@ -27,6 +27,7 @@ class SessionKeeperTest {
     private var boot = 3
     private val sessionFile = MemoryFile()
     private val endingMark = MemoryMark()
+    private val account = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
     private val wiped = mutableListOf<String?>()
@@ -51,7 +52,7 @@ class SessionKeeperTest {
     private val http = HttpSyncApi.clientBuilder().build()
 
     private fun keeper() = SessionKeeper(
-        ORIGIN, sessionFile, endingMark,
+        ORIGIN, sessionFile, endingMark, account,
         data = { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
@@ -402,7 +403,7 @@ class SessionKeeperTest {
         val asking = CountDownLatch(1)
         val release = CountDownLatch(1)
         keeper = SessionKeeper(
-            ORIGIN, sessionFile, endingMark, { data = null },
+            ORIGIN, sessionFile, endingMark, account, { data = null },
             { loggedOut += it; asking.countDown(); release.await(20, TimeUnit.SECONDS) }, tellLimitMs = 20_000,
         ) { PhoneTime(now, elapsed, boot) }
         keeper.signedIn(session())
@@ -484,15 +485,26 @@ class SessionKeeperTest {
         keeper = keeper()
         assertEquals(SessionState.SignedOut(untold = true), keeper.load())
         assertEquals(listOf<String?>(session().storeId), wiped)
-        // A session nobody can read: whose it is can't be known.
-        wiped.clear()
-        keeper.signedIn(session("t2"))
-        sessionFile.readFails = true
-        keeper = keeper()
-        keeper.load()
-        logout = { true }
-        keeper.signOut()
-        assertEquals(listOf<String?>(null), wiped)
+        // A session nobody can read: the account's name is kept beside it.
+        for (named in listOf(true, false)) {
+            wiped.clear()
+            sessionFile.readFails = false
+            keeper.signedIn(session("t2"))
+            sessionFile.readFails = true
+            if (!named) account.text = ""
+            keeper = keeper()
+            keeper.load()
+            logout = { true }
+            // Cut short, and readable again by the next start: the sign-out still counts.
+            wipeFails = true
+            assertEquals(SignOut.UNFINISHED, keeper.signOut())
+            wipeFails = false
+            sessionFile.readFails = false
+            keeper = keeper()
+            assertTrue(keeper.load() is SessionState.SignedOut)
+            assertEquals(listOf(if (named) session().storeId else null), wiped)
+        }
+        assertNull(account.text)
     }
 
     @Test
@@ -514,17 +526,44 @@ class SessionKeeperTest {
     }
 
     @Test
-    fun `a mark that can't be read still ends what is stored`() {
-        for (text in listOf("", "x", EndingMark.UNREADABLE)) {
+    fun `a mark that can't be read deletes nothing and is read again`() {
+        for (text in listOf("", "x")) for (unreadable in listOf(false, true)) {
+            val what = "mark '$text', session unreadable: $unreadable"
             data = "synced"
-            endingMark.text = null
-            keeper = keeper()
+            wiped.clear()
             keeper.signedIn(session())
+            val mark = markOfStored()
             endingMark.text = text
+            sessionFile.readFails = unreadable
             keeper = keeper()
-            assertTrue(keeper.load() is SessionState.SignedOut, "mark '$text'")
-            assertNull(data)
+            repeat(3) { assertEquals(SessionState.Ending, keeper.load(), what) }
+            assertNull(keeper.current(), what)
+            assertKept(what)
+            assertEquals(text, endingMark.text, what)
+            assertTrue(runCatching { keeper.signedIn(session("t2", "u2")) }.isFailure, what)
+            // Readable again, it ends what it was for.
+            endingMark.text = mark
+            assertTrue(keeper.load() is SessionState.SignedOut, what)
+            assertEquals(listOf<String?>(session().storeId), wiped, what)
+            sessionFile.readFails = false
         }
+        // About another sign-in, it ends nothing.
+        data = "synced"
+        keeper.signedIn(session())
+        endingMark.text = ""
+        keeper = keeper()
+        assertEquals(SessionState.Ending, keeper.load())
+        endingMark.text = EndingMark(session().storeId, "0".repeat(32)).toString()
+        assertEquals(SessionState.Active, keeper.load())
+        assertKept("a mark for an earlier sign-in")
+        // Never readable: the person's own sign-out settles it, for this account alone.
+        wiped.clear()
+        endingMark.text = "x"
+        keeper = keeper()
+        keeper.load()
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(listOf<String?>(session().storeId), wiped)
+        assertNull(endingMark.text)
     }
 
     @Test
@@ -591,14 +630,100 @@ class SessionKeeperTest {
     }
 
     @Test
-    fun `a revocation that can't be recorded still deletes`() {
+    fun `a revocation deletes nothing before it is on disk and is tried again`() {
         keeper.signedIn(session())
         endingMark.setFails = true
         both(revoked)
         api().calendars()
+        assertEquals(SessionState.Ending, keeper.state.value)
+        assertEquals("synced", data, "the deletion began without a mark to finish it by")
+        assertNull(keeper.current())
+        // Stopped here and offline, the stored session must not open.
+        both(503 to "")
+        val restarted = keeper()
+        assertEquals(paused, restarted.load(), "a restart opened a revoked session")
+        endingMark.setFails = false
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.load())
         assertNull(data)
-        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        assertNull(sessionFile.bytes)
         assertTrue(loggedOut.isEmpty(), "asked to end a token the server had ended")
+    }
+
+    @Test
+    fun `a revocation on a full disk makes room for its mark`() {
+        keeper.signedIn(session())
+        sessionFile.writeFails = true
+        endingMark.setFails = true
+        endingMark.onSet = { if (sessionFile.bytes == null) endingMark.setFails = false }
+        both(revoked)
+        api().calendars()
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        assertEquals(listOf<String?>(session().storeId), wiped)
+    }
+
+    @Test
+    fun `a pause that can be neither saved nor its old session removed is tried until it can`() {
+        for (answer in listOf(refused, signedOutThere, 403 to """{"error":"x","code":"org_not_active"}""")) {
+            keeper.signedIn(session())
+            sessionFile.writeFails = true
+            sessionFile.deleteFails = true
+            both(answer)
+            assertEquals(ApiResult.Unreachable, api().calendars(), "$answer: the pass doesn't come back for it")
+            assertTrue(keeper.state.value is SessionState.Paused)
+            assertEquals(ApiResult.Unreachable, api().calendars(), "$answer: a second pass")
+            sessionFile.deleteFails = false
+            keeper.load()
+            assertNull(sessionFile.bytes, "$answer: the old session can still open")
+            sessionFile.writeFails = false
+            keeper.load()
+            assertTrue(keeper().load() is SessionState.Paused, "$answer")
+            assertTrue(api().calendars() is ApiResult.Failed, "$answer: still counted as unsaved")
+            assertEquals("synced", data)
+        }
+    }
+
+    @Test
+    fun `an ending stopped at any step is finished and never brings the session back`() {
+        for (revocation in listOf(false, true)) for (step in 0..12) {
+            val what = "revocation: $revocation, stopped at step $step"
+            val file = MemoryFile()
+            val mark = MemoryMark()
+            val name = MemoryMark()
+            var stored: String? = "synced"
+            var left = Int.MAX_VALUE
+            fun step() {
+                if (left-- <= 0) throw ThreadDeath() // the app is stopped here
+            }
+            fun stepping(m: DurableMark) = object : DurableMark {
+                override fun read() = m.read()
+                override fun set(text: String) = step().also { m.set(text) }.also { step() }
+                override fun clear() = step().also { m.clear() }.also { step() }
+            }
+            val files = object : SealedFile {
+                override fun read() = file.read()
+                override fun write(bytes: ByteArray) = step().also { file.write(bytes) }
+                override fun delete() = step().also { file.delete() }.also { step() }
+            }
+            fun new(files: SealedFile, mark: DurableMark, name: DurableMark) =
+                SessionKeeper(ORIGIN, files, mark, name, { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
+            val dying = new(files, stepping(mark), stepping(name))
+            dying.signedIn(session())
+            left = step
+            both(revoked)
+            runCatching { if (revocation) api(dying).calendars() else dying.signOut() }
+            left = Int.MAX_VALUE
+            val began = mark.text != null || file.bytes == null || stored == null
+            val state = new(file, mark, name).load()
+            if (began) {
+                assertTrue(state is SessionState.SignedOut, "$what: $state")
+                assertNull(stored, what)
+                assertNull(file.bytes, what)
+                assertNull(mark.text, what)
+            } else {
+                assertEquals(SessionState.Active, state, what)
+                assertEquals("synced", stored, what)
+            }
+        }
     }
 
     @Test

@@ -104,7 +104,8 @@ calendar provider.
     route neither confirms nor contradicts, pauses at once and survives a restart; the token stays in
     use and the next accepting answer ends the pause. Any other `401` is an outage.
   - A pause that can't be saved deletes the session file, so an older copy never opens after a
-    restart; the data stays for that account's next sign-in.
+    restart; the data stays for that account's next sign-in. If that fails too, the pass answers
+    `Unreachable`, so it is retried, and every load tries both again until one holds.
   - Access pauses 24 hours after the server last accepted the session and returns with the next valid
     answer. Until the phone restarts, `elapsedRealtime` counts, so setting the clock changes nothing;
     after a restart (`BOOT_COUNT`) the wall clock counts, and one before the latest time seen pauses.
@@ -120,7 +121,16 @@ calendar provider.
     then the stores and the session go whether it answered or not. One cut short never becomes active
     again: the next start finishes the deletion without asking the server, and nobody can sign in
     before. Only that account's files are deleted, and the mark goes last. A mark about another
-    sign-in ends nothing of the stored one. All stores go only when the session can't be read.
+    sign-in ends nothing of the stored one.
+  - `hosted_account` (`MarkFile`) names the signed-in account's store, so signing out of a session
+    that can't be read still deletes that account's store alone. Without that name the store is
+    deleted only if it is the only one; several are never all deleted.
+  - A mark that can't be read keeps everything: nothing is shown or deleted while it is read again,
+    and the person's own sign-out settles it.
+  - A confirmed revocation deletes nothing before its mark is on disk. If the mark can't be set, the
+    stored session is paused or removed first and the mark is tried again.
+  - `SyncedFile` writes out the directory after every rename and deletion, so what a mark or a sealed
+    file reported as done is still done after a power loss.
   - A given-up token is **never kept** to end it later. When the server didn't confirm, the signed-out
     screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
   - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one

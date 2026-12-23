@@ -3,41 +3,26 @@ package org.kysecurity.calendar.storage
 import android.content.Context
 import org.kysecurity.calendar.core.session.SealedFile
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 
 /**
  * One small secret in `noBackupFilesDir`, sealed under its own Keystore key. The key works while
  * the phone is locked, because background sync reads the session then; the file is useless on any
  * other device.
  */
-class KeystoreSealedFile(context: Context, private val name: String) : SealedFile {
-    private val file = File(context.noBackupFilesDir, "$name.bin")
-    private val tmp = File(context.noBackupFilesDir, "$name.bin.tmp")
+class KeystoreSealedFile(context: Context, name: String) : SealedFile {
+    private val file = SyncedFile(File(context.noBackupFilesDir, "$name.bin"))
     private val cipher = KeystoreCipher("org.kysecurity.calendar.$name.v1")
     private val aad = "$name/v1".toByteArray()
 
     @Synchronized
-    override fun read(): ByteArray? = if (file.exists()) cipher.open(file.readBytes(), aad) else null
+    override fun read(): ByteArray? = if (file.exists) cipher.open(file.read(), aad) else null
 
     @Synchronized
-    override fun write(bytes: ByteArray) {
-        val sealed = cipher.seal(bytes, aad)
-        FileOutputStream(tmp).use {
-            it.write(sealed)
-            it.fd.sync()
-        }
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw IOException("Could not replace $name.")
-        }
-    }
+    override fun write(bytes: ByteArray) = file.write(cipher.seal(bytes, aad))
 
     @Synchronized
     override fun delete() {
         file.delete()
-        tmp.delete()
-        if (file.exists() || tmp.exists()) throw IOException("Could not delete $name.")
         runCatching { cipher.deleteKey() } // it seals nothing any more
     }
 }

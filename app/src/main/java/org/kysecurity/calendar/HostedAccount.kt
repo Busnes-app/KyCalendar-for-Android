@@ -18,12 +18,14 @@ import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
 import org.kysecurity.calendar.storage.CalendarDatabase
 import org.kysecurity.calendar.storage.KeystoreSealedFile
 import org.kysecurity.calendar.storage.MarkFile
 import org.kysecurity.calendar.storage.RoomLocalStore
+import org.kysecurity.calendar.storage.syncDirectory
 import org.kysecurity.calendar.sync.SyncScheduling
 import java.io.File
 import java.io.IOException
@@ -52,6 +54,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
+        account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
         data = ::wipeStores,
         logout = { ending.logout(it) },
         clock = ::phoneTime,
@@ -91,7 +94,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             val db = CalendarDatabase.open(context, session.storeId)
             val store = GenerationStore(RoomLocalStore(db.dao()), keeper.generation, generation)
             val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
-            val engine = SyncEngine(api, store, verifier = { false }, merger = { _, _ -> null }, lock = { false })
+            val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
             SyncRunner(api, engine, store) { store.current }.also { open = OpenStore(session.storeId, db, it) }
         }
     }
@@ -122,13 +125,16 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(unknownBoot),
     )
 
-    /** The account's own store, or every one when the account is unknown. */
+    /** The account's own store. When nobody can say whose it is, the only one there is, and never one of several. */
     private fun wipeStores(storeId: String?) = synchronized(storeLock) {
         open?.db?.close()
         open = null
-        val stores = { context.databaseList().filter { it.startsWith(CalendarDatabase.PREFIX + storeId.orEmpty()) } }
+        val own = CalendarDatabase.PREFIX + (storeId ?: onlyAccountIn(context.databaseList().asList()) ?: return@synchronized)
+        val stores = { context.databaseList().filter { it.startsWith(own) } }
         stores().forEach { context.deleteDatabase(it) }
         if (stores().isNotEmpty()) throw IOException("Could not delete the calendar store.")
+        // On disk before the mark that asks for it goes.
+        context.getDatabasePath(own).parentFile?.takeIf { it.isDirectory }?.let(::syncDirectory)
     }
 
     private fun message(failure: SignInFailure): Int = when (failure) {
@@ -142,4 +148,11 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.OTHER_ACCOUNT -> R.string.signin_failed_other_account
         SignInFailure.STORAGE -> R.string.signin_failed_storage
     }
+}
+
+/** The one account whose calendar store is among [databases], null for none; throws when there are several. */
+fun onlyAccountIn(databases: List<String>): String? {
+    val accounts = databases.filter { it.startsWith(CalendarDatabase.PREFIX) }.map { it.removePrefix(CalendarDatabase.PREFIX).substringBefore('.') }.distinct()
+    if (accounts.size > 1) throw IOException("Several accounts have a store here.")
+    return accounts.singleOrNull()
 }

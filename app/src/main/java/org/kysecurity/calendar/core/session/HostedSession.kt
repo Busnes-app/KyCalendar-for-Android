@@ -114,10 +114,12 @@ class SavedSession(
 
 /**
  * What an ending is about: one sign-in ([session]) and its account's files ([storeId], which covers
- * origin, organisation and user). Neither says who it is. [server] is what the server knew when
- * this was written, so an ending finished after a restart still says the right thing.
+ * origin, organisation and user). Neither says who it is. When the session couldn't be read,
+ * [session] is null: whichever sign-in of that account is here is ended. [storeId] is null only if
+ * the account's name couldn't be read either. [server] is what the server knew when this was
+ * written, so an ending finished after a restart still says the right thing.
  */
-data class EndingMark(val storeId: String, val session: String, val server: Server = Server.UNTOLD) {
+data class EndingMark(val storeId: String?, val session: String?, val server: Server = Server.UNTOLD) {
     enum class Server {
         /** It may still accept the sign-in. */
         UNTOLD,
@@ -129,17 +131,14 @@ data class EndingMark(val storeId: String, val session: String, val server: Serv
         REVOKED,
     }
 
-    override fun toString() = "$storeId/$session/$server"
+    override fun toString() = "${storeId ?: "-"}/${session ?: "-"}/$server"
 
     companion object {
-        private val FORMAT = Regex("([0-9a-f]{32})/([0-9a-f]{32})/(${Server.entries.joinToString("|")})")
-
-        /** For a session this device can't read: whatever is here is ended. */
-        const val UNREADABLE = "unreadable"
+        private val FORMAT = Regex("([0-9a-f]{32}|-)/([0-9a-f]{32}|-)/(${Server.entries.joinToString("|")})")
 
         /** Null when [text] doesn't say. */
         fun parse(text: String): EndingMark? = FORMAT.matchEntire(text)?.destructured?.let { (store, session, server) ->
-            EndingMark(store, session, Server.valueOf(server))
+            EndingMark(store.takeIf { it != "-" }, session.takeIf { it != "-" }, Server.valueOf(server))
         }
     }
 }

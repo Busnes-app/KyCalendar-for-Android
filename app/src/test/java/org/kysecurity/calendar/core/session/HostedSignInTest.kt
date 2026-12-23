@@ -33,20 +33,24 @@ private const val ISSUER = "https://id.staging.krotri.app"
 class MemoryFile(var bytes: ByteArray? = null) : SealedFile {
     var readFails = false
     var writeFails = false
+    var deleteFails = false
     override fun read(): ByteArray? = if (readFails) error("keystore") else bytes
     override fun write(bytes: ByteArray) {
         if (writeFails) error("disk full")
         this.bytes = bytes
     }
     override fun delete() {
+        if (deleteFails) error("busy")
         bytes = null
     }
 }
 
 class MemoryMark(var text: String? = null) : DurableMark {
     var setFails = false
+    var onSet: () -> Unit = {}
     override fun read() = text
     override fun set(text: String) {
+        onSet()
         if (setFails) error("disk full")
         this.text = text
     }
@@ -161,7 +165,7 @@ class HostedSignInTest {
     private val sessionFile = MemoryFile()
     private var wipes = 0
     private val auth = AuthApi("http://127.0.0.1:${cell.server.address.port}", HttpSyncApi.clientBuilder().build())
-    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+    private val keeper = SessionKeeper(ORIGIN, sessionFile, MemoryMark(), MemoryMark(), { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
         HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }
