@@ -92,6 +92,12 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** A sign-in that requests may use is here, whether or not its store opens. */
     fun signedIn(): Boolean = keeper.current() != null
 
+    /** While paused because the server ended the sign-in: hears whether the account was revoked since. */
+    fun askAfterEnd() {
+        val token = keeper.ended()?.token ?: return
+        keeper.askAfterEnd(HttpSyncApi(origin, client, { token }, { _, _ -> null }))
+    }
+
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
 

@@ -60,13 +60,22 @@ class SavedSession(
     val suspended: Boolean = false,
     /** Names this one sign-in, so that an [EndingMark] can't end a later one. */
     val id: String = newId(),
+    /** With [expired]: the wall clock when the server said so. */
+    val expiredWallMs: Long? = null,
 ) {
     fun copy(
         confirmed: PhoneTime = this.confirmed,
         expired: Boolean = this.expired,
         refused: Boolean = this.refused,
         suspended: Boolean = this.suspended,
-    ) = SavedSession(session, confirmed, expired, refused, suspended, id)
+        expiredWallMs: Long? = this.expiredWallMs,
+    ) = SavedSession(session, confirmed, expired, refused, suspended, id, expiredWallMs)
+
+    /**
+     * Whether an ended sign-in may still be asked about, [limitMs] long. The phone may have restarted
+     * since, so only the wall clock can tell; it decides how long to ask, never what may be shown.
+     */
+    fun endedWithin(limitMs: Long, now: PhoneTime): Boolean = expired && now.wallMs - (expiredWallMs ?: confirmed.wallMs) <= limitMs
 
     /**
      * Whether the server accepted the session within [limitMs]. Counted on the clock nobody can
@@ -81,6 +90,7 @@ class SavedSession(
         .put("org_id", session.orgId).put("subject", session.subject)
         .put("confirmed_wall_ms", confirmed.wallMs).put("confirmed_elapsed_ms", confirmed.elapsedMs).put("confirmed_boot", confirmed.boot)
         .put("expired", expired).put("refused", refused).put("suspended", suspended)
+        .put("expired_wall_ms", expiredWallMs)
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -104,6 +114,7 @@ class SavedSession(
                 confirmed, j.strictBoolean("expired"), j.strictBoolean("refused"),
                 suspended = j.opt("suspended") == true, // missing in older files; it only picks a text
                 id = j.strictString("id"),
+                expiredWallMs = if (j.has("expired_wall_ms")) j.strictLong("expired_wall_ms") else null, // missing in older files
             )
         }
     }

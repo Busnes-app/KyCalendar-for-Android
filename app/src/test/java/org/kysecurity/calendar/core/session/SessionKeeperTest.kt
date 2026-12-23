@@ -222,6 +222,92 @@ class SessionKeeperTest {
         assertKept("the next sign-in")
     }
 
+    private fun askAfterEnd() =
+        keeper.askAfterEnd(HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { keeper.ended()?.token }, { _, _ -> null }))
+
+    private fun endThere(answer: Pair<Int, String> = signedOutThere) {
+        keeper.signedIn(session())
+        both(answer)
+        api().calendars()
+        assertEquals(SessionState.Paused(expired = true), keeper.state.value)
+        asked.clear()
+    }
+
+    @Test
+    fun `an ended session is still asked about and a revocation both routes confirm deletes`() {
+        for (end in listOf(signedOutThere, 401 to """{"code":"session_expired"}""")) {
+            data = "synced"
+            endThere(end)
+            restartPhone(away = 99 * 24 * hour)
+            keeper.load()
+            both(revoked)
+            askAfterEnd()
+            assertEquals(listOf("calendars", "wraps"), asked)
+            assertNull(data, "$end")
+            assertNull(sessionFile.bytes)
+            assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        }
+    }
+
+    @Test
+    fun `asking about an ended session deletes on nothing else and never ends the pause`() {
+        endThere()
+        for (answer in listOf(ok, signedOutThere, refused, 401 to "", 403 to """{"error":"x","code":"account_revoked"}""", 403 to """{"error":"x","code":"org_not_active"}""", 503 to "")) {
+            both(answer)
+            askAfterEnd()
+            answers["calendars"] = revoked // and the second route says something else
+            askAfterEnd()
+            assertKept(answer)
+            assertEquals(SessionState.Paused(expired = true), keeper.state.value, "$answer")
+            assertNull(keeper.current(), "an ended token is used again")
+        }
+    }
+
+    @Test
+    fun `after 100 days an ended session is not asked about any more`() {
+        endThere()
+        both(revoked)
+        pass(100 * 24 * hour + 1)
+        askAfterEnd()
+        assertEquals(emptyList<String>(), asked)
+        assertNull(keeper.ended())
+        assertKept("100 days")
+    }
+
+    @Test
+    fun `the 100 days count from the end and not from the last accepted request`() {
+        keeper.signedIn(session())
+        pass(60 * 24 * hour) // offline all that time
+        both(signedOutThere)
+        api().calendars()
+        pass(60 * 24 * hour)
+        keeper = keeper()
+        keeper.load()
+        assertEquals("t1", keeper.ended()?.token)
+    }
+
+    @Test
+    fun `an ended session of an older app version is asked about too`() {
+        endThere()
+        sessionFile.bytes = org.json.JSONObject(sessionFile.bytes!!.decodeToString()).apply { remove("expired_wall_ms") }.toString().toByteArray()
+        keeper = keeper()
+        keeper.load()
+        assertEquals("t1", keeper.ended()?.token)
+    }
+
+    @Test
+    fun `an answer about an ended session never touches the next sign-in`() {
+        endThere()
+        both(revoked)
+        val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "t1" }, { _, _ -> null })
+        keeper.askAfterEnd(object : SyncApi by inner {
+            override fun wraps() = inner.wraps().also { keeper.signedIn(session("t2")) }
+        })
+        assertKept("a late answer")
+        assertEquals("t2", keeper.current()?.token)
+        assertNull(keeper.ended())
+    }
+
     @Test
     fun `a pause that can't be saved never opens after a restart`() {
         for (answer in listOf(refused, signedOutThere, 403 to """{"error":"x","code":"org_not_active"}""")) {

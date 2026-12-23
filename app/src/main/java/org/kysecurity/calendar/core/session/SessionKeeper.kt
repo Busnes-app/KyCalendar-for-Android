@@ -94,8 +94,9 @@ enum class SignOut {
  * - **Outages** are tolerated for [GRACE_MS] since the server last accepted the session, or until
  *   the phone restarts; then access pauses until it does again ([SavedSession.confirmedWithin]).
  * - **A session the server ended** ([SESSION_REVOKED] from both routes, or [SESSION_EXPIRED]) is
- *   only signed out: its token isn't used again and the data waits, hidden, for the same account's
- *   next sign-in. It never deletes.
+ *   only signed out: its token opens nothing again and the data waits, hidden, for the same account's
+ *   next sign-in. It never deletes. For [ASK_AFTER_END_MS] the token is used for one question, whether
+ *   the account was revoked since ([askAfterEnd]).
  * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once, says so and never deletes.
  * - **Sign-out** is recorded in [endingMark] first, for this account and this sign-in. Then the server is told, for at most
  *   [tellLimitMs], and then the account's files go, told or not. No token is kept to tell it later: the
@@ -154,6 +155,19 @@ class SessionKeeper(
 
     /** The session requests may use, or null: signed out, ending or expired. */
     fun current(): HostedSession? = saved?.takeIf { !ending && !it.expired }?.session
+
+    /** The session the server ended, while it is still asked about ([askAfterEnd]). */
+    fun ended(): HostedSession? = saved?.takeIf { !ending && it.endedWithin(ASK_AFTER_END_MS, clock()) }?.session
+
+    /**
+     * Asks whether the account of the [ended] session was revoked since. Only that, confirmed by two
+     * routes, changes anything: it deletes as in [checked]. No answer ends the pause. [api] sends the
+     * [ended] session's token.
+     */
+    fun askAfterEnd(api: SyncApi) {
+        val used = ended() ?: return
+        if (api.calendars().says(ACCOUNT_REVOKED) && api.wraps().says(ACCOUNT_REVOKED)) revoked(used)
+    }
 
     /** Reads the session once; a failed read or an unfinished ending is tried again on each call. */
     fun load(): SessionState = synchronized(lock) {
@@ -380,7 +394,7 @@ class SessionKeeper(
         refresh()
     }
 
-    private fun expired(used: HostedSession) = pause(used) { it.copy(expired = true) }
+    private fun expired(used: HostedSession) = pause(used) { it.copy(expired = true, expiredWallMs = clock().wallMs) }
 
     /** The latest refusal gives the reason: one that doesn't name the organisation says nothing about it. */
     private fun refused(used: HostedSession, suspended: Boolean = false) = pause(used) { it.copy(refused = true, suspended = suspended) }
@@ -495,6 +509,12 @@ class SessionKeeper(
     companion object {
         /** How long an outage is tolerated before access pauses (owner rule). */
         const val GRACE_MS = 24L * 60 * 60 * 1000
+
+        /**
+         * How long an ended session is still asked about: the servers know a removed account's
+         * sign-ins for at least that long.
+         */
+        const val ASK_AFTER_END_MS = 100L * 24 * 60 * 60 * 1000
 
         /** How long a sign-out waits for the server before it deletes. */
         const val TELL_LIMIT_MS = 5_000L

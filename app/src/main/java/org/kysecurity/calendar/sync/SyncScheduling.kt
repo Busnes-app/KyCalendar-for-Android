@@ -23,13 +23,16 @@ import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
-/** Implemented by the Application. Signed out, every trigger does nothing. */
+/** Implemented by the Application. Signed out, every trigger only asks [askAfterEnd]. */
 interface SyncHost {
     /** The one runner every trigger shares. Null while signed out, or while the store can't be opened. */
     fun syncRunner(): SyncRunner?
 
     /** Tells the two apart; ask after [syncRunner], which reads the session. */
     fun signedIn(): Boolean
+
+    /** Asked in place of a pass while nobody is signed in: a sign-in the server ended may have been revoked since. */
+    fun askAfterEnd()
 }
 
 /** The three sync triggers of design §5.1. Each runs a pull-and-verify pass only (see [SyncRunner]). */
@@ -80,7 +83,10 @@ object SyncScheduling {
      */
     suspend fun foregroundLoop(host: SyncHost, onSignedIn: () -> Unit = {}, intervalMs: Long = FOREGROUND_INTERVAL_MS) {
         var runner = withContext(Dispatchers.IO) { host.syncRunner() }
-        if (runner == null && !host.signedIn()) return
+        if (runner == null && !host.signedIn()) {
+            withContext(Dispatchers.IO) { host.askAfterEnd() }
+            return
+        }
         onSignedIn()
         while (coroutineContext.isActive) {
             val outcome = try {
@@ -100,7 +106,12 @@ object SyncScheduling {
 
     /** One pass; without a [runner] a signed-in account's is tried again. */
     fun pass(host: SyncHost, runner: SyncRunner?): SyncRunner.Outcome =
-        runner?.run() ?: if (host.signedIn()) SyncRunner.Outcome.Retry else SyncRunner.Outcome.SignedOut
+        runner?.run() ?: if (host.signedIn()) {
+            SyncRunner.Outcome.Retry
+        } else {
+            host.askAfterEnd()
+            SyncRunner.Outcome.SignedOut
+        }
 
     fun workerResult(outcome: SyncRunner.Outcome, attempt: Int): ListenableWorker.Result = when {
         outcome == SyncRunner.Outcome.Retry && attempt + 1 < MAX_ATTEMPTS -> ListenableWorker.Result.retry()
