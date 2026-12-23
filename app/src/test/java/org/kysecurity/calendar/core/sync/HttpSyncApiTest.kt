@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.sync
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import okhttp3.OkHttpClient
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -72,13 +73,24 @@ class HttpSyncApiTest {
 
     @Test
     fun `the calendar list is read with the bearer token`() {
-        var reply = Reply(200, """{"calendars":[{"id":"cal_1","kind":"personal"},{"id":"cal_2"}]}""")
+        val full = """{"id":"cal_1","kind":"personal","role":"owner","color":"#112233","components":["VEVENT","VTODO"],"sealed_metadata":"AQI=","rotate_required":true,"sync_token":"t","subscribed":true}"""
+        val bare = """{"id":"cal_2","kind":"new-kind","role":"new-role","color":"","components":null,"rotate_required":false,"sync_token":"t","archived":true}"""
+        var reply = Reply(200, """{"calendars":[$full,$bare]}""")
         val (origin, seen) = serve { reply }
-        assertEquals(ApiResult.Ok(listOf("cal_1", "cal_2")), api(origin).calendars())
+        val (a, b) = (api(origin).calendars() as ApiResult.Ok).value
+        assertEquals(listOf("cal_1", "personal", "owner", "#112233", listOf("VEVENT", "VTODO"), true, true, false), listOf(a.id, a.kind, a.role, a.color, a.components, a.rotateRequired, a.subscribed, a.archived))
+        assertArrayEquals(byteArrayOf(1, 2), a.sealedMetadata)
+        assertTrue(a.own && !b.own)
+        assertEquals(listOf("cal_2", "new-kind", "new-role", emptyList<String>(), null, true), listOf(b.id, b.kind, b.role, b.components, b.sealedMetadata, b.archived))
         assertEquals("/api/e2ee/v1/calendars", seen.single().rawPath)
         assertNull(seen.single().headers[HttpSyncApi.PROOF_HEADER])
-        for (bad in listOf("""{"calendars":[{"id":""}]}""", """{"calendars":[{"id":".."}]}""", """{"calendars":[{"id":7}]}""")) {
-            reply = Reply(200, bad)
+        for (bad in listOf(
+            full.replace("cal_1", ""), full.replace("cal_1", ".."), full.replace("\"cal_1\"", "7"), "$full,$full",
+            full.replace("\"owner\"", "null"), full.replace("\"VTODO\"", "3"), full.replace("AQI=", "AQI"), full.replace("AQI=", "AQJ="),
+            full.replace("\"subscribed\":true", "\"subscribed\":\"true\""), full.replace("\"rotate_required\":true,", ""),
+            full.replace("\"components\":[\"VEVENT\",\"VTODO\"],", ""),
+        )) {
+            reply = Reply(200, """{"calendars":[$bad]}""")
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).calendars(), bad)
         }
     }
@@ -87,13 +99,68 @@ class HttpSyncApiTest {
     fun `an object reads back with its sealed bytes`() {
         val sealed = byteArrayOf(1, 2, 3, -1)
         val (origin, _) = serve {
-            Reply(200, JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 7)
-                .put("skeleton", "BEGIN:VCALENDAR").put("sealed", Base64.getEncoder().encodeToString(sealed)).toString())
+            Reply(200, JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 7).put("uid", "u1").put("component", "VTODO")
+                .put("skeleton", "BEGIN:VCALENDAR").put("sealed", Base64.getEncoder().encodeToString(sealed))
+                .put("worker_keys", JSONArray("""[{"id":"w1","key_version":3,"wrapped":"AQI="}]""")).toString())
         }
         val obj = (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value
         assertEquals("\"e1\"", obj.etag)
         assertEquals(7, obj.partsVersion)
         assertArrayEquals(sealed, obj.sealed)
+        assertEquals("u1" to "VTODO", obj.uid to obj.component)
+        val key = obj.workerKeys.single()
+        assertEquals("w1" to 3L, key.id to key.keyVersion)
+        assertArrayEquals(byteArrayOf(1, 2), key.wrapped)
+    }
+
+    @Test
+    fun `a chain is read from the stored head, in order and without gaps`() {
+        var reply = Reply(200, """{"records":[{"seq":3,"hash":"AA==","record":"AQ==","created_at":"x"},{"seq":4,"record":"Ag=="}]}""")
+        val (origin, seen) = serve { reply }
+        val got = (api(origin).chain(ChainKind.CALENDAR, "cal_1", 2) as ApiResult.Ok).value
+        assertEquals(listOf(3L, 4L), got.map { it.seq })
+        assertArrayEquals(byteArrayOf(2), got[1].record)
+        assertEquals("/api/e2ee/v1/calendars/cal_1/chains/calendar", seen.last().rawPath)
+        assertEquals("limit=64&after=2", seen.last().query)
+
+        reply = Reply(200, """{"records":[{"seq":1,"record":"AQ==","sealed":"Aw==","account_key_version":2}]}""")
+        val pin = (api(origin).chain(ChainKind.PINS, null, 0) as ApiResult.Ok).value.single()
+        assertEquals("/api/e2ee/v1/accounts/me/chains/pins", seen.last().rawPath)
+        assertEquals(2L, pin.seal!!.accountKeyVersion)
+        assertArrayEquals(byteArrayOf(3), pin.seal.sealed)
+
+        val many = (1..65).joinToString(",") { """{"seq":$it,"record":"AQ=="}""" }
+        for ((kind, bad) in listOf(
+            ChainKind.DEVICE to """{"seq":2,"record":"AQ=="}""", // a gap
+            ChainKind.DEVICE to """{"seq":1,"record":"AQ=="},{"seq":1,"record":"AQ=="}""",
+            ChainKind.DEVICE to """{"seq":"1","record":"AQ=="}""",
+            ChainKind.DEVICE to """{"seq":1,"record":""}""",
+            ChainKind.DEVICE to """{"seq":1}""",
+            ChainKind.DEVICE to many,
+            ChainKind.PINS to """{"seq":1,"record":"AQ=="}""", // pins without their seal
+            ChainKind.PINS to """{"seq":1,"record":"AQ==","sealed":"Aw==","account_key_version":0}""",
+        )) {
+            reply = Reply(200, """{"records":[$bad]}""")
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).chain(kind, null, 0), bad.take(80))
+        }
+        assertThrows(IllegalArgumentException::class.java) { api(origin).chain(ChainKind.GRANT, null, 0) }
+    }
+
+    @Test
+    fun `wraps are read for every calendar and an empty one is left out`() {
+        val good = """{"calendar_id":"cal_1","version":2,"wrap_record":"AQ==","wrapped_seed":"Ag=="}"""
+        val former = """{"calendar_id":"cal_2","version":1,"wrap_record":"AQ==","wrapped_seed":"Ag==","former":true}"""
+        val empty = """{"calendar_id":"cal_3","version":1,"wrap_record":null,"wrapped_seed":""}"""
+        var reply = Reply(200, """{"calendar_wraps":[$good,$former,$empty],"group_wraps":[],"calendar_group_wraps":[]}""")
+        val (origin, seen) = serve { reply }
+        val got = (api(origin).wraps() as ApiResult.Ok).value
+        assertEquals("/api/e2ee/v1/accounts/me/wraps", seen.single().rawPath)
+        assertEquals(listOf(Triple("cal_1", 2L, false), Triple("cal_2", 1L, true)), got.map { Triple(it.calendar, it.version, it.former) })
+        assertArrayEquals(byteArrayOf(2), got[0].wrappedSeed)
+        for (bad in listOf(good.replace(":2,", ":0,"), good.replace("Ag==", "!"), good.replace("cal_1", ".."), good.dropLast(1) + ""","former":1}""")) {
+            reply = Reply(200, """{"calendar_wraps":[$bad]}""")
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).wraps(), bad)
+        }
     }
 
     @Test
@@ -108,9 +175,7 @@ class HttpSyncApiTest {
         assertEquals("*", s.headers["If-None-Match"])
         assertNull(s.headers["If-Match"])
         assertEquals(String(body), s.body)
-        assertEquals("\"e2\"", obj.etag)
-        assertEquals("BEGIN:VCALENDAR", obj.skeleton)
-        assertArrayEquals(byteArrayOf(9, 8), obj.sealed)
+        assertEquals(Written("\"e2\"", 1), obj)
     }
 
     @Test
@@ -180,7 +245,9 @@ class HttpSyncApiTest {
     @Test
     fun `an object must be the one asked for, with a sendable ETag and exact types`() {
         val good = JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 1)
-            .put("skeleton", "S").put("sealed", Base64.getEncoder().encodeToString(byteArrayOf(1)))
+            .put("skeleton", "S").put("sealed", Base64.getEncoder().encodeToString(byteArrayOf(1))).put("uid", "u").put("component", "VEVENT")
+        fun keys(json: String) = JSONObject(good.toString()).put("worker_keys", JSONArray(json))
+        val key = """{"id":"w","key_version":0,"wrapped":"AQ=="}"""
         var reply = Reply(200, good.toString())
         val (origin, _) = serve { reply }
         assertTrue(api(origin).getObject("cal_1", "a.ics") is ApiResult.Ok)
@@ -193,6 +260,16 @@ class HttpSyncApiTest {
             JSONObject(good.toString()).put("parts_version", 1.5),
             JSONObject(good.toString()).put("skeleton", 7),
             JSONObject(good.toString()).also { it.remove("sealed") },
+            JSONObject(good.toString()).put("sealed", ""),
+            JSONObject(good.toString()).also { it.remove("uid") },
+            JSONObject(good.toString()).put("uid", ""),
+            JSONObject(good.toString()).also { it.remove("component") },
+            JSONObject(good.toString()).put("component", 1),
+            JSONObject(good.toString()).put("worker_keys", "none"),
+            keys("[${key.replace("\"w\"", "\"\"")}]"),
+            keys("[${key.replace(":0", ":-1")}]"),
+            keys("[${key.replace("AQ==", "")}]"),
+            keys(List(17) { key }.toString()),
         )) {
             reply = Reply(200, bad.toString())
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).getObject("cal_1", "a.ics"), bad.toString())
@@ -206,7 +283,7 @@ class HttpSyncApiTest {
         var reply = Reply(200, "")
         val (origin, seen) = serve { reply }
         for (name in listOf("", ".", "..", "a/b")) {
-            reply = Reply(200, JSONObject().put("changes", org.json.JSONArray().put(JSONObject().put("seq", 1).put("name", name).put("deleted", false)))
+            reply = Reply(200, JSONObject().put("changes", JSONArray().put(JSONObject().put("seq", 1).put("name", name).put("deleted", false)))
                 .put("sync_token", "t").put("has_more", false).toString())
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null), name)
         }

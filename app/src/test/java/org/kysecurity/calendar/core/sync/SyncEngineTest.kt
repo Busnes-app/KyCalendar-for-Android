@@ -14,6 +14,25 @@ class MemoryStore : LocalStore {
     val ops = mutableListOf<OutboxOp>()
     private var nextSeq = 1L
 
+    val calendarRows = linkedMapOf<String, ServerCalendar>()
+    var listed = emptySet<String>()
+    val wrapRows = linkedMapOf<Pair<String, Long>, CalendarWrap>()
+    val chains = mutableMapOf<Pair<ChainKind, String?>, List<ChainRecord>>()
+
+    override fun putCalendars(calendars: List<ServerCalendar>) {
+        calendars.associateByTo(calendarRows) { it.id }
+        listed = calendars.map { it.id }.toSet()
+    }
+    override fun calendars() = calendarRows.values.filter { it.id in listed }
+    override fun putWraps(wraps: List<CalendarWrap>) {
+        wraps.associateByTo(wrapRows) { it.calendar to it.version }
+    }
+    override fun wraps(calendar: String) = wrapRows.values.filter { it.calendar == calendar }
+    override fun chainHead(kind: ChainKind, calendar: String?) = chain(kind, calendar).lastOrNull()?.seq ?: 0
+    override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) {
+        chains[kind to calendar] = (chain(kind, calendar) + records).distinctBy { it.seq }
+    }
+    override fun chain(kind: ChainKind, calendar: String?) = chains[kind to calendar].orEmpty()
     override fun syncToken(calendar: String) = tokens[calendar]
     override fun setSyncToken(calendar: String, token: String?) {
         if (token == null) tokens.remove(calendar) else tokens[calendar] = token
@@ -26,6 +45,7 @@ class MemoryStore : LocalStore {
     }
     override fun clearCalendar(calendar: String) {
         rows.keys.removeAll { it.first == calendar }
+        tokens.remove(calendar)
     }
     override fun get(calendar: String, name: String) = rows[calendar to name]
     override fun unverified() = rows.values.filter { !it.verified }.map { it.obj }
@@ -59,22 +79,32 @@ class FakeApi : SyncApi {
     val writes = mutableListOf<String>()
     var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
     private var etag = 100
-    var calendarList: ApiResult<List<String>> = ApiResult.Ok(listOf("cal"))
+    var calendarList: ApiResult<List<ServerCalendar>> = ApiResult.Ok(listOf(calendar("cal")))
+    val chains = mutableMapOf<Pair<ChainKind, String?>, List<ChainRecord>>()
+    var wrapList: ApiResult<List<CalendarWrap>> = ApiResult.Ok(emptyList())
+    val chainReads = mutableListOf<String>()
+    var chainAnswer: (ChainKind, String?) -> ApiResult<List<ChainRecord>>? = { _, _ -> null }
     val pulled = mutableListOf<String>()
 
     override fun calendars() = calendarList
+    override fun wraps() = wrapList
+    override fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>> {
+        chainReads += "${calendar ?: "me"}/${kind.wire}>$after"
+        chainAnswer(kind, calendar)?.let { return it }
+        return ApiResult.Ok(chains[kind to calendar].orEmpty().filter { it.seq > after }.take(SyncApi.CHAIN_PAGE))
+    }
 
-    fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1))
+    fun obj(name: String, etag: String = "e-$name") = ServerObject("cal", name, etag, 1, "skel-$name", byteArrayOf(1), "uid-$name", "VEVENT")
 
     override fun changes(calendar: String, syncToken: String?) = pulled.add(calendar).let { pages.removeFirstOrNull() } ?: ApiResult.Ok(ChangesPage(emptyList(), syncToken ?: "t0", false))
     override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
         objects[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404)
-    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<ServerObject> {
+    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
         writes += "PUT $name if=$ifMatch body=${String(body)}"
         writeAnswer(OutboxOp.Kind.PUT, name, ifMatch)?.let { return it }
         val o = obj(name, "e${etag++}")
         objects[name] = o
-        return ApiResult.Ok(o)
+        return ApiResult.Ok(Written(o.etag, o.partsVersion))
     }
     override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
         writes += "DELETE $name if=$ifMatch"
@@ -84,12 +114,19 @@ class FakeApi : SyncApi {
     }
 }
 
+fun calendar(id: String, role: String = "owner", kind: String = "personal", archived: Boolean = false) =
+    ServerCalendar(id, kind, role, "", listOf("VEVENT"), byteArrayOf(5), rotateRequired = false, subscribed = false, archived = archived)
+
+fun verdict(good: Boolean) = if (good) Verdict.Good else Verdict.Bad
+
+fun records(seqs: LongRange) = seqs.map { ChainRecord(it, "r$it".toByteArray()) }
+
 class SyncEngineTest {
     private val store = MemoryStore()
     private val api = FakeApi()
     private var unlocked = true
     private var bad = setOf<String>()
-    private val engine = SyncEngine(api, store, { it.name !in bad }, { local, server -> "${String(local.body!!)}+on-${server.etag}".toByteArray() }, { unlocked })
+    private val engine = SyncEngine(api, store, { verdict(it.name !in bad) }, { local, server -> "${String(local.body!!)}+on-${server.etag}".toByteArray() }, { unlocked })
 
     @Test
     fun lockedSyncOnlyReads() {
@@ -98,7 +135,7 @@ class SyncEngineTest {
         api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
         assertTrue(engine.pull("cal"))
         assertFalse(store.get("cal", "a")!!.verified, "a locked pull verified a row")
-        assertEquals(0, engine.verifyPending())
+        assertEquals(0, engine.verifyPending(setOf("cal")))
         assertFalse(engine.edit("cal", "b", OutboxOp.Kind.PUT, null, "x".toByteArray()), "an edit was queued while locked")
         store.enqueue("cal", "c", OutboxOp.Kind.PUT, null, "y".toByteArray())
         assertEquals(SyncEngine.PushOutcome.Locked, engine.push())
@@ -112,7 +149,7 @@ class SyncEngineTest {
         bad = setOf("bad")
         api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "good", false), Change(2, "bad", false)), "t1", false))
         engine.pull("cal")
-        assertEquals(1, engine.verifyPending())
+        assertEquals(1, engine.verifyPending(setOf("cal")))
         assertTrue(store.get("cal", "good")!!.verified)
         assertNull(store.get("cal", "bad"), "a quarantined row is still shown")
         // The same bytes served again stay out.
@@ -141,6 +178,78 @@ class SyncEngineTest {
         assertTrue(engine.pull("cal"))
         assertEquals("fresh", store.syncToken("cal"))
         assertEquals(listOf("b"), store.rows.keys.map { it.second })
+    }
+
+    @Test
+    fun anExpiredTokenClearsRowsAndTokenInOneStep() {
+        var steps = 0
+        val counting = object : LocalStore by store {
+            override fun setSyncToken(calendar: String, token: String?) {
+                assertTrue(token != null, "the token was dropped apart from the rows")
+                store.setSyncToken(calendar, token)
+            }
+            override fun clearCalendar(calendar: String) {
+                steps++
+                store.clearCalendar(calendar)
+            }
+        }
+        store.setSyncToken("cal", "old")
+        store.putServed(api.obj("a"))
+        api.pages += ApiResult.Failed(410, "sync_token_expired")
+        api.pages += ApiResult.Unreachable
+        assertFalse(SyncEngine(api, counting, { Verdict.Good }, { _, _ -> null }, { unlocked }).pull("cal"))
+        assertEquals(1, steps)
+        assertTrue(store.rows.isEmpty())
+        assertNull(store.syncToken("cal"), "the old token outlived the rows")
+    }
+
+    @Test
+    fun aFeedThatRepeatsATokenIsNotFollowedForEver() {
+        for (tokens in listOf(listOf("t0", "t0"), listOf("t1", "t1"), listOf("t1", "t2", "t1"))) {
+            store.setSyncToken("cal", "t0")
+            api.pages.clear()
+            api.pulled.clear()
+            repeat(20) { n -> api.pages += ApiResult.Ok(ChangesPage(emptyList(), tokens[n % tokens.size], true)) }
+            assertFalse(engine.pull("cal"), "$tokens")
+            assertTrue(api.pulled.size <= 3, "$tokens: ${api.pulled.size} pages were read")
+        }
+    }
+
+    @Test
+    fun aRestartedFeedMayGiveTheOldTokensAgain() {
+        store.setSyncToken("cal", "t1")
+        api.pages += ApiResult.Failed(410, "sync_token_expired")
+        api.pages += ApiResult.Ok(ChangesPage(emptyList(), "t1", true))
+        api.pages += ApiResult.Ok(ChangesPage(emptyList(), "t2", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals("t2", store.syncToken("cal"))
+    }
+
+    @Test
+    fun aRowWhoseKeyVersionIsMissingWaitsAndIsCheckedAgain() {
+        var answer = Verdict.KeyMissing
+        val e = SyncEngine(api, store, { answer }, { _, _ -> null }, { unlocked })
+        store.putServed(api.obj("a"))
+        assertEquals(0, e.verifyPending(setOf("cal")))
+        assertFalse(store.get("cal", "a")!!.verified)
+        assertTrue(store.quarantined.isEmpty(), "a row was quarantined for want of its key")
+        answer = Verdict.Good
+        e.verifyPending(setOf("cal"))
+        assertTrue(store.get("cal", "a")!!.verified)
+    }
+
+    @Test
+    fun aConflictCopyWhoseKeyVersionIsMissingKeepsTheEditWaiting() {
+        var answer = Verdict.KeyMissing
+        val e = SyncEngine(api, store, { answer }, { _, _ -> "merged".toByteArray() }, { unlocked })
+        api.objects["a"] = api.obj("a", "new-key")
+        e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
+        api.writeAnswer = { _, _, ifMatch -> if (ifMatch == "old") ApiResult.Failed(412) else null }
+        assertEquals(SyncEngine.PushOutcome.Unreachable, e.push())
+        assertTrue(store.quarantined.isEmpty(), "a copy was quarantined for want of its key")
+        assertEquals("mine", String(store.outbox().single().body!!))
+        answer = Verdict.Good
+        assertEquals(SyncEngine.PushOutcome.Done, e.push())
     }
 
     @Test
@@ -186,7 +295,7 @@ class SyncEngineTest {
     @Test
     fun aConflictCopyThatFailsVerificationIsNeverMergedOrWrittenAgainst() {
         var merged = 0
-        val e = SyncEngine(api, store, { it.name !in bad }, { _, _ -> merged++; "merged".toByteArray() }, { unlocked })
+        val e = SyncEngine(api, store, { verdict(it.name !in bad) }, { _, _ -> merged++; "merged".toByteArray() }, { unlocked })
         api.objects["a"] = api.obj("a", "forged-etag")
         bad = setOf("a")
         e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
@@ -209,6 +318,70 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aConflictCopySealedWithANewKeyIsCheckedAgainOnceTheKeyIsRead() {
+        val e = SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> "merged".toByteArray() }, { unlocked })
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..1L)
+        e.pullKeys(listOf("cal"))
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L)
+        api.objects["a"] = api.obj("a", "new-key")
+        e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
+        api.writeAnswer = { _, _, ifMatch -> if (ifMatch == "old") ApiResult.Failed(412) else null }
+        api.chainAnswer = { _, _ -> ApiResult.Failed(503) }
+        assertEquals(SyncEngine.PushOutcome.Unreachable, e.push())
+        assertFalse(store.isQuarantined("cal", "a", "new-key"), "a good copy was quarantined without its key")
+        assertEquals("old", store.outbox().single().ifMatch)
+        api.chainAnswer = { _, _ -> null }
+        assertEquals(SyncEngine.PushOutcome.Done, e.push())
+    }
+
+    @Test
+    fun aWrittenObjectIsStoredAsTheServerServesIt() {
+        engine.edit("cal", "a", OutboxOp.Kind.PUT, null, "x".toByteArray())
+        assertEquals(SyncEngine.PushOutcome.Done, engine.push())
+        val stored = store.get("cal", "a")!!
+        assertEquals(api.objects["a"], stored.obj)
+        assertFalse(stored.verified, "a row was trusted because this device wrote it")
+    }
+
+    @Test
+    fun keysArePulledPageByPageFromTheStoredHead() {
+        api.chains[ChainKind.CALENDAR to "cal"] = records(1L..130L)
+        api.chains[ChainKind.DEVICE to null] = records(1L..2L)
+        api.wrapList = ApiResult.Ok(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)))
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
+        assertEquals((1L..130L).toList(), store.chain(ChainKind.CALENDAR, "cal").map { it.seq })
+        assertEquals(listOf("cal/calendar>0", "cal/calendar>64", "cal/calendar>128"), api.chainReads.filter { "calendar>" in it })
+        assertEquals(1, store.wraps("cal").size)
+        assertEquals(setOf("me/bundle", "me/device", "me/slot", "me/pins", "cal/calendar", "cal/grant"), api.chainReads.map { it.substringBefore('>') }.toSet())
+
+        api.chainReads.clear()
+        api.chains[ChainKind.DEVICE to null] = records(1L..3L)
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
+        assertTrue("me/device>2" in api.chainReads && "cal/calendar>130" in api.chainReads, "${api.chainReads}")
+        assertEquals(listOf(1L, 2L, 3L), store.chain(ChainKind.DEVICE, null).map { it.seq })
+    }
+
+    @Test
+    fun oneFailedKeyReadKeepsTheRestAndEverythingStored() {
+        api.chains[ChainKind.DEVICE to null] = records(1L..2L)
+        api.chains[ChainKind.GRANT to "cal"] = records(1L..1L)
+        assertEquals(setOf("cal"), engine.pullKeys(listOf("cal")).also { assertTrue(it.complete) }.ready)
+        api.chains[ChainKind.GRANT to "cal"] = records(1L..2L)
+        api.chainAnswer = { kind, _ -> if (kind == ChainKind.DEVICE) ApiResult.Failed(403) else null }
+        api.wrapList = ApiResult.Unreachable
+        assertTrue(engine.pullKeys(listOf("cal")).let { !it.complete && it.ready.isEmpty() })
+        assertEquals(2, store.chain(ChainKind.DEVICE, null).size, "a refused read dropped stored records")
+        assertEquals(2, store.chain(ChainKind.GRANT, "cal").size, "one failure stopped the other chains")
+    }
+
+    @Test
+    fun aChainLongerThanTheCoreAcceptsIsNotFollowed() {
+        api.chains[ChainKind.SLOT to null] = records(1L..5000L)
+        assertFalse(engine.pullKeys(emptyList()).complete)
+        assertEquals(SyncEngine.MAX_CHAIN, store.chain(ChainKind.SLOT, null).size)
+    }
+
+    @Test
     fun aDeleteOfSomethingAlreadyGoneIsDone() {
         engine.edit("cal", "gone", OutboxOp.Kind.DELETE, "e", null)
         api.writeAnswer = { kind, _, _ -> if (kind == OutboxOp.Kind.DELETE) ApiResult.Failed(404) else null }
@@ -225,7 +398,7 @@ class SyncEngineTest {
             override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
                 if (name == "missing-on-500") ApiResult.Failed(503) else api.getObject(calendar, name)
         }
-        val e = SyncEngine(failing, store, { true }, { _, _ -> null }, { unlocked })
+        val e = SyncEngine(failing, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
         assertFalse(e.pull("cal"))
         assertEquals("t0", store.syncToken("cal"), "the token moved past a change that wasn't applied")
     }

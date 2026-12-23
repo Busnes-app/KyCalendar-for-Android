@@ -93,16 +93,29 @@ calendar provider.
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
     only once every change on a page is applied: any fetch failure but `404` stops the pull. `410`
-    drops the calendar's rows and token and reads the feed again.
-  - Verification runs only unlocked; a failing row goes to quarantine, never shown or sent back,
-    and the same bytes served again stay out. Quarantine removes only the failed version, never a
+    drops the calendar's rows and token in one transaction and reads the feed again. A feed that
+    promises more behind a token it already gave is not followed further; the pass is retried later.
+  - A pass stores the whole calendar list and pulls the account's own live calendars only
+    (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
+    the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
+    only grow: they are read from the stored head, a gap is refused and a stored record is never
+    replaced. A calendar or wrap the server stops listing is kept.
+  - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
+    (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
+    version 1) until the feed delivers it again. A verifier answers `Good`, `Bad` or `KeyMissing`.
+    Only `Bad` goes to quarantine, never shown or sent back, and the same bytes served again stay out.
+    `KeyMissing` (the row names a key version not held yet) leaves the row hidden and unverified, and
+    every pass checks it again: a verifier must never answer `Bad` for want of a key. Quarantine removes only the failed version, never a
     newer one stored since.
   - Edits and push run only unlocked. The outbox replays strictly from its head with `If-Match`; a
     `412` rebases the op in place (at most three times); `409 reset_in_progress` holds the whole
     outbox in order.
-  - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`),
-    one database per account; it never holds opened content. Schemas are committed in
-    `app/schemas/`. `RoomLocalStoreTest` (instrumented) holds it to the `LocalStore` contract.
+  - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`,
+    `calendars`, `chains`, `wraps`), one database per account; it never holds opened content or an
+    opened key. Schemas are committed in `app/schemas/`; every version gets a migration that keeps
+    rows and queued writes (`CalendarMigrationSqlTest` compares it with the schema,
+    `CalendarMigrationTest`, instrumented, runs it). `RoomLocalStoreTest` (instrumented) holds the
+    store to the `LocalStore` contract.
 - **Release ABI:** `arm64-v8a` only; debug builds keep every ABI for the emulator.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
