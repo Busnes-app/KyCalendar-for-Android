@@ -38,7 +38,7 @@ calendar provider.
 
 ## Local Contracts
 
-- **Package ID:** `org.kysecurity.calendar`, shared by every variant. Never change it.
+- **Package ID:** `org.kysecurity.calendar`, shared by every released variant. Never change it. The one exception is the `staging` build type, `org.kysecurity.calendar.github.staging`, which is never released.
 - **Platform:** `minSdk = 31`, `targetSdk = 36`.
 - **Flavours:** dimensions `brand` (`krotri`, `ky`) × `channel` (`play`, `github`, `fdroid`). Valid
   variants are `krotriPlay`, `krotriGithub`, `krotriFdroid` and `kyFdroid`; `kyPlay` and `kyGithub`
