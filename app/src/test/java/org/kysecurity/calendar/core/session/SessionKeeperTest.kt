@@ -98,6 +98,8 @@ class SessionKeeperTest {
 
     private val ok = 200 to """{"calendars":[],"calendar_wraps":[]}"""
     private val revoked = 401 to """{"error":"Account revoked","code":"account_revoked"}"""
+    private val phoneRemoved = 401 to """{"error":"Device revoked","code":"device_revoked"}"""
+    private val verdicts = listOf(revoked, phoneRemoved)
     private val signedOutThere = 401 to """{"error":"Session revoked","code":"session_revoked"}"""
 
     private val refused = 401 to """{"error":"Authentication required"}"""
@@ -128,16 +130,21 @@ class SessionKeeperTest {
     @Test
     fun `one route saying revoked is not enough`() {
         keeper.signedIn(session())
-        answers["calendars"] = revoked
-        for (second in listOf(503 to "", 401 to "", 403 to """{"code":"account_revoked"}""", refused, signedOutThere)) {
-            answers["wraps"] = second
+        for (first in verdicts) {
+            answers["calendars"] = first
+            for (second in listOf(
+                503 to "", 401 to "", 403 to """{"code":"account_revoked"}""", 403 to """{"code":"device_revoked"}""",
+                refused, signedOutThere, 401 to """{"code":"session_expired"}""", verdicts.first { it != first },
+            )) {
+                answers["wraps"] = second
+                api().calendars()
+                assertKept(second)
+                assertEquals(paused, keeper.state.value, "$first, then $second")
+            }
+            answers["wraps"] = ok
             api().calendars()
-            assertKept(second)
-            assertEquals(paused, keeper.state.value, "$second")
+            assertEquals(SessionState.Active, keeper.state.value, "the second route accepted the session")
         }
-        answers["wraps"] = ok
-        api().calendars()
-        assertEquals(SessionState.Active, keeper.state.value, "the second route accepted the session")
     }
 
     @Test
@@ -161,14 +168,18 @@ class SessionKeeperTest {
 
     @Test
     fun `a revocation both routes confirm removes the data and the session`() {
-        keeper.signedIn(session())
-        both(revoked)
-        assertEquals(ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT), api().calendars())
-        assertEquals(listOf("calendars", "wraps"), asked)
-        assertNull(data)
-        assertNull(sessionFile.bytes)
-        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
-        assertNull(keeper.current())
+        for (answer in verdicts) {
+            data = "synced"
+            asked.clear()
+            keeper.signedIn(session())
+            both(answer)
+            assertEquals(ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT), api().calendars())
+            assertEquals(listOf("calendars", "wraps"), asked)
+            assertNull(data, "$answer")
+            assertNull(sessionFile.bytes)
+            assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+            assertNull(keeper.current())
+        }
     }
 
     @Test
@@ -201,7 +212,7 @@ class SessionKeeperTest {
 
     @Test
     fun `a session the server ended keeps the data and waits for the same account`() {
-        for (alone in listOf(503 to "", refused, revoked)) { // the other route says something else
+        for (alone in listOf(503 to "", refused, revoked, phoneRemoved)) { // the other route says something else
             keeper.signedIn(session())
             answers["calendars"] = signedOutThere
             answers["wraps"] = alone
@@ -235,15 +246,15 @@ class SessionKeeperTest {
 
     @Test
     fun `an ended session is still asked about and a revocation both routes confirm deletes`() {
-        for (end in listOf(signedOutThere, 401 to """{"code":"session_expired"}""")) {
+        for (end in listOf(signedOutThere, 401 to """{"code":"session_expired"}""")) for (answer in verdicts) {
             data = "synced"
             endThere(end)
             restartPhone(away = 99 * 24 * hour)
             keeper.load()
-            both(revoked)
+            both(answer)
             askAfterEnd()
             assertEquals(listOf("calendars", "wraps"), asked)
-            assertNull(data, "$end")
+            assertNull(data, "$end, then $answer")
             assertNull(sessionFile.bytes)
             assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
         }
@@ -252,11 +263,16 @@ class SessionKeeperTest {
     @Test
     fun `asking about an ended session deletes on nothing else and never ends the pause`() {
         endThere()
-        for (answer in listOf(ok, signedOutThere, refused, 401 to "", 403 to """{"error":"x","code":"account_revoked"}""", 403 to """{"error":"x","code":"org_not_active"}""", 503 to "")) {
+        for (answer in listOf(ok, signedOutThere, refused, 401 to "", 401 to """{"code":"session_expired"}""", 403 to """{"error":"x","code":"account_revoked"}""", 403 to """{"error":"x","code":"device_revoked"}""", 403 to """{"error":"x","code":"org_not_active"}""", 503 to "")) {
             both(answer)
             askAfterEnd()
-            answers["calendars"] = revoked // and the second route says something else
-            askAfterEnd()
+            for (first in verdicts) { // and the second route says something else
+                answers["calendars"] = first
+                askAfterEnd()
+                answers["wraps"] = verdicts.first { it != first }
+                askAfterEnd()
+                answers["wraps"] = answer
+            }
             assertKept(answer)
             assertEquals(SessionState.Paused(expired = true), keeper.state.value, "$answer")
             assertNull(keeper.current(), "an ended token is used again")
