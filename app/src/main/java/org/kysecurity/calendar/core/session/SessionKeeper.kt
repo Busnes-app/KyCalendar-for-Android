@@ -85,9 +85,10 @@ enum class SignOut {
 /**
  * Owns the hosted session: what is kept, when access pauses and the only three ways data is deleted.
  *
- * - **Deletion** needs the person's own [signOut] or [removeAll], or [ACCOUNT_REVOKED] confirmed by two different
- *   routes ([checked]): the account was disabled or removed, or its organisation deleted. A `403`, a plain `401`, a `5xx`, no network or an unreadable answer never
- *   deletes anything.
+ * - **Deletion** needs the person's own [signOut] or [removeAll], or the same final answer from two different
+ *   routes ([checked]): [ACCOUNT_REVOKED], the account was disabled or removed, or its organisation deleted; or
+ *   [DEVICE_REVOKED], this sign-in was ended on purpose or this phone removed. One of each is not enough. A
+ *   `403`, a plain `401`, a `5xx`, no network or an unreadable answer never deletes anything.
  * - **A refusal** in the server's own format, and a revocation the second route didn't confirm,
  *   pause access at once. The token stays in use, so the next answer that accepts it ends the pause.
  *   A `401` that isn't the server's own, such as a proxy's page, is an outage.
@@ -96,7 +97,7 @@ enum class SignOut {
  * - **A session the server ended** ([SESSION_REVOKED] from both routes, or [SESSION_EXPIRED]) is
  *   only signed out: its token opens nothing again and the data waits, hidden, for the same account's
  *   next sign-in. It never deletes. For [ASK_AFTER_END_MS] the token is used for one question, whether
- *   the account was revoked since ([askAfterEnd]).
+ *   the account or this phone was revoked since ([askAfterEnd]).
  * - **A suspended organisation** ([ORG_NOT_ACTIVE]) pauses access at once, says so and never deletes.
  * - **Sign-out** is recorded in [endingMark] first, for this account and this sign-in. Then the server is told, for at most
  *   [tellLimitMs], and then the account's files go, told or not. No token is kept to tell it later: the
@@ -160,13 +161,14 @@ class SessionKeeper(
     fun ended(): HostedSession? = saved?.takeIf { !ending && it.endedWithin(ASK_AFTER_END_MS, clock()) }?.session
 
     /**
-     * Asks whether the account of the [ended] session was revoked since. Only that, confirmed by two
+     * Asks whether the account or the phone of the [ended] session was revoked since. Only that, confirmed by two
      * routes, changes anything: it deletes as in [checked]. No answer ends the pause. [api] sends the
      * [ended] session's token.
      */
     fun askAfterEnd(api: SyncApi) {
         val used = ended() ?: return
-        if (api.calendars().says(ACCOUNT_REVOKED) && api.wraps().says(ACCOUNT_REVOKED)) revoked(used)
+        val verdict = api.calendars().finalCode() ?: return
+        if (api.wraps().says(verdict)) revoked(used)
     }
 
     /** Reads the session once; a failed read or an unfinished ending is tried again on each call. */
@@ -357,7 +359,7 @@ class SessionKeeper(
      * [api] with every calendar list read as a check of the session. A list the server gives
      * confirms it. One answer that it was revoked isn't enough to end it: a second route must agree.
      *
-     * `403 device_revoked` changes nothing here, because this phone enrols no device.
+     * Only a `401` counts: `403 device_revoked` changes nothing here, because this phone enrols no device.
      * TODO: decide what it must delete before phones enrol.
      */
     fun checked(api: SyncApi): SyncApi = object : SyncApi by api {
@@ -366,12 +368,13 @@ class SessionKeeper(
             // From before the request: the phone may sleep between the answer and its use here.
             val asked = clock()
             val list = api.calendars()
+            val verdict = list.finalCode()
             when {
                 list is ApiResult.Ok -> confirmed(used, asked)
-                list.says(ACCOUNT_REVOKED) || list.says(SESSION_REVOKED) -> {
+                verdict != null || list.says(SESSION_REVOKED) -> {
                     val second = api.wraps()
                     when {
-                        list.says(ACCOUNT_REVOKED) && second.says(ACCOUNT_REVOKED) -> revoked(used)
+                        verdict != null && second.says(verdict) -> revoked(used)
                         list.says(SESSION_REVOKED) && second.says(SESSION_REVOKED) -> expired(used)
                         second is ApiResult.Ok -> confirmed(used, asked)
                         else -> refused(used)
@@ -393,6 +396,9 @@ class SessionKeeper(
     }
 
     private fun ApiResult<*>.says(code: String, status: Int = 401) = this is ApiResult.Failed && this.status == status && this.code == code
+
+    /** Which of the two answers that delete this is, once a second route gives the same one. */
+    private fun ApiResult<*>.finalCode() = listOf(ACCOUNT_REVOKED, DEVICE_REVOKED).firstOrNull { says(it) }
 
     /** Runs [change] unless the session [used] for the request has been replaced or ended since. */
     private fun ifStill(used: HostedSession, change: (SavedSession) -> Unit) = synchronized(lock) {
@@ -535,8 +541,11 @@ class SessionKeeper(
         const val TELL_LIMIT_MS = 5_000L
         const val WRITE_EVERY_MS = 5L * 60 * 1000
 
-        /** The account was disabled or removed, or its organisation deleted: the only code that deletes. */
+        /** The account was disabled or removed, or its organisation deleted. Only this and [DEVICE_REVOKED] delete. */
         const val ACCOUNT_REVOKED = "account_revoked"
+
+        /** With `401` only: somebody ended this sign-in on purpose, or removed this phone. */
+        const val DEVICE_REVOKED = "device_revoked"
 
         /** Signed out on the server, and all an older server says for any of these. */
         const val SESSION_REVOKED = "session_revoked"

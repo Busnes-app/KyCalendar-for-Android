@@ -103,8 +103,10 @@ calendar provider.
     the sign-in, so a cancel comes wholly before or wholly after; `undo` runs outside that lock.
     The app key is zeroed as soon as it has opened; no account key is ever stored.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
-    person's own sign-out or removal of all data, or a confirmed revocation: `401 account_revoked` (account disabled or
-    removed, or organisation deleted) from two routes (`/calendars`, then `/accounts/me/wraps`). A `403` (also `device_revoked`, to be decided
+    person's own sign-out or removal of all data, or a confirmed revocation: the same final `401` from two routes
+    (`/calendars`, then `/accounts/me/wraps`): `account_revoked` (account disabled or removed, or
+    organisation deleted) or `device_revoked` (this sign-in ended on purpose, or this phone removed).
+    One route alone, or one of each, only pauses. A `403` (also `device_revoked`, to be decided
     again before phones enrol), a plain `401`, a `5xx`, no network or an unreadable answer or file
     deletes nothing. `/api/auth/me` can't confirm
     a revocation: it answers `200` either way.
@@ -124,7 +126,7 @@ calendar provider.
     server says nothing else), pauses until the same account signs in again; another account is refused until
     the person signs out.
   - A session the server ended is still asked about for 100 days, by the background job and at every
-    return to the app (`SessionKeeper.askAfterEnd`): only `401 account_revoked` from both routes changes
+    return to the app (`SessionKeeper.askAfterEnd`): only `401 account_revoked` or `401 device_revoked` from both routes changes
     anything, and it deletes. No answer ends the pause. The wall clock counts these days, because the
     phone may have restarted. A session file without the end's time (older versions) gets the time of its
     first load.
