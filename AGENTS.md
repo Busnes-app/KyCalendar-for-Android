@@ -87,7 +87,9 @@ calendar provider.
     **Calendar never stores the keyring subkey**: there is no subkey cache anywhere.
   - The `staging` build type (Krotri only; Ky has no hosted cell) pins `HOSTED_ORIGIN`
     `https://calendar.staging.krotri.app` and `id.staging.krotri.app`, and runs the JVM unit tests
-    (`testKrotriPlayStagingUnitTest`); `checkExportedComponents<Variant>` fails if the callback App
+    (`testKrotriPlayStagingUnitTest`). It is its own app, `org.kysecurity.calendar.github.staging`, next to
+    the released one. `checkExportedComponents<Variant>` fails if any other build changes its package name,
+    if a provider authority does not start with it, or if the callback App
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.

@@ -160,6 +160,8 @@ android {
         // that calendar.staging.krotri.app's assetlinks.json lists (Wave 3 D5).
         create("staging") {
             initWith(getByName("debug"))
+            // Installs next to the released app instead of replacing it.
+            applicationIdSuffix = ".github.staging"
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "IS_STAGING", "true")
             buildConfigField("String", "HOSTED_ISSUER", "\"https://id.staging.krotri.app\"")
@@ -337,6 +339,8 @@ androidComponents.onVariants { variant ->
     val allowed = allowedExportedComponents
     val expectedCallbackHost = if (variant.buildType == "staging") "calendar.staging.krotri.app" else "calendar.krotri.app"
     val variantName = variant.name
+    // Every build but staging keeps the released name: another one would be a new app to its users.
+    val expectedPackage = "org.kysecurity.calendar" + if (variant.buildType == "staging") ".github.staging" else ""
     val gate = tasks.register("checkExportedComponents${variant.name.replaceFirstChar { it.uppercase() }}") {
         group = "verification"
         description = "Fails if the merged manifest exports a component outside the allowlist."
@@ -348,6 +352,18 @@ androidComponents.onVariants { variant ->
                 .newDocumentBuilder()
                 .parse(mergedManifest.get().asFile)
                 .documentElement
+            val packageName = root.getAttribute("package")
+            if (packageName != expectedPackage) {
+                throw GradleException("$variantName must be built as $expectedPackage, got $packageName.")
+            }
+            // Two installed apps can't share an authority, so each has to start with this build's own name.
+            val providers = root.getElementsByTagName("provider")
+            val foreignAuthorities = (0 until providers.length)
+                .flatMap { (providers.item(it) as org.w3c.dom.Element).getAttributeNS(ns, "authorities").split(";") }
+                .filterNot { it.startsWith("$expectedPackage.") }
+            if (foreignAuthorities.isNotEmpty()) {
+                throw GradleException("Provider authorities of $variantName must start with $expectedPackage: $foreignAuthorities.")
+            }
             val exported = listOf("activity", "activity-alias", "service", "receiver", "provider")
                 .flatMap { tag ->
                     val nodes = root.getElementsByTagName(tag)
