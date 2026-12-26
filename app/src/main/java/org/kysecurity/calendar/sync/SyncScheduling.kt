@@ -31,6 +31,9 @@ interface SyncHost {
     /** Tells the two apart; ask after [syncRunner], which reads the session. */
     fun signedIn(): Boolean
 
+    /** Asks the server about the signed-in account alone, in place of a pass while its store doesn't open. */
+    fun checkSession()
+
     /** Asked in place of a pass while nobody is signed in: a sign-in the server ended may have been revoked since. */
     fun askAfterEnd()
 }
@@ -39,7 +42,7 @@ interface SyncHost {
 object SyncScheduling {
     const val PERIODIC_WORK = "calendar-sync-periodic"
     const val WAKE_WORK = "calendar-sync-wake"
-    const val PERIOD_HOURS = 6L
+    const val PERIOD_HOURS = 1L
     const val FOREGROUND_INTERVAL_MS = 60_000L
 
     /** A failing pass retries with WorkManager's backoff at most this many times. */
@@ -56,10 +59,13 @@ object SyncScheduling {
             .setConstraints(network)
             .build()
 
-    /** Every 6 hours, network-constrained; an existing schedule is kept. */
+    /**
+     * Every hour, network-constrained: a closed phone hears within that time that its account was removed.
+     * An existing schedule keeps its rhythm and takes over a changed period.
+     */
     fun schedule(context: Context) {
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, periodicRequest())
+            .enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, periodicRequest())
     }
 
     /** One expedited pass on a wake; a wake while one is queued joins it. */
@@ -104,10 +110,11 @@ object SyncScheduling {
         }
     }
 
-    /** One pass; without a [runner] a signed-in account's is tried again. */
+    /** One pass; without a [runner] a signed-in account's is only checked, and tried again. */
     fun pass(host: SyncHost, runner: SyncRunner?): SyncRunner.Outcome =
         runner?.run() ?: if (host.signedIn()) {
-            SyncRunner.Outcome.Retry
+            host.checkSession()
+            if (host.signedIn()) SyncRunner.Outcome.Retry else SyncRunner.Outcome.SignedOut
         } else {
             host.askAfterEnd()
             SyncRunner.Outcome.SignedOut

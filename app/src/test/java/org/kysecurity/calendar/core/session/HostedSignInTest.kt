@@ -189,7 +189,7 @@ class HostedSignInTest {
     private val account = MemoryMark()
     private val pausedMark = MemoryMark()
     private fun newKeeper() =
-        SessionKeeper(ORIGIN, sessionFile, endingMark, account, pausedMark, localData { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
+        SessionKeeper(ORIGIN, sessionFile, endingMark, account, pausedMark, MemoryMark(), localData { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val keeper = newKeeper()
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =

@@ -30,6 +30,9 @@ class CalendarApp : Application(), SyncHost {
 
     override fun syncRunner(): SyncRunner? = hosted?.syncRunner()
     override fun signedIn(): Boolean = hosted?.signedIn() == true
+    override fun checkSession() {
+        hosted?.checkSession()
+    }
     override fun askAfterEnd() {
         hosted?.askAfterEnd()
     }

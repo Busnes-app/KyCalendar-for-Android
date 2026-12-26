@@ -1,7 +1,9 @@
 package org.kysecurity.calendar.core.session
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.ServerCalendar
@@ -120,6 +122,8 @@ class SessionKeeper(
     private val account: DurableMark,
     /** Set when a pause could be neither saved nor its older session removed: that one starts paused. */
     private val pausedMark: DurableMark,
+    /** Set once the server's confirmed answer deleted an account here, so that the next start can still say why. */
+    private val removedMark: DurableMark,
     private val data: LocalData,
     private val logout: (token: String) -> Boolean,
     val generation: Generation = Generation(),
@@ -162,13 +166,27 @@ class SessionKeeper(
 
     /**
      * Asks whether the account or the phone of the [ended] session was revoked since. Only that, confirmed by two
-     * routes, changes anything: it deletes as in [checked]. No answer ends the pause. [api] sends the
-     * [ended] session's token.
+     * routes, changes anything: it deletes as in [checked]. No answer ends the pause. [apiFor] sends the
+     * token of the session it is given, so both questions and what follows are about that one.
      */
-    fun askAfterEnd(api: SyncApi) {
+    fun askAfterEnd(apiFor: (HostedSession) -> SyncApi) {
         val used = ended() ?: return
+        val api = apiFor(used)
         val verdict = api.calendars().finalCode() ?: return
         if (api.wraps().says(verdict)) revoked(used)
+    }
+
+    /** Calendars may be on screen, on a confirmation older than [CONFIRM_EVERY_MS]. Never while paused or signed out. */
+    fun isCheckDue(): Boolean = mutableState.value == SessionState.Active && saved?.confirmedWithin(CONFIRM_EVERY_MS, clock()) == false
+
+    /**
+     * Returns once no check is due any more, or after [limitMs]. Only an answer that settles it ends
+     * the wait early: the account is confirmed, paused or gone. Asks nothing itself.
+     */
+    suspend fun awaitCheck(limitMs: Long = COVER_LIMIT_MS) {
+        withTimeoutOrNull(limitMs) {
+            while (mutableState.value == SessionState.Loading || isCheckDue()) delay(COVER_POLL_MS)
+        }
     }
 
     /** Reads the session once; a failed read or an unfinished ending is tried again on each call. */
@@ -231,7 +249,7 @@ class SessionKeeper(
                 saved = if (unsaved) found?.copy(refused = true) else found
                 stored = found
                 ending = false
-                if (found == null) mutableState.value = SessionState.SignedOut(leftovers = data.any()) else refresh()
+                if (found == null) mutableState.value = SessionState.SignedOut(revoked = removedMark.read() != null, leftovers = data.any()) else refresh()
             }
         }
     }
@@ -307,6 +325,7 @@ class SessionKeeper(
             undone = null
             unsaved = false
             runCatching { pausedMark.clear() }
+            runCatching { removedMark.clear() }
             refresh()
             before?.takeIf { !it.expired }
         }
@@ -500,6 +519,8 @@ class SessionKeeper(
             sessionFile.delete()
             pausedMark.clear()
             account.clear()
+            // Only the reason on screen hangs on it.
+            runCatching { if (ended.server == EndingMark.Server.REVOKED) removedMark.set("removed") else removedMark.clear() }
             endingMark.clear()
             saved = null
             stored = null
@@ -536,6 +557,13 @@ class SessionKeeper(
          * sign-ins for at least that long.
          */
         const val ASK_AFTER_END_MS = 100L * 24 * 60 * 60 * 1000
+
+        /** Calendars are shown on a confirmation at most this old; an older one waits for the server, see [awaitCheck]. */
+        const val CONFIRM_EVERY_MS = 15L * 60 * 1000
+
+        /** How long calendars stay covered at a return while the server doesn't answer. */
+        const val COVER_LIMIT_MS = 3_000L
+        private const val COVER_POLL_MS = 50L
 
         /** How long a sign-out waits for the server before it deletes. */
         const val TELL_LIMIT_MS = 5_000L
