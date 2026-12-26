@@ -27,7 +27,7 @@ class OpenSyncTest {
     private val opened = mutableListOf<Long>()
     @Volatile private var beforeRead: () -> Unit = {}
     private val keeper = SessionKeeper(
-        "https://calendar.example", MemoryFile(), MemoryMark(), MemoryMark(), MemoryMark(),
+        "https://calendar.example", MemoryFile(), MemoryMark(), MemoryMark(), MemoryMark(), MemoryMark(),
         data = localData(any = { false }, wipeAll = {}) {},
         logout = { true },
         generation = Generation(waitMs = 300),

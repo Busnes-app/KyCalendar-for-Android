@@ -22,12 +22,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.KeyringUiState
+import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.sync.SyncScheduling
@@ -43,6 +45,22 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class MainActivity : ComponentActivity() {
+    /** The hosted calendars wait for the server's answer ([SessionKeeper.awaitCheck]). */
+    private var covered by mutableStateOf(false)
+    private var covering: Job? = null
+
+    override fun onStart() {
+        super.onStart()
+        val keeper = (application as? CalendarApp)?.hosted?.keeper ?: return
+        covering?.cancel()
+        covered = keeper.state.value == SessionState.Loading || keeper.isCheckDue()
+        // The question itself comes from the first pass of the loop below.
+        if (covered) covering = lifecycleScope.launch {
+            keeper.awaitCheck()
+            covered = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Recents thumbnails never show calendar content (design §3.3). API 31-32 have no
@@ -57,7 +75,7 @@ class MainActivity : ComponentActivity() {
         val hosted = app?.hosted
         if (hosted != null) {
             lifecycleScope.launch(Dispatchers.IO) { hosted.start() }
-            // Signed in: keep the 6-hour schedule armed, and sync on open and every minute while the
+            // Signed in: keep the hourly schedule armed, and sync on open and every minute while the
             // calendar is on screen (design §5.1), also while its store doesn't open. Signed out, nothing runs.
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -120,7 +138,10 @@ class MainActivity : ComponentActivity() {
             )
             SessionState.Unreadable -> KeyringUiState.Locked(stringResource(R.string.session_unreadable), allowRetry = false)
             SessionState.Ending -> KeyringUiState.Locked(stringResource(R.string.session_ending), allowRetry = false)
-            SessionState.Active, is SessionState.SignedOut -> null
+            // ponytail: takes the screen away while it waits. Once synced calendars are shown, hide the views
+            // and their dialogs instead, so that the place in them is kept.
+            SessionState.Active -> if (covered) KeyringUiState.Unlocking else null
+            is SessionState.SignedOut -> null
         }
         when {
             gate != null -> KeyringLockScreen(

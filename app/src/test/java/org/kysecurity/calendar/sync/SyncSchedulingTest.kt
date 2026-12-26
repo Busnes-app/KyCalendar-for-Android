@@ -23,9 +23,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class SyncSchedulingTest {
     @Test
-    fun periodicIsEverySixHoursOnANetwork() {
+    fun periodicIsEveryHourOnANetwork() {
         val spec = SyncScheduling.periodicRequest().workSpec
-        assertEquals(TimeUnit.HOURS.toMillis(6), spec.intervalDuration)
+        assertEquals(TimeUnit.HOURS.toMillis(1), spec.intervalDuration)
         assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
     }
 
@@ -79,10 +79,14 @@ class SyncSchedulingTest {
     }
 
     private var askedAfterEnd = 0
+    private var checked = 0
 
-    private fun host(signedIn: Boolean = true, open: () -> SyncRunner?) = object : SyncHost {
+    private fun host(signedIn: Boolean = true, removed: Boolean = false, open: () -> SyncRunner?) = object : SyncHost {
         override fun syncRunner() = open()
-        override fun signedIn() = signedIn
+        override fun signedIn() = signedIn && !(removed && checked > 0)
+        override fun checkSession() {
+            checked++
+        }
         override fun askAfterEnd() {
             askedAfterEnd++
         }
@@ -99,7 +103,11 @@ class SyncSchedulingTest {
         loop.cancel()
         assertEquals(1, scheduled)
         assertEquals(4, tries, "an open runner was opened again")
+        checked = 0
         assertEquals(SyncRunner.Outcome.Retry, SyncScheduling.pass(host { null }, null))
+        assertEquals(1, checked, "the server wasn't asked about the account")
+        checked = 0
+        assertEquals(SyncRunner.Outcome.SignedOut, SyncScheduling.pass(host(removed = true) { null }, null))
     }
 
     @Test

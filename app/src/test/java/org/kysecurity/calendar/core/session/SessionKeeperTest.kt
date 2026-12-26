@@ -1,6 +1,11 @@
 package org.kysecurity.calendar.core.session
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -29,6 +34,7 @@ class SessionKeeperTest {
     private val endingMark = MemoryMark()
     private val account = MemoryMark()
     private val pausedMark = MemoryMark()
+    private val removedMark = MemoryMark()
     private var data: String? = "synced"
     private var wipeFails = false
     private val wiped = mutableListOf<String>()
@@ -58,7 +64,7 @@ class SessionKeeperTest {
     private val http = HttpSyncApi.clientBuilder().build()
 
     private fun keeper() = SessionKeeper(
-        ORIGIN, sessionFile, endingMark, account, pausedMark,
+        ORIGIN, sessionFile, endingMark, account, pausedMark, removedMark,
         data = localData(
             any = { data != null },
             wipeAll = { if (wipeFails) error("busy") else { data = null; wiped += "all" } },
@@ -234,7 +240,7 @@ class SessionKeeperTest {
     }
 
     private fun askAfterEnd() =
-        keeper.askAfterEnd(HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { keeper.ended()?.token }, { _, _ -> null }))
+        keeper.askAfterEnd { ended -> HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token }, { _, _ -> null }) }
 
     private fun endThere(answer: Pair<Int, String> = signedOutThere) {
         keeper.signedIn(session())
@@ -341,12 +347,114 @@ class SessionKeeperTest {
         endThere()
         both(revoked)
         val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "t1" }, { _, _ -> null })
-        keeper.askAfterEnd(object : SyncApi by inner {
-            override fun wraps() = inner.wraps().also { keeper.signedIn(session("t2")) }
-        })
+        keeper.askAfterEnd {
+            object : SyncApi by inner {
+                override fun wraps() = inner.wraps().also { keeper.signedIn(session("t2")) }
+            }
+        }
         assertKept("a late answer")
         assertEquals("t2", keeper.current()?.token)
         assertNull(keeper.ended())
+    }
+
+    @Test
+    fun `an answer about an ended session never touches a newer one that ended meanwhile`() {
+        for (early in listOf(true, false)) { // replaced before the first question goes out, or while it is under way
+            endThere()
+            fun replace() {
+                keeper.signedIn(session("t2"))
+                both(signedOutThere)
+                api().calendars()
+                assertEquals("t2", keeper.ended()?.token)
+                both(revoked)
+            }
+            both(revoked)
+            val tokens = mutableListOf<String>()
+            keeper.askAfterEnd { ended ->
+                val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token.also { tokens += it } }, { _, _ -> null })
+                if (early) replace()
+                object : SyncApi by inner {
+                    override fun calendars() = inner.calendars().also { if (!early) replace() }
+                }
+            }
+            assertEquals(listOf("t1", "t1"), tokens)
+            assertKept("a late answer")
+            assertEquals("t2", keeper.ended()?.token)
+        }
+    }
+
+    @Test
+    fun `a check is due 15 minutes after the last accepted request and only while calendars may be shown`() {
+        assertFalse(keeper.isCheckDue(), "nothing read yet")
+        keeper.load()
+        assertFalse(keeper.isCheckDue(), "signed out")
+        keeper.signedIn(session())
+        pass(SessionKeeper.CONFIRM_EVERY_MS)
+        assertFalse(keeper.isCheckDue())
+        pass(1)
+        assertTrue(keeper.isCheckDue())
+        both(503 to "")
+        api().calendars()
+        assertTrue(keeper.isCheckDue(), "an outage settled it")
+        both(ok)
+        api().calendars()
+        assertFalse(keeper.isCheckDue(), "confirmed")
+        pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+        answers["calendars"] = revoked
+        answers["wraps"] = 503 to ""
+        api().calendars()
+        assertEquals(paused, keeper.state.value)
+        assertFalse(keeper.isCheckDue(), "paused: nothing is shown")
+    }
+
+    @Test
+    fun `the wait for a check ends with the answer or at its limit`() = runBlocking<Unit> {
+        keeper.signedIn(session())
+        pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+        both(503 to "")
+        val unanswered = launch(Dispatchers.IO) { keeper.awaitCheck(limitMs = 300) }
+        api().calendars()
+        assertTrue(unanswered.isActive, "no answer lifted the cover")
+        withTimeout(20_000) { unanswered.join() }
+        for (answer in listOf(ok, refused, revoked)) {
+            both(answer)
+            val waits = launch(Dispatchers.IO) { keeper.awaitCheck(limitMs = 60_000) }
+            delay(100)
+            assertTrue(waits.isActive, "$answer")
+            api().calendars()
+            withTimeout(20_000) { waits.join() }
+            if (answer == ok) pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+            if (answer == refused) {
+                both(ok)
+                api().calendars()
+                pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+            }
+        }
+        assertNull(data)
+    }
+
+    @Test
+    fun `why an account was removed is still said after a restart and until the next sign-in`() {
+        keeper.signedIn(session())
+        both(revoked)
+        api().calendars()
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.load())
+        keeper.signedIn(session("t2"))
+        assertNull(removedMark.text)
+        keeper.signOut()
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(), keeper.load())
+    }
+
+    @Test
+    fun `a removal doesn't wait for its reason to be kept`() {
+        keeper.signedIn(session())
+        removedMark.setFails = true
+        both(revoked)
+        api().calendars()
+        assertNull(data)
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
     }
 
     @Test
@@ -568,7 +676,7 @@ class SessionKeeperTest {
         val asking = CountDownLatch(1)
         val release = CountDownLatch(1)
         keeper = SessionKeeper(
-            ORIGIN, sessionFile, endingMark, account, pausedMark, localData { data = null },
+            ORIGIN, sessionFile, endingMark, account, pausedMark, removedMark, localData { data = null },
             { loggedOut += it; asking.countDown(); release.await(20, TimeUnit.SECONDS) }, tellLimitMs = 20_000,
         ) { PhoneTime(now, elapsed, boot) }
         keeper.signedIn(session())
@@ -920,7 +1028,7 @@ class SessionKeeperTest {
                 override fun delete() = step().also { file.delete() }.also { step() }
             }
             fun new(files: SealedFile, mark: DurableMark, name: DurableMark) =
-                SessionKeeper(ORIGIN, files, mark, name, MemoryMark(), localData { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
+                SessionKeeper(ORIGIN, files, mark, name, MemoryMark(), MemoryMark(), localData { step(); stored = null }, { true }, clock = { PhoneTime(now, elapsed, boot) })
             val dying = new(files, stepping(mark), stepping(name))
             dying.signedIn(session())
             left = step

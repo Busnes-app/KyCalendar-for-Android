@@ -110,7 +110,7 @@ class AccountStoresTest {
         fun mark(name: String) = MarkFile(File(context.noBackupFilesDir, name)).also { it.clear() }
         val sessionFile = KeystoreSealedFile(context, "test_session").also { it.delete() }
         val keeper = SessionKeeper(
-            "https://calendar.example", sessionFile, mark("test_ending"), mark("test_account"), mark("test_paused"),
+            "https://calendar.example", sessionFile, mark("test_ending"), mark("test_account"), mark("test_paused"), mark("test_removed"),
             data = object : LocalData {
                 override fun wipe(storeId: String) = stores.delete(storeId)
                 override fun any() = stores.any()

@@ -55,6 +55,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
         account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
         pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
+        removedMark = MarkFile(File(context.noBackupFilesDir, "hosted_removed")),
         data = object : LocalData {
             override fun wipe(storeId: String) = openSync.whileClosed { stores.delete(storeId) }
             override fun any() = stores.any()
@@ -93,10 +94,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     fun signedIn(): Boolean = keeper.current() != null
 
     /** While paused because the server ended the sign-in: hears whether the account was revoked since. */
-    fun askAfterEnd() {
-        val token = keeper.ended()?.token ?: return
-        keeper.askAfterEnd(HttpSyncApi(origin, client, { token }, { _, _ -> null }))
+    fun askAfterEnd() = keeper.askAfterEnd { ended -> HttpSyncApi(origin, client, { ended.token }, { _, _ -> null }) }
+
+    /** The session check alone, for an account whose store doesn't open: it may have been removed all the same. */
+    fun checkSession() {
+        checkedApi().calendars()
     }
+
+    private fun checkedApi() = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
 
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
@@ -110,7 +115,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         val seal = stores.seal(storeId) ?: return@OpenSync null
         val db = CalendarDatabase.open(context, storeId) ?: return@OpenSync null
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
-        val api = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
+        val api = checkedApi()
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
         OpenSync.Opened(SyncRunner(api, engine, store) { store.current }, db::close)
     }
@@ -128,7 +133,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         signIn.cancel()
         val result = keeper.signOut()
         if (result == SignOut.NOT_STARTED) return false
-        // Unfinished, the 6-hour schedule stays: its next run asks for a runner, which tries again.
+        // Unfinished, the hourly schedule stays: its next run asks for a runner, which tries again.
         if (result == SignOut.DONE) SyncScheduling.cancel(context)
         return true
     }
