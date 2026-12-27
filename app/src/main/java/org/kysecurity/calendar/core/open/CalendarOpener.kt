@@ -10,6 +10,7 @@ import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.view.EventView
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.ZoneId
 import java.util.Optional
@@ -232,7 +233,8 @@ class CalendarOpener(
         val signInId: String, val digest: ByteArray, private val safetyNumber: String,
         private val account: KeptAccount, private val calendars: List<Calendar>,
     ) {
-        private data class Row(val calendar: String, val name: String, val etag: String, val zone: ZoneId)
+        /** [served] is the digest of all the core was given, so a view only ever stands for the very bytes it was checked with. */
+        private data class Row(val calendar: String, val served: ByteBuffer)
 
         private val byId = calendars.associateBy { it.served.id }
         private val read = ConcurrentHashMap<Row, Optional<EventView>>()
@@ -248,12 +250,12 @@ class CalendarOpener(
 
         fun read(obj: ServerObject, zone: ZoneId): EventView? {
             if (closed) return null
-            val row = Row(obj.calendar, obj.name, obj.etag, zone)
-            read[row]?.let { return it.orElse(null) }
             val calendar = byId[obj.calendar]
-            val view = calendar?.handle?.let { handle ->
-                runCatching { EventView.parse(String(handle.openObject(Served.item(obj, calendar.served.subscribed, zone)))) }.getOrNull()
-            }
+            val handle = calendar?.handle ?: return null
+            val served = Served.item(obj, calendar.served.subscribed, zone)
+            val row = Row(obj.calendar, ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(served)))
+            read[row]?.let { return it.orElse(null) }
+            val view = runCatching { EventView.parse(String(handle.openObject(served))) }.getOrNull()
             if (closed) return null
             read[row] = Optional.ofNullable(view)
             return view

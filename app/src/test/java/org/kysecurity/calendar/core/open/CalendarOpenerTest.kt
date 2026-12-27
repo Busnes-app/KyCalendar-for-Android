@@ -18,6 +18,7 @@ import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
+import org.kysecurity.calendar.core.sync.WorkerKey
 import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.sync.records
 import java.time.ZoneId
@@ -45,7 +46,7 @@ class CalendarOpenerTest {
         refresh()
     }
     private fun sync(complete: Boolean = true) = opener.readingKeys()(complete)
-    private fun row(name: String, calendar: String = "cal", etag: String = "e") = ServerObject(calendar, name, etag, 1, "{}", byteArrayOf(1), "u-$name", "VEVENT")
+    private fun row(name: String, calendar: String = "cal") = ServerObject(calendar, name, "e", 1, "{}", byteArrayOf(1), "u-$name", "VEVENT")
 
     /** Calendars with their keys, as a sync leaves them. */
     private fun serve(calendars: List<ServerCalendar>) {
@@ -285,9 +286,29 @@ class CalendarOpenerTest {
         repeat(2) { assertNull(open.read(row("bad"), zone)) }
         repeat(2) { assertNotNull(open.read(row("good"), zone)) }
         assertEquals(2, asked)
-        assertNull(open.read(row("bad", etag = "e2"), zone))
+        assertNull(open.read(row("bad").copy(sealed = byteArrayOf(2)), zone))
         open.read(row("good"), ZoneId.of("Asia/Tokyo"))
         assertEquals(4, asked)
+    }
+
+    @Test
+    fun `an event served differently is checked again, whatever its version says`() {
+        val first = row("a")
+        val key = WorkerKey("w", 1, byteArrayOf(3))
+        var asked = 0
+        core.openObject = {
+            asked++
+            if (it.getString("Skeleton") != first.skeleton) throw CoreRefused(Refusal.FAILED)
+            """{"title":"t","notes":"","location":"","alone":false}"""
+        }
+        opener.open()
+        assertNotNull(open.read(first, zone))
+        assertNull(open.read(first.copy(skeleton = """{"moved":true}"""), zone))
+        val others = listOf(first.copy(sealed = byteArrayOf(2)), first.copy(uid = "u-b"), first.copy(component = "VTODO"), first.copy(workerKeys = listOf(key)))
+        others.forEach { open.read(it, zone) }
+        assertEquals(2 + others.size, asked)
+        assertNotNull(open.read(first.copy(sealed = first.sealed.copyOf()), zone))
+        assertEquals(2 + others.size, asked)
     }
 
     @Test

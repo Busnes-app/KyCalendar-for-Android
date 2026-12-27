@@ -309,7 +309,8 @@ calendar provider.
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
   Each pass starts with a session check (`SessionKeeper.checked`). The staging build's runner leaves every
-  row unverified: `CalendarOpener` checks each one when it opens it.
+  row unverified: `CalendarOpener` checks each one when it opens it, and again when any part of it that the
+  core is given has changed, whatever its ETag says.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in
   picker order) lay out from `core/view` (pure Kotlin, tested on the JVM) over expanded
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
