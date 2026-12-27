@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.core.sync.SyncRunner
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -67,6 +68,9 @@ object SyncScheduling {
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, periodicRequest())
     }
+
+    /** An account that is paused, or can't be read right now, is asked about too. Signed out, there is none. */
+    fun isKept(state: SessionState): Boolean = state !is SessionState.SignedOut
 
     /** One expedited pass on a wake; a wake while one is queued joins it. */
     fun syncNow(context: Context) {

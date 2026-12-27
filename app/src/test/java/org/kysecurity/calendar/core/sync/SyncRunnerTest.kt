@@ -184,12 +184,31 @@ class SyncRunnerTest {
             override fun getObject(calendar: String, name: String) = api.getObject(calendar, name).also { generation.raise(); pulls++ }
         }
         serveA()
-        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded) { guarded.current }
+        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded, { guarded.current })
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls)
         assertTrue(store.rows.isEmpty() && store.restoring("cal"), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls, "an ended runner asked the server again")
+    }
+
+    @Test
+    fun whoOpensCalendarsHearsWhenTheKeysAreRead() {
+        api.calendarList = ApiResult.Ok(listOf(calendar("cal")))
+        val heard = mutableListOf<Any>()
+        val watched = object : SyncApi by api {
+            override fun wraps() = api.wraps().also { heard += "keys" }
+        }
+        val runner = SyncRunner(watched, SyncEngine(watched, store, { Verdict.Good }, { _, _ -> null }, { true }), store, readingKeys = {
+            heard += "before"
+            { complete -> heard += complete }
+        })
+        runner.run()
+        assertEquals(listOf<Any>("before", "keys", true), heard)
+        heard.clear()
+        api.wrapList = ApiResult.Failed(503)
+        runner.run()
+        assertEquals(listOf<Any>("before", "keys", false), heard)
     }
 
     @Test

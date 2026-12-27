@@ -7,8 +7,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.FakeApi
 import org.kysecurity.calendar.core.sync.ServerCalendar
@@ -27,6 +29,14 @@ class SyncSchedulingTest {
         val spec = SyncScheduling.periodicRequest().workSpec
         assertEquals(TimeUnit.HOURS.toMillis(1), spec.intervalDuration)
         assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
+    }
+
+    @Test
+    fun anUpdateKeepsTheCheckWhileAnAccountIsHere() {
+        for (state in listOf(SessionState.Active, SessionState.Paused(expired = true), SessionState.Ending, SessionState.Unreadable)) {
+            assertTrue(SyncScheduling.isKept(state), "$state")
+        }
+        assertFalse(SyncScheduling.isKept(SessionState.SignedOut()))
     }
 
     @Test

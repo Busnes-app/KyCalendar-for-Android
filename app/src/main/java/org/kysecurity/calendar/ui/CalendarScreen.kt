@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -142,12 +143,18 @@ fun CalendarScreen(
     header: @Composable () -> Unit,
     onNewEvent: ((LocalDate) -> Unit)? = null,
     onNewTask: ((LocalDate) -> Unit)? = null,
+    /** Hears the day the views stand on, at first and at each move. */
+    onAnchor: (LocalDate) -> Unit = {},
+    /** Said by an agenda with no events; while they aren't open, that isn't that there are none. */
+    emptyText: String = stringResource(R.string.agenda_empty),
+    onOpen: ((Occurrence) -> Unit)? = null,
 ) {
     // Saved by name, so adding a view never reopens another one after the state is restored.
     var viewName by rememberSaveable { mutableStateOf(CalendarView.AGENDA.name) }
     val view = viewFor(viewName)
     var anchorDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     val anchor = LocalDate.ofEpochDay(anchorDay)
+    LaunchedEffect(anchorDay) { onAnchor(anchor) }
     val locale = LocalConfiguration.current.locales[0]
     val firstDay = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
     val labels = LabelContext(
@@ -224,9 +231,9 @@ fun CalendarScreen(
                 // Keyed by view: a new view starts at its first day, never at the last one's
                 // sideways scroll (Work week scrolled to Friday would cut Week's start off).
                 CalendarView.WEEK, CalendarView.WORK_WEEK, CalendarView.DAY -> key(view) {
-                    TimeGrid(visibleDays(view, anchor, firstDay), today, occurrences, labels)
+                    TimeGrid(visibleDays(view, anchor, firstDay), today, occurrences, labels, onOpen)
                 }
-                CalendarView.AGENDA -> AgendaView(CalendarLayout.agenda(anchor, AGENDA_DAYS, zone, occurrences), labels)
+                CalendarView.AGENDA -> AgendaView(CalendarLayout.agenda(anchor, AGENDA_DAYS, zone, occurrences), labels, emptyText, onOpen)
             }
         }
     }
@@ -422,7 +429,7 @@ private fun MonthView(
  * [CalendarLayout.openingMinute]: 8 AM, or the hour of an earlier event.
  */
 @Composable
-private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<Occurrence>, labels: LabelContext) {
+private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<Occurrence>, labels: LabelContext, onOpen: ((Occurrence) -> Unit)?) {
     val items = days.map { CalendarLayout.on(it, labels.zone, occurrences) }
     val hourLabel = remember(labels.use24Hour, labels.locale) {
         DateTimeFormatter.ofPattern(if (labels.use24Hour) "HH:mm" else "h a", labels.locale)
@@ -474,7 +481,7 @@ private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<
                                     modifier = Modifier.clearAndSetSemantics { },
                                 )
                             }
-                            day.allDay.forEach { o -> EventBlock(o, labels.label(o, day.date), Modifier.fillMaxWidth().heightIn(min = 48.dp)) }
+                            day.allDay.forEach { o -> EventBlock(o, labels.label(o, day.date), Modifier.fillMaxWidth().heightIn(min = 48.dp), onOpen = onOpen) }
                         }
                     }
                 }
@@ -496,7 +503,7 @@ private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<
                     }
                 }
                 Row(Modifier.weight(1f).horizontalScroll(across)) {
-                    items.forEach { day -> DayColumn(day, labels, hour, Modifier.width(column)) }
+                    items.forEach { day -> DayColumn(day, labels, hour, Modifier.width(column), onOpen) }
                 }
             }
         }
@@ -504,7 +511,7 @@ private fun TimeGrid(days: List<LocalDate>, today: LocalDate, occurrences: List<
 }
 
 @Composable
-private fun DayColumn(day: DayItems, labels: LabelContext, hour: Dp, modifier: Modifier) {
+private fun DayColumn(day: DayItems, labels: LabelContext, hour: Dp, modifier: Modifier, onOpen: ((Occurrence) -> Unit)?) {
     val placed = remember(day) { CalendarLayout.place(day.date, labels.zone, day.timed) }
     val line = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.toDp() }
     BoxWithConstraints(modifier.height(hour * 24).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -522,17 +529,29 @@ private fun DayColumn(day: DayItems, labels: LabelContext, hour: Dp, modifier: M
                     .width(laneWidth / p.lanes)
                     .height(height)
                     .padding(1.dp),
+                onOpen = onOpen,
             )
         }
     }
 }
 
+/** An event is one node with its spoken label (design §10), and a button when it opens. */
+private fun Modifier.eventNode(o: Occurrence, label: String, tag: String, onOpen: ((Occurrence) -> Unit)?): Modifier =
+    (if (onOpen == null) this else clickable(role = Role.Button) { onOpen(o) }).clearAndSetSemantics {
+        contentDescription = label
+        testTag = tag
+        if (onOpen != null) {
+            role = Role.Button
+            onClick { onOpen(o); true }
+        }
+    }
+
 @Composable
-private fun EventBlock(o: Occurrence, label: String, modifier: Modifier, maxLines: Int = 2) {
+private fun EventBlock(o: Occurrence, label: String, modifier: Modifier, maxLines: Int = 2, onOpen: ((Occurrence) -> Unit)?) {
     Box(
         modifier
             .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
-            .clearAndSetSemantics { contentDescription = label; testTag = "event-${o.key}" }
+            .eventNode(o, label, "event-${o.key}", onOpen)
             .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         WordSafeText(o.title, style = MaterialTheme.typography.labelMedium, maxLines = maxLines, metricsKey = "event-title-${o.key}")
@@ -540,9 +559,9 @@ private fun EventBlock(o: Occurrence, label: String, modifier: Modifier, maxLine
 }
 
 @Composable
-private fun AgendaView(days: List<DayItems>, labels: LabelContext) {
+private fun AgendaView(days: List<DayItems>, labels: LabelContext, emptyText: String, onOpen: ((Occurrence) -> Unit)?) {
     if (days.isEmpty()) {
-        Text(stringResource(R.string.agenda_empty), modifier = Modifier.padding(16.dp))
+        Text(emptyText, modifier = Modifier.padding(16.dp))
         return
     }
     val dayFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(labels.locale)
@@ -568,7 +587,7 @@ private fun AgendaView(days: List<DayItems>, labels: LabelContext) {
                 // One focusable row with the full spoken label (design §10).
                 Column(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .clearAndSetSemantics { contentDescription = labels.label(o, day.date); testTag = "agenda-${day.date}/${o.key}" }
+                        .eventNode(o, labels.label(o, day.date), "agenda-${day.date}/${o.key}", onOpen)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(o.title, style = MaterialTheme.typography.bodyLarge)

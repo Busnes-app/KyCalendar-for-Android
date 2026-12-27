@@ -22,7 +22,7 @@ class GoCoreExpanderTest {
     fun aWeeklyRuleWithAnExceptionAndAnAllDayEventExpand() {
         val zone = ZoneId.of("America/New_York")
         val json = GoCoreExpander.expand(skeleton, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), zone)
-        val got = OccurrenceJson.parse(json, "cal/obj", "Event", "Work")
+        val got = OccurrenceJson.parse(json, "cal/obj", "Work") { "Event" to null }
         val timed = got.mapNotNull { (it.time as? Occurrence.Timed)?.start }
         assertEquals(
             listOf("2026-12-01T10:00:00Z", "2026-12-15T10:00:00Z", "2026-12-22T10:00:00Z").map(Instant::parse),

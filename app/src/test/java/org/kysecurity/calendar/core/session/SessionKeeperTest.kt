@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
@@ -63,11 +64,17 @@ class SessionKeeperTest {
     }
     private val http = HttpSyncApi.clientBuilder().build()
 
+    /** Whose keys went; null is everybody's. */
+    private val keysDropped = mutableListOf<String?>()
+    private val floorKept = mutableListOf<Boolean>()
+
     private fun keeper() = SessionKeeper(
         ORIGIN, sessionFile, endingMark, account, pausedMark, removedMark,
         data = localData(
             any = { data != null },
             wipeAll = { if (wipeFails) error("busy") else { data = null; wiped += "all" } },
+            dropKeys = { if (wipeFails) error("busy") else keysDropped += it },
+            onWipe = { floorKept += it },
         ) { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
@@ -114,6 +121,78 @@ class SessionKeeperTest {
     private fun assertKept(what: Any) {
         assertEquals("synced", data, "data was deleted on $what")
         assertNotNull(sessionFile.bytes, "the session was deleted on $what")
+    }
+
+    @Test
+    fun `the account's keys are stored for the new sign-in before its session`() {
+        val seen = mutableListOf<Pair<String, ByteArray?>>()
+        keeper.signedIn(session(), keep = { seen += it to sessionFile.bytes }) { true }
+        assertEquals(keeper.shown()!!.id, seen.single().first)
+        assertNull(seen.single().second)
+        assertThrows(IllegalStateException::class.java) { keeper.signedIn(session("t2"), keep = { error("full") }) { true } }
+        assertEquals("t1", keeper.current()?.token)
+        // Refused before anything is stored.
+        assertThrows(SignInException::class.java) { keeper.signedIn(session("t3", "u2"), keep = { seen += it to null }) { true } }
+        assertThrows(SignInException::class.java) { keeper.signedIn(session("t3"), keep = { seen += it to null }) { false } }
+        assertEquals(1, seen.size)
+    }
+
+    @Test
+    fun `only the person's own sign-out lets go of what was verified`() {
+        keeper.signedIn(session())
+        both(verdicts.first())
+        api().calendars()
+        assertEquals(listOf(true), floorKept)
+        keeper.signedIn(session())
+        keeper.signOut()
+        assertEquals(listOf(true, false), floorKept)
+    }
+
+    @Test
+    fun `a confirmed revocation finished after a restart keeps what was verified too`() {
+        keeper.signedIn(session())
+        both(verdicts.first())
+        wipeFails = true
+        api().calendars()
+        wipeFails = false
+        floorKept.clear()
+        keeper = keeper()
+        keeper.load()
+        assertEquals(listOf(true), floorKept)
+    }
+
+    @Test
+    fun `keys never outlive their session`() {
+        val session = session()
+        // A start without a session looks for leftovers.
+        keeper.load()
+        assertEquals(listOf(null), keysDropped)
+        keysDropped.clear()
+        keeper.signedIn(session)
+        assertEquals(emptyList<String?>(), keysDropped)
+        keeper.undo(session)
+        assertEquals(listOf<String?>(session.storeId), keysDropped, "another account's keys went too")
+        assertEquals("synced", data)
+        // Left by a sign-in that was cut short.
+        keeper = keeper()
+        keeper.load()
+        assertEquals(listOf(session.storeId, null), keysDropped)
+        keeper.signedIn(session("t2"))
+        keeper = keeper()
+        keeper.load()
+        assertEquals(listOf(session.storeId, null), keysDropped)
+    }
+
+    @Test
+    fun `calendars are shown only while the sign-in is active`() {
+        assertNull(keeper.shown())
+        keeper.signedIn(session())
+        assertEquals("t1", keeper.shown()?.session?.token)
+        pass(SessionKeeper.GRACE_MS + 1)
+        keeper = keeper()
+        keeper.load()
+        assertNull(keeper.shown())
+        assertEquals("t1", keeper.current()?.token)
     }
 
     @Test
@@ -445,6 +524,33 @@ class SessionKeeperTest {
         keeper.signOut()
         keeper = keeper()
         assertEquals(SessionState.SignedOut(), keeper.load())
+    }
+
+    @Test
+    fun `a reason that couldn't be cleared at the next sign-in goes with its sign-out`() {
+        keeper.signedIn(session())
+        both(revoked)
+        api().calendars()
+        removedMark.clearFails = true
+        keeper.signedIn(session("t2"))
+        removedMark.clearFails = false
+        keeper.signOut()
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(), keeper.load())
+    }
+
+    @Test
+    fun `the limit of the wait starts once the session is loaded`() = runBlocking<Unit> {
+        keeper.signedIn(session())
+        pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+        keeper = keeper()
+        val waits = launch(Dispatchers.IO) { keeper.awaitCheck(limitMs = 1_000) }
+        delay(1_500)
+        assertTrue(waits.isActive, "it ended before the session was loaded")
+        keeper.load()
+        delay(300)
+        assertTrue(waits.isActive, "the time before the load was counted")
+        withTimeout(20_000) { waits.join() }
     }
 
     @Test
@@ -1103,9 +1209,71 @@ class SessionKeeperTest {
             if (!hangs) thread { Thread.sleep(100); release.countDown() }
             generation.raise()
             assertEquals(!hangs, over)
+            assertEquals(!hangs, generation.settled())
             release.countDown()
             writer.join()
+            assertTrue(generation.settled())
         }
+    }
+
+    @Test
+    fun `an ending is over only once no write from before it can come`() {
+        fun hanging(end: () -> Unit) {
+            val generation = keeper.generation
+            val release = CountDownLatch(1)
+            val inside = CountDownLatch(1)
+            val writer = thread { generation.commit(generation.now) { inside.countDown(); release.await(20, TimeUnit.SECONDS); data = "late" } }
+            assertTrue(inside.await(10, TimeUnit.SECONDS))
+            end()
+            assertNull(data, "the deletion waited for the write")
+            release.countDown()
+            writer.join()
+            assertEquals("late", data)
+        }
+        keeper.signedIn(session())
+        hanging {
+            assertEquals(SignOut.UNFINISHED, keeper.signOut())
+            assertEquals(SessionState.Ending, keeper.state.value)
+        }
+        keeper.load()
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertNull(data)
+
+        keeper.signedIn(session("t2"))
+        data = "synced"
+        both(revoked)
+        hanging {
+            api().calendars()
+            assertEquals(SessionState.Ending, keeper.state.value)
+        }
+        keeper.load()
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        assertNull(data)
+
+        hanging {
+            assertFalse(keeper.removeAll())
+            assertEquals(SessionState.SignedOut(revoked = true, leftovers = true), keeper.state.value, "not offered again")
+        }
+        assertTrue(keeper.removeAll())
+        assertNull(data)
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+    }
+
+    @Test
+    fun `an ending drops every sign-in's keys only when it can't tell whose they are`() {
+        keeper.load()
+        keysDropped.clear()
+        keeper.signedIn(session())
+        keeper.signOut()
+        assertEquals(emptyList<String?>(), keysDropped)
+        assertNull(data)
+        sessionFile.readFails = true
+        account.text = null
+        sessionFile.bytes = byteArrayOf(1)
+        keeper = keeper()
+        assertEquals(SessionState.Unreadable, keeper.load())
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(listOf(null), keysDropped)
     }
 
     @Test

@@ -48,13 +48,13 @@ class SignInScreenTest {
 
     @Test
     fun aStoreThatDoesNotOpenIsExplainedAndNothingIsRemovedUntilSigningOut() {
-        var unopenable by mutableStateOf(false)
+        var notices by mutableStateOf(emptyList<String>())
         var signedOut = 0
         compose.setContent {
-            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) { SignedInScreen(unopenable) { signedOut++ } }
+            CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) { AccountScreen(notices) { signedOut++ } }
         }
         compose.onNodeWithText(text(R.string.store_unopenable)).assertDoesNotExist()
-        unopenable = true
+        notices = listOf(text(R.string.store_unopenable))
         compose.onNodeWithText(text(R.string.store_unopenable)).assertExists()
         assertEquals(0, signedOut)
         compose.onNodeWithText(text(R.string.action_sign_out)).performScrollTo().performClick()
@@ -68,7 +68,7 @@ class SignInScreenTest {
         var signedOut = 0
         compose.setContent {
             CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
-                SignedInScreen(onDeleteAccount = if (page) ({ opened++ }) else null) { signedOut++ }
+                AccountScreen(onDeleteAccount = if (page) ({ opened++ }) else null) { signedOut++ }
             }
         }
         val offer = compose.onNodeWithText(text(R.string.delete_account))

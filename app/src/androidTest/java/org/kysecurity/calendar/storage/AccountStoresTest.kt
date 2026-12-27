@@ -8,9 +8,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.kysecurity.calendar.core.open.AccountChanged
 import org.kysecurity.calendar.core.session.HostedSession
 import org.kysecurity.calendar.core.session.LocalData
 import org.kysecurity.calendar.core.session.PhoneTime
@@ -42,12 +44,61 @@ class AccountStoresTest {
     fun deletingOneAccountKeepsTheOther() {
         make("aa")
         val sealed = make("bb")
-        stores.delete("aa")
+        stores.delete("aa", keepFloor = false)
         assertFalse(keyFile("aa").exists() || database("aa").exists())
         assertTrue(database("bb").exists())
         assertArrayEquals(byteArrayOf(5), stores.seal("bb")!!.open(sealed, place))
         stores.deleteAll()
         assertFalse(stores.any() || keyFile("bb").exists())
+    }
+
+    private fun aliases(kind: String) = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        .aliases().toList().filter { it.startsWith("org.kysecurity.calendar.$kind.") }
+
+    private fun keep(id: String) = stores.calendarKeys(id).apply {
+        raise("floor $id".toByteArray())
+        store("sign-in $id", "123", byteArrayOf(7))
+    }
+
+    @Test
+    fun aConfirmedRemovalLeavesTheFloorAloneAndTheOtherAccountWhole() {
+        keep("aa")
+        keep("bb")
+        stores.delete("aa", keepFloor = true)
+        assertNull(stores.calendarKeys("aa").open("sign-in aa"))
+        assertEquals("floor aa", String(stores.calendarKeys("aa").floor()))
+        assertArrayEquals(byteArrayOf(7), stores.calendarKeys("bb").open("sign-in bb")!!.secret)
+        assertTrue("an account's floor counts as something left", stores.any())
+
+        stores.delete("aa", keepFloor = false)
+        assertEquals(0, stores.calendarKeys("aa").floor().size)
+        assertEquals("floor bb", String(stores.calendarKeys("bb").floor()))
+        stores.deleteAll()
+        assertEquals(emptyList<String>(), aliases("calendar_floor") + aliases("calendar_keys"))
+    }
+
+    @Test
+    fun droppingTheKeysLeavesEveryFloor() {
+        keep("aa")
+        keep("bb")
+        stores.dropCalendarKeys("aa")
+        assertEquals(emptyList<String>(), aliases("calendar_keys.aa"))
+        assertEquals("another account's keys went", 1, aliases("calendar_keys.bb").size)
+        stores.dropCalendarKeys(null)
+        assertEquals(emptyList<String>(), aliases("calendar_keys"))
+        for (id in listOf("aa", "bb")) assertEquals("floor $id", String(stores.calendarKeys(id).floor()))
+    }
+
+    @Test
+    fun anEarlierFloorPutBackOpensNothing() {
+        keep("aa")
+        val file = File(context.noBackupFilesDir, "calendar_floor.aa.bin")
+        val earlier = file.readBytes()
+        stores.calendarKeys("aa").raise("newer".toByteArray())
+        assertEquals("one key for the one floor", 1, aliases("calendar_floor.aa").size)
+        file.writeBytes(earlier)
+        assertThrows(AccountChanged::class.java) { stores.calendarKeys("aa").floor() }
+        assertArrayEquals(earlier, file.readBytes())
     }
 
     @Test
@@ -98,7 +149,7 @@ class AccountStoresTest {
         assertFalse(keyFile("aa").exists())
         assertTrue(database("aa").exists() && database("bb").exists())
         // As a wipe cut short after the key went: the next try finishes it.
-        stores.delete("aa")
+        stores.delete("aa", keepFloor = false)
         assertFalse(database("aa").exists())
         assertNotNull(stores.seal("aa"))
         assertNotNull(stores.seal("bb"))
@@ -112,7 +163,8 @@ class AccountStoresTest {
         val keeper = SessionKeeper(
             "https://calendar.example", sessionFile, mark("test_ending"), mark("test_account"), mark("test_paused"), mark("test_removed"),
             data = object : LocalData {
-                override fun wipe(storeId: String) = stores.delete(storeId)
+                override fun wipe(storeId: String, keepFloor: Boolean) = stores.delete(storeId, keepFloor)
+                override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
                 override fun any() = stores.any()
                 override fun wipeAll() = stores.deleteAll()
             },

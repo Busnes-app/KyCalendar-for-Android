@@ -17,6 +17,8 @@ class SyncRunner(
     private val store: LocalStore,
     /** False once the session this runner was made for has ended. */
     private val current: () -> Boolean = { true },
+    /** Called before the keys are read; what it returns is called after them, with whether they are complete. */
+    private val readingKeys: () -> (Boolean) -> Unit = { {} },
 ) {
     enum class Outcome {
         /** Every calendar pulled, or another pass was already running. */
@@ -55,8 +57,10 @@ class SyncRunner(
                 if (!engine.pull(calendar)) complete = false
             }
             // After the objects: a key they were sealed with is then on the server already.
+            val keysRead = readingKeys()
             val keys = engine.pullKeys(own)
             engine.verifyPending(keys.ready)
+            keysRead(keys.complete)
             if (!keys.complete) complete = false
             return if (complete) Outcome.Done else Outcome.Retry
         } catch (e: Exception) {

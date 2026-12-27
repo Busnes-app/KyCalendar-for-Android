@@ -24,10 +24,12 @@ class MemoryStore : LocalStore {
         listed = calendars.map { it.id }.toSet()
     }
     override fun calendars() = calendarRows.values.filter { it.id in listed }
+    private var listedWraps = emptySet<Pair<String, Long>>()
     override fun putWraps(wraps: List<CalendarWrap>) {
+        listedWraps = wraps.map { it.calendar to it.version }.toSet()
         wraps.associateByTo(wrapRows) { it.calendar to it.version }
     }
-    override fun wraps(calendar: String) = wrapRows.values.filter { it.calendar == calendar }
+    override fun wraps(calendar: String) = wrapRows.values.filter { it.calendar == calendar && it.calendar to it.version in listedWraps }
     override fun chainHead(kind: ChainKind, calendar: String?) = chain(kind, calendar).lastOrNull()?.seq ?: 0
     override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) {
         chains[kind to calendar] = (chain(kind, calendar) + records).distinctBy { it.seq }
@@ -112,6 +114,8 @@ class FakeApi : SyncApi {
 
     override fun calendars() = calendarList
     override fun wraps() = wrapList
+    var keyringSlot: ApiResult<KeyringSlot?> = ApiResult.Ok(null)
+    override fun slot() = keyringSlot
     override fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>> {
         chainReads += "${calendar ?: "me"}/${kind.wire}>$after"
         chainAnswer(kind, calendar)?.let { return it }

@@ -17,7 +17,7 @@ class OpenSync(
     private val telling: () -> Boolean = { true },
     private val open: (storeId: String, generation: Long) -> Opened?,
 ) {
-    class Opened(val runner: SyncRunner, val close: () -> Unit)
+    class Opened(val runner: SyncRunner, val store: LocalStore, val close: () -> Unit)
 
     private class Current(val storeId: String, val generation: Long, val opened: Opened)
 
@@ -33,13 +33,18 @@ class OpenSync(
     val unopenable: StateFlow<Boolean> = mutableUnopenable
 
     /** The runner for the signed-in account. Null without one, or while its store can't be opened: the next call tries again. */
-    fun runner(): SyncRunner? {
+    fun runner(): SyncRunner? = opened()?.runner
+
+    /** Its store, on the same terms. Writes to it, and reads once it is closed, throw after the sign-in ended. */
+    fun store(): LocalStore? = opened()?.store
+
+    private fun opened(): Opened? {
         keeper.load()
         return synchronized(lock) {
             val generation = keeper.generation.now
             // Read inside the lock: a wipe marks the session as ending before it takes the lock.
             val session = keeper.current() ?: run { opens(); return null }
-            current?.takeIf { it.storeId == session.storeId && it.generation == generation }?.let { return it.opened.runner }
+            current?.takeIf { it.storeId == session.storeId && it.generation == generation }?.let { return it.opened }
             close()
             val opened = open(session.storeId, generation)
             if (opened == null) {
@@ -48,7 +53,7 @@ class OpenSync(
             }
             opens()
             current = Current(session.storeId, generation, opened)
-            opened.runner
+            opened
         }
     }
 

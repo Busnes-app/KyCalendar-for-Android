@@ -170,6 +170,28 @@ class HttpSyncApiTest {
     }
 
     @Test
+    fun `the keyring slot is read strictly and none means not set up`() {
+        val good = """{"slot_id":"keyring","kind":"keyring","wrapped":"AQ==","params":"-_8","account_wrap":"Aw==","account_wrap_record":"BA=="}"""
+        var reply = Reply(200, """{"slots":[$good]}""")
+        val (origin, seen) = serve { reply }
+        val got = (api(origin).slot() as ApiResult.Ok).value!!
+        assertEquals("/api/e2ee/v1/accounts/me/slots", seen.single().rawPath)
+        assertArrayEquals(byteArrayOf(1), got.wrapped)
+        assertArrayEquals(byteArrayOf(-5, -1), got.inboxWrap)
+        assertArrayEquals(byteArrayOf(3), got.accountWrap)
+        assertArrayEquals(byteArrayOf(4), got.accountWrapRecord)
+        reply = Reply(200, """{"slots":[]}""")
+        assertEquals(ApiResult.Ok(null), api(origin).slot())
+        for (bad in listOf(
+            "$good,$good", good.replace(""""kind":"keyring"""", """"kind":"passkey""""), good.replace(""""slot_id":"keyring"""", """"slot_id":"x""""),
+            good.replace("-_8", "+/8="), good.replace("-_8", ""), good.replace("Aw==", ""), good.replace("BA==", "!"), "{}",
+        )) {
+            reply = Reply(200, """{"slots":[$bad]}""")
+            assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).slot(), bad)
+        }
+    }
+
+    @Test
     fun `a create is conditional on absence and carries a proof over the decoded path`() {
         val (origin, seen) = serve { Reply(201, """{"name":"my ev.ics","uid":"u","etag":"\"e2\"","parts_version":1}""") }
         val body = HttpSyncApi.putBody("BEGIN:VCALENDAR", byteArrayOf(9, 8))

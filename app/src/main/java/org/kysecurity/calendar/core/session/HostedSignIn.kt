@@ -23,14 +23,30 @@ interface SignInDevice {
     fun open(url: String, browser: AllowedBrowser): Boolean
 }
 
+/** Opens the account with the key a sign-in brought, and keeps what the phone needs later. */
+interface SignInKeys {
+    /** Throws a [SignInException] while the phone can't keep keys. */
+    fun check()
+
+    /** Blocks on the network. Throws a [SignInException]; [appKey] stays the caller's to zero. */
+    fun unlock(session: HostedSession, appKey: ByteArray): UnlockedAccount
+}
+
+interface UnlockedAccount : AutoCloseable {
+    /**
+     * Runs [save], which calls `keep` with the new sign-in's ID just before it stores the session.
+     * When [save] throws, no keys of this sign-in stay.
+     */
+    fun hold(save: (keep: (signInId: String) -> Unit) -> Unit)
+}
+
 /**
  * The hosted sign-in (Wave 3 §2.3), after KyMessages-for-Android's `KeyringLifecycle` but without
  * its key cache: start, browser, App Link callback, exchange, key handoff, session.
  *
  * The session is kept only when all of it succeeds. A sign-in that ends early ends the session the
- * server may have made, too. The app key from the handoff is opened to prove that the sign-in
- * brought one, then zeroed: nothing can use it until the Go core exports opening an account
- * ([KeyringProtocol.openSlotSeed] is the first step), and it is never stored.
+ * server may have made, too. The app key from the handoff opens the account once ([SignInKeys]) and
+ * is zeroed; it is never stored.
  *
  * Calls block on disk and network. One runs at a time; a second is ignored. Only [cancel] is never
  * lost: the step under way sees it before it opens a browser and before it keeps a session, and a
@@ -47,6 +63,7 @@ class HostedSignIn(
     private val callbacks: NativeSignIn,
     private val keeper: SessionKeeper,
     private val device: SignInDevice,
+    private val keys: SignInKeys,
     private val describe: (SignInFailure) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -81,6 +98,7 @@ class HostedSignIn(
 
     private fun start(fresh: Boolean) {
         mutableState.value = KeyringUiState.Starting
+        keys.check()
         when (val link = device.preflight()) {
             AppLinkPreflightResult.Verified -> Unit
             is AppLinkPreflightResult.LinkHandlingDisabled -> return show(KeyringUiState.LinkHandlingDisabled(origin, link.host, link.packageName, fresh))
@@ -195,10 +213,15 @@ class HostedSignIn(
             if (!binding.handoffExpected || binding.orgId != session.orgId || binding.userId != session.subject) {
                 throw SignInException(SignInFailure.NO_KEY)
             }
-            KeyringProtocol.openHandoffPacket(
+            val appKey = KeyringProtocol.openHandoffPacket(
                 flow.seed, binding, fragment, flow.expectedIssuer, flow.expectedClientId, flow.redirectUri, flow.keyringPk,
-            ).fill(0)
-            keeper.signedIn(session, asked) { !cancelled() }
+            )
+            val account = try {
+                keys.unlock(session, appKey)
+            } finally {
+                appKey.fill(0)
+            }
+            account.use { it.hold { keep -> keeper.signedIn(session, asked, keep) { !cancelled() } } }
             synchronized(outcome) { kept = session }
         } catch (e: Exception) {
             keeper.discard(session)

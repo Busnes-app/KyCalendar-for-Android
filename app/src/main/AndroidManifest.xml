@@ -69,5 +69,14 @@
                     android:path="/auth/android/callback" />
             </intent-filter>
         </activity>
+
+        <!-- Keeps the hourly check going after an update nobody has opened yet. -->
+        <receiver
+            android:name=".UpdatedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

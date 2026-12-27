@@ -40,6 +40,16 @@ enum class SignInFailure {
 
     /** This device couldn't keep the sign-in. */
     STORAGE,
+
+    /** Calendar isn't set up for the account yet: the browser does that. */
+    NOT_SET_UP,
+
+    /** The phone has no PIN, pattern or password, so it can't protect the calendar keys. */
+    NO_SCREEN_LOCK,
+    PHONE_LOCKED,
+
+    /** The account isn't the one this phone kept, or the server shows an older or different one. */
+    ACCOUNT_CHANGED,
 }
 
 class SignInException(val failure: SignInFailure) : Exception(failure.name)

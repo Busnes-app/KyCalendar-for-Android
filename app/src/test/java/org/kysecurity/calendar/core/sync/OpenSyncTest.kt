@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.session.EndedException
 import org.kysecurity.calendar.core.session.Generation
 import org.kysecurity.calendar.core.session.HostedSession
 import org.kysecurity.calendar.core.session.MemoryFile
@@ -52,7 +54,7 @@ class OpenSyncTest {
         }
         val store = GenerationStore(db, keeper.generation, generation)
         val checked = keeper.checked(api)
-        OpenSync.Opened(SyncRunner(checked, SyncEngine(checked, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }), store) { store.current }) {
+        OpenSync.Opened(SyncRunner(checked, SyncEngine(checked, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }), store, { store.current }), store) {
             closed = true
             opened -= generation
         }
@@ -82,6 +84,21 @@ class OpenSyncTest {
         assertNotSame(old, sync.runner())
         assertSyncs(2)
         assertEquals(SyncRunner.Outcome.SignedOut, old.run(), "the ended sign-in works again")
+    }
+
+    @Test
+    fun theStoreIsTheSignedInAccountsAndEndsWithIt() {
+        assertNull(sync.store())
+        val first = session("t1")
+        keeper.signedIn(first)
+        val store = sync.store()!!
+        assertSame(store, sync.store())
+        sync.runner()
+        assertEquals(1, opened.size, "the runner opened a second store")
+
+        keeper.undo(first)
+        assertNull(sync.store())
+        assertThrows(EndedException::class.java) { store.setSyncToken("cal", "late") }
     }
 
     @Test
