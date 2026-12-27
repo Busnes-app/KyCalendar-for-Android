@@ -112,6 +112,8 @@ class FakeApi : SyncApi {
 
     override fun calendars() = calendarList
     override fun wraps() = wrapList
+    var keyringSlot: ApiResult<KeyringSlot?> = ApiResult.Ok(null)
+    override fun slot() = keyringSlot
     override fun chain(kind: ChainKind, calendar: String?, after: Long): ApiResult<List<ChainRecord>> {
         chainReads += "${calendar ?: "me"}/${kind.wire}>$after"
         chainAnswer(kind, calendar)?.let { return it }

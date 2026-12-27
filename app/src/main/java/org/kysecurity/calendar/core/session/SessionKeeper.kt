@@ -38,8 +38,15 @@ interface DurableMark {
 
 /** Everything synced to this device. */
 interface LocalData {
-    /** Deletes what belongs to the account [storeId], and throws when any of it is still there afterwards. */
-    fun wipe(storeId: String)
+    /**
+     * Deletes what belongs to the account [storeId], and throws when any of it is still there afterwards.
+     * With [keepFloor] the record of what this phone last verified stays: it holds no content and no
+     * key, and the account's next sign-in is checked against it.
+     */
+    fun wipe(storeId: String, keepFloor: Boolean)
+
+    /** Deletes the calendar keys of every sign-in, and nothing else. For when no session is stored. */
+    fun dropKeys()
 
     /** Whether any account's data is here. */
     fun any(): Boolean
@@ -47,6 +54,9 @@ interface LocalData {
     /** Deletes every account's data, and throws when any of it is still there afterwards. */
     fun wipeAll()
 }
+
+/** A session and the ID of the sign-in that brought it. */
+class SignedIn(val session: HostedSession, val id: String)
 
 sealed class SessionState {
     /** Not read from disk yet. */
@@ -162,6 +172,9 @@ class SessionKeeper(
     /** The session requests may use, or null: signed out, ending or expired. */
     fun current(): HostedSession? = saved?.takeIf { !ending && !it.expired }?.session
 
+    /** The sign-in whose calendars may be shown, or null: also while access is paused. */
+    fun shown(): SignedIn? = synchronized(lock) { saved?.takeIf { mutableState.value == SessionState.Active }?.let { SignedIn(it.session, it.id) } }
+
     /** The session the server ended, while it is still asked about ([askAfterEnd]). */
     fun ended(): HostedSession? = saved?.takeIf { !ending && it.endedWithin(ASK_AFTER_END_MS, clock()) }?.session
 
@@ -252,6 +265,8 @@ class SessionKeeper(
                 saved = if (unsaved) found?.copy(refused = true) else found
                 stored = found
                 ending = false
+                // Left by a sign-in that was cut short: they open nothing.
+                if (found == null) runCatching { data.dropKeys() }
                 if (found == null) mutableState.value = SessionState.SignedOut(revoked = removedMark.read() != null, leftovers = data.any()) else refresh()
             }
         }
@@ -263,7 +278,7 @@ class SessionKeeper(
         val sameStore = mark.storeId == null || mark.storeId == found.session.storeId
         if (sameStore && (mark.session == null || mark.session == found.id)) return false
         runCatching {
-            if (!sameStore) data.wipe(mark.storeId)
+            if (!sameStore) data.wipe(mark.storeId, keepFloor = mark.server == EndingMark.Server.REVOKED)
             endingMark.clear()
         }
         return true
@@ -307,9 +322,10 @@ class SessionKeeper(
      * Keeps a completed sign-in. The same account's data stays, and the server is told to end its
      * earlier token. Another account's sign-in is refused: its data is never replaced without a sign-out.
      * [asked] is the [phoneTime] from before the server was asked for [session].
-     * [wanted] is asked last, where a [signOut] can't come between the answer and the saving.
+     * [wanted] is asked last, where a [signOut] can't come between the answer and the saving. Then
+     * [keep] stores what opens the calendars, bound to the ID it is given, and the session goes last.
      */
-    fun signedIn(session: HostedSession, asked: PhoneTime = phoneTime(), wanted: () -> Boolean = { true }) {
+    fun signedIn(session: HostedSession, asked: PhoneTime = phoneTime(), keep: (signInId: String) -> Unit = {}, wanted: () -> Boolean = { true }) {
         load()
         val earlier = synchronized(lock) {
             val before = saved
@@ -317,6 +333,7 @@ class SessionKeeper(
             if (before != null && !before.session.sameAccount(session)) throw SignInException(SignInFailure.OTHER_ACCOUNT)
             if (!wanted()) throw SignInException(SignInFailure.CANCELLED)
             val next = SavedSession(session, asked)
+            keep(next.id)
             try {
                 account.set(session.storeId)
                 sessionFile.write(next.encode())
@@ -518,7 +535,9 @@ class SessionKeeper(
         mutableState.value = try {
             val ended = about!!
             if (!recorded) record(ended)
-            ended.storeId?.let(data::wipe)
+            // Only the person's own ending lets go of what the phone knows about the account.
+            ended.storeId?.let { data.wipe(it, keepFloor = ended.server == EndingMark.Server.REVOKED) }
+            data.dropKeys()
             sessionFile.delete()
             pausedMark.clear()
             account.clear()

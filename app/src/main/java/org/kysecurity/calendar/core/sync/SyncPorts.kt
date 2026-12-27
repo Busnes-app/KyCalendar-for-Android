@@ -16,6 +16,9 @@ interface SyncApi {
 
     /** Every calendar key wrapped to this account. */
     fun wraps(): ApiResult<List<CalendarWrap>>
+
+    /** The account's key, wrapped for the keyring. Null when Calendar isn't set up for the account yet. */
+    fun slot(): ApiResult<KeyringSlot?>
     fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage>
 
     /**

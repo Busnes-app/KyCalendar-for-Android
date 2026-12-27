@@ -59,6 +59,12 @@ data class CalendarWrap(
     val former: Boolean,
 )
 
+/**
+ * How the keyring opens this account: [wrapped] holds the account's keys under the app key that a
+ * sign-in brings. The other three are what the Go core checks and opens with them.
+ */
+class KeyringSlot(val wrapped: ByteArray, val inboxWrap: ByteArray, val accountWrap: ByteArray, val accountWrapRecord: ByteArray)
+
 /** A server worker's key, wrapped to version [keyVersion] of the calendar key (feeds, rooms, bookings). */
 data class WorkerKey(val id: String, val keyVersion: Long, val wrapped: ByteArray)
 

@@ -29,7 +29,7 @@ class GoCoreEventDraftTest {
         val split = Mobile.newEvent(draft.toFields().toByteArray(), now)
         try {
             val json = GoCoreExpander.expand(split.skeleton(), Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), london)
-            return OccurrenceJson.parse(json, "cal/obj", "Event", "Work")
+            return OccurrenceJson.parse(json, "cal/obj", "Work") { "Event" to null }
         } finally {
             split.close()
         }

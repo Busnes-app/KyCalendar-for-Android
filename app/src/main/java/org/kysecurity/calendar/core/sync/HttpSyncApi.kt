@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONException
 import org.json.JSONObject
+import org.kysecurity.calendar.core.keyring.KeyringProtocol
 import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -97,6 +98,22 @@ class HttpSyncApi(
                     w.bytes("wrap_record"), w.bytes("wrapped_seed"), w.flag("former"),
                 )
             }
+        }
+
+    /** The inbox wrap travels in `params`, in the URL alphabet. Any other set of slots is not one this app can read. */
+    override fun slot(): ApiResult<KeyringSlot?> =
+        call("GET", ACCOUNT + "slots") { body ->
+            val slots = JSONObject(body).objects("slots")
+            if (slots.isEmpty()) return@call null
+            val slot = slots.singleOrNull() ?: throw JSONException("more than one slot")
+            if (slot.strictString("slot_id") != KEYRING || slot.strictString("kind") != KEYRING) throw JSONException("not a keyring slot")
+            KeyringSlot(
+                wrapped = slot.bytes("wrapped"),
+                inboxWrap = KeyringProtocol.decodeStrictBase64UrlNoPad(slot.strictString("params"))?.takeIf { it.isNotEmpty() }
+                    ?: throw JSONException("params is not base64url"),
+                accountWrap = slot.bytes("account_wrap"),
+                accountWrapRecord = slot.bytes("account_wrap_record"),
+            )
         }
 
     override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =
@@ -226,6 +243,7 @@ class HttpSyncApi(
     companion object {
         const val PROOF_HEADER = "X-Ky-Device-Proof"
         const val SIGNED_OUT = "signed_out"
+        private const val KEYRING = "keyring"
         /** The server itself refused the session without saying why. */
         const val REFUSED = "refused"
         const val NO_DEVICE_PROOF = "no_device_proof"

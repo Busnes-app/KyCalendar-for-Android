@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
@@ -63,11 +64,16 @@ class SessionKeeperTest {
     }
     private val http = HttpSyncApi.clientBuilder().build()
 
+    private var keysDropped = 0
+    private val floorKept = mutableListOf<Boolean>()
+
     private fun keeper() = SessionKeeper(
         ORIGIN, sessionFile, endingMark, account, pausedMark, removedMark,
         data = localData(
             any = { data != null },
             wipeAll = { if (wipeFails) error("busy") else { data = null; wiped += "all" } },
+            dropKeys = { if (wipeFails) error("busy") else keysDropped++ },
+            onWipe = { floorKept += it },
         ) { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
         generation = Generation(waitMs = 300),
@@ -114,6 +120,78 @@ class SessionKeeperTest {
     private fun assertKept(what: Any) {
         assertEquals("synced", data, "data was deleted on $what")
         assertNotNull(sessionFile.bytes, "the session was deleted on $what")
+    }
+
+    @Test
+    fun `the account's keys are stored for the new sign-in before its session`() {
+        val seen = mutableListOf<Pair<String, ByteArray?>>()
+        keeper.signedIn(session(), keep = { seen += it to sessionFile.bytes }) { true }
+        assertEquals(keeper.shown()!!.id, seen.single().first)
+        assertNull(seen.single().second)
+        assertThrows(IllegalStateException::class.java) { keeper.signedIn(session("t2"), keep = { error("full") }) { true } }
+        assertEquals("t1", keeper.current()?.token)
+        // Refused before anything is stored.
+        assertThrows(SignInException::class.java) { keeper.signedIn(session("t3", "u2"), keep = { seen += it to null }) { true } }
+        assertThrows(SignInException::class.java) { keeper.signedIn(session("t3"), keep = { seen += it to null }) { false } }
+        assertEquals(1, seen.size)
+    }
+
+    @Test
+    fun `only the person's own sign-out lets go of what was verified`() {
+        keeper.signedIn(session())
+        both(verdicts.first())
+        api().calendars()
+        assertEquals(listOf(true), floorKept)
+        keeper.signedIn(session())
+        keeper.signOut()
+        assertEquals(listOf(true, false), floorKept)
+    }
+
+    @Test
+    fun `a confirmed revocation finished after a restart keeps what was verified too`() {
+        keeper.signedIn(session())
+        both(verdicts.first())
+        wipeFails = true
+        api().calendars()
+        wipeFails = false
+        floorKept.clear()
+        keeper = keeper()
+        keeper.load()
+        assertEquals(listOf(true), floorKept)
+    }
+
+    @Test
+    fun `keys never outlive their session`() {
+        val session = session()
+        // A start without a session looks for leftovers.
+        keeper.load()
+        assertEquals(1, keysDropped)
+        keysDropped = 0
+        keeper.signedIn(session)
+        assertEquals(0, keysDropped)
+        keeper.undo(session)
+        assertEquals(1, keysDropped)
+        assertEquals("synced", data)
+        // Left by a sign-in that was cut short.
+        keeper = keeper()
+        keeper.load()
+        assertEquals(2, keysDropped)
+        keeper.signedIn(session("t2"))
+        keeper = keeper()
+        keeper.load()
+        assertEquals(2, keysDropped)
+    }
+
+    @Test
+    fun `calendars are shown only while the sign-in is active`() {
+        assertNull(keeper.shown())
+        keeper.signedIn(session())
+        assertEquals("t1", keeper.shown()?.session?.token)
+        pass(SessionKeeper.GRACE_MS + 1)
+        keeper = keeper()
+        keeper.load()
+        assertNull(keeper.shown())
+        assertEquals("t1", keeper.current()?.token)
     }
 
     @Test

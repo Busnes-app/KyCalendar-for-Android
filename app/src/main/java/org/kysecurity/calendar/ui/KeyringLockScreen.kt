@@ -319,6 +319,13 @@ fun KeyringLockScreen(
                             Text(stringResource(if (signedIn) R.string.action_sign_out else R.string.editor_cancel))
                         }
                     }
+                    if (signedIn) {
+                        Text(
+                            stringResource(R.string.sign_out_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

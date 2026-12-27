@@ -1,7 +1,10 @@
 package org.kysecurity.calendar
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -17,13 +20,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,9 +43,9 @@ import org.kysecurity.calendar.sync.SyncScheduling
 import org.kysecurity.calendar.core.DemoCalendar
 import org.kysecurity.calendar.ui.DemoCalendarHost
 import org.kysecurity.calendar.ui.CalendarTheme
+import org.kysecurity.calendar.ui.HostedCalendar
 import org.kysecurity.calendar.ui.KeyringLockScreen
 import org.kysecurity.calendar.ui.SignInScreen
-import org.kysecurity.calendar.ui.SignedInScreen
 import org.kysecurity.calendar.ui.ThemeMode
 import org.kysecurity.calendar.ui.ThemeSelection
 import java.time.LocalDate
@@ -49,8 +56,12 @@ class MainActivity : ComponentActivity() {
     private var covered by mutableStateOf(false)
     private var covering: Job? = null
 
+    /** Asked again at each start: the phone may have come back on another day or in another time zone. */
+    private var day by mutableStateOf(LocalDate.now() to ZoneId.systemDefault())
+
     override fun onStart() {
         super.onStart()
+        day = LocalDate.now() to ZoneId.systemDefault()
         val keeper = (application as? CalendarApp)?.hosted?.keeper ?: return
         covering?.cancel()
         covered = keeper.state.value == SessionState.Loading || keeper.isCheckDue()
@@ -59,6 +70,18 @@ class MainActivity : ComponentActivity() {
             keeper.awaitCheck()
             covered = false
         }
+    }
+
+    /** Nobody is looking any more, also when the phone locks: no calendar key stays open. */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) (application as? CalendarApp)?.hosted?.opener?.close()
+    }
+
+    /** From the main thread, like [onStop]: a screen that has gone never opens anything after it. */
+    private suspend fun openCalendars(hosted: HostedAccount) {
+        hosted.opener.want()
+        withContext(Dispatchers.IO) { hosted.opener.refresh() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,15 +107,29 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            // The calendars are open while the account may be used and the screen is up.
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    hosted.keeper.state.collectLatest {
+                        if (it == SessionState.Active) openCalendars(hosted) else hosted.opener.close()
+                    }
+                }
+            }
+            // Started before the phone was unlocked, nothing opened.
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    unlocks().collect { if (hosted.keeper.state.value == SessionState.Active) openCalendars(hosted) }
+                }
+            }
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     // Only a return from the browser counts, not a sign-in started just after this.
                     val returned = hosted.signIn.state.value is KeyringUiState.AwaitingBrowser
-                    if (withContext(Dispatchers.IO) { hosted.resumeSignIn() } || !returned) return@repeatOnLifecycle
+                    if (finishSignIn(hosted) || !returned) return@repeatOnLifecycle
                     // The callback is accepted off the main thread, so give one a moment to land
                     // before saying that none came.
                     delay(CALLBACK_GRACE_MS)
-                    withContext(Dispatchers.IO) { if (!hosted.resumeSignIn()) hosted.signIn.returnedWithoutCallback() }
+                    if (!finishSignIn(hosted)) withContext(Dispatchers.IO) { hosted.signIn.returnedWithoutCallback() }
                 }
             }
         }
@@ -115,15 +152,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * True when a sign-in had come back. One of the account that was signed in already changes no
+     * [SessionState], but it brought new keys: its calendars open with them, after a sync.
+     */
+    private suspend fun finishSignIn(hosted: HostedAccount): Boolean {
+        if (!withContext(Dispatchers.IO) { hosted.resumeSignIn() }) return false
+        if (hosted.keeper.state.value == SessionState.Active) {
+            openCalendars(hosted)
+            SyncScheduling.syncNow(this)
+        }
+        return true
+    }
+
+    /** Each time the person unlocks the phone. */
+    private fun unlocks(): Flow<Unit> = callbackFlow {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_USER_PRESENT) trySend(Unit)
+            }
+        }
+        ContextCompat.registerReceiver(this@MainActivity, receiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
+        awaitClose { unregisterReceiver(receiver) }
+    }
+
     @Composable
     private fun Hosted(hosted: HostedAccount, onTryDemo: () -> Unit) {
         val session by hosted.keeper.state.collectAsState()
         val signIn by hosted.signIn.state.collectAsState()
         val unopenable by hosted.storeUnopenable.collectAsState()
+        val calendars by hosted.opener.state.collectAsState()
         fun work(step: () -> Unit) {
             lifecycleScope.launch(Dispatchers.IO) { step() }
         }
         val signedIn = session !is SessionState.SignedOut
+        // Signing in again beside a sign-in that works: leaving that goes back to the calendars.
+        val leaves = signedIn && session != SessionState.Active
         val gate = if (signIn != KeyringUiState.Idle) signIn else when (val s = session) {
             SessionState.Loading, SessionState.SigningOut -> KeyringUiState.Unlocking
             is SessionState.Paused -> KeyringUiState.Locked(
@@ -138,10 +202,7 @@ class MainActivity : ComponentActivity() {
             )
             SessionState.Unreadable -> KeyringUiState.Locked(stringResource(R.string.session_unreadable), allowRetry = false)
             SessionState.Ending -> KeyringUiState.Locked(stringResource(R.string.session_ending), allowRetry = false)
-            // ponytail: takes the screen away while it waits. Once synced calendars are shown, hide the views
-            // and their dialogs instead, so that the place in them is kept.
-            SessionState.Active -> if (covered) KeyringUiState.Unlocking else null
-            is SessionState.SignedOut -> null
+            SessionState.Active, is SessionState.SignedOut -> null
         }
         when {
             gate != null -> KeyringLockScreen(
@@ -154,8 +215,8 @@ class MainActivity : ComponentActivity() {
                 onOpenInstallUrl = ::openUrl,
                 onOpenAppLinkSettings = { startActivity(AndroidAppLinkPreflight.openByDefaultSettingsIntent(it)) },
                 onOpenSettings = null,
-                onSignOut = { work { if (signedIn) signOut(hosted) else hosted.signIn.cancel() } },
-                signedIn = signedIn,
+                onSignOut = { work { if (leaves) signOut(hosted) else hosted.signIn.cancel() } },
+                signedIn = leaves,
                 signingOut = session == SessionState.SigningOut,
             )
             session is SessionState.SignedOut -> SignInScreen(
@@ -166,8 +227,18 @@ class MainActivity : ComponentActivity() {
                 onRemoveAll = if ((session as SessionState.SignedOut).leftovers) ({ work { removeAll(hosted) } }) else null,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
-            else -> SignedInScreen(
+            else -> HostedCalendar(
+                state = calendars,
+                covered = covered,
                 unopenable = unopenable,
+                today = day.first,
+                zone = day.second,
+                load = { open, from, days ->
+                    val unnamed = getString(R.string.calendars_unnamed)
+                    val untitled = getString(R.string.calendars_untitled)
+                    withContext(Dispatchers.IO) { hosted.occurrences(open, from, days, day.second, unnamed, untitled) }
+                },
+                onSignIn = { work { hosted.signIn.begin() } },
                 onDeleteAccount = KeyringOriginPolicy.accountPageFor(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)
                     ?.let { page -> { openUrl(page) } },
                 onSignOut = { work { signOut(hosted) } },

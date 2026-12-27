@@ -93,7 +93,7 @@ calendar provider.
     Link names any other host.
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
-  - The app never deletes an account. `SignedInScreen` links a hosted account to its page at the issuer
+  - The app never deletes an account. `AccountScreen` links a hosted account to its page at the issuer
     (`KeyringOriginPolicy.accountPageFor`); no other server has that link.
   - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
     the handoff packet all succeed for the same account. Any later failure ends the new session on
@@ -103,7 +103,9 @@ calendar provider.
     deletes no store, unless it was part of a sign-out.
     Counting a cancel and taking the saved session is one step under one lock, and so is completing
     the sign-in, so a cancel comes wholly before or wholly after; `undo` runs outside that lock.
-    The app key is zeroed as soon as it has opened; no account key is ever stored.
+    The app key opens the account once, in memory (`core/open/AccountUnlock`), and is zeroed. The app key,
+    what opens the account and the account's own keys are never stored; the calendars' keys are (below).
+    A sign-in that fails leaves no key, and one for another account than the kept one stores nothing.
   - `SessionKeeper` owns the owner's rules. Local data and the session are deleted only by the
     person's own sign-out or removal of all data, or a confirmed revocation: the same final `401` from two routes
     (`/calendars`, then `/accounts/me/wraps`): `account_revoked` (account disabled or removed, or
@@ -159,6 +161,27 @@ calendar provider.
     screen says that it may still accept the sign-in. A replaced sign-in's token is told once.
   - `Generation` is raised when an ending begins. A sync store (`GenerationStore`) belongs to one
     generation: every write checks it under one lock, so nothing begun before can write afterwards.
+- **Kept calendar keys (`core/open/`, `storage/KeystoreKeys`, `storage/AccountStores`):** so that calendars open
+  without a sign-in, each account has two sealed files in `noBackupFilesDir`, never backed up.
+  - `calendar_keys.<store ID>.bin`: the calendars' keys, bound to one sign-in's ID, which comes from the
+    session and never from the file. Its Keystore key works only while the phone is unlocked. Nothing is
+    stored or opened on a phone without a screen lock (`PhoneLock.secure`), and nothing is deleted for it.
+  - `calendar_floor.<store ID>.bin`: the account and calendars as last verified. No secret; usable while
+    locked. Only the person's own sign-out or removal deletes it. A confirmed revocation deletes keys, rows and
+    session and keeps the floor. One that is missing beside kept keys, or doesn't open, is never taken
+    for a new phone: `AccountChanged` shows nothing, deletes nothing and refuses a new sign-in.
+  - `SealedRecord`: every write makes a new key, the file names it, then the key before is deleted, so an
+    earlier copy of the file doesn't open. While that key can't be deleted, the record isn't used, and the next
+    call tries again. Clean-up touches only keys of that record's own prefix. A
+    write cut short leaves the earlier or the new version, whole, and the next use deletes the spare key.
+  - Order: floor, then keys, then session. The floor is written only when it says something new, and
+    through `Generation.commit`, so nothing begun before an ending writes after it.
+  - `CalendarOpener` holds the open keys, only while somebody looks: `want()` on the main thread, then
+    `refresh()` off it; every sync refreshes too; `close()` at `onStop`, sign-out and removal lets go of all.
+    Lock order: `opening`, then the keeper's lock, then the store's and `Generation`'s, then files; the
+    opener's own lock is a leaf. A wipe never takes `opening`.
+  - Only the account's own, unarchived, never shared calendars open (`ServerCalendar.own`); the Go core
+    decides, and its fixed words are `Refusal`. A refusal closes that calendar alone, except `account`.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
@@ -194,7 +217,7 @@ calendar provider.
     outbox in order.
   - `storage/CalendarStore.kt` is the Room store (`objects`, `quarantine`, `outbox`, `sync_state`,
     `calendars`, `chains`, `wraps`), one database per account; it never holds opened content or an
-    opened key. What the server serves readable about an event (name, UID, skeleton, component, worker
+    opened key, and neither do logs, notifications or previews. What the server serves readable about an event (name, UID, skeleton, component, worker
     keys, queued writes) is sealed by `core/sync/RowSeal`, and a keyed hash stands in for the name.
     Its random key is in the account's own `store_key.<store ID>.bin` (`storage/AccountStores.kt`),
     usable while the phone is locked; it is never a calendar key. Calendar IDs, colours, roles,
@@ -282,20 +305,22 @@ calendar provider.
   signed in means that the store doesn't open: the session alone is checked (`SyncHost.checkSession`),
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
-  Each pass starts with a session check (`SessionKeeper.checked`). Until the Go core can open an
-  object, the staging build's runner verifies nothing, so no synced row is shown.
+  Each pass starts with a session check (`SessionKeeper.checked`). The staging build's runner leaves every
+  row unverified: `CalendarOpener` checks each one when it opens it.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in
   picker order) lay out from `core/view` (pure Kotlin, tested on the JVM) over expanded
   `Occurrence`s; the views never read a Calendar format. Work week (owner, 2026-12-21) is the week
   view's time grid over `CalendarLayout.workWeek`: the Monday of the locale's week holding the
   anchor and the four days after it, so always Monday to Friday; it steps a week at a time. The
   chosen view is saved by name (`rememberSaveable`, `viewFor`), never by ordinal. Every event is one
-  semantics node with the design §10 spoken label (title, date, time, calendar name), and targets
+  semantics node, a button where it opens, with the design §10 spoken label (title, date, time, calendar name), and targets
   are at least 48 dp.
-  Synced events reach the views through `core/view/SyncedOccurrences`: each verified stored object's
+  Synced events reach the views through `core/view/SyncedOccurrences`: each stored object's
   skeleton is expanded by the Go core (`GoCoreExpander`, `Mobile.expandSkeleton`) over the visible
-  window and read strictly (`OccurrenceJson`); unverified and quarantined rows are never shown, one
-  bad object never hides the rest, and titles show a placeholder until content is opened.
+  window and read strictly (`OccurrenceJson`); a row is shown only once
+  it opened with its calendar's key in this process, quarantined rows never, and one bad object never hides the rest.
+  `ui/HostedCalendar` shows them, and nothing of them while covered or closed; it keeps the place. An event
+  opens to a read-only dialog of plain text, with the web's sentences about where it comes from.
 - **Readability (360 dp phone, font scales 1.0–2.0):**
   - Titles are the platform's localized date ranges (`DateUtils.formatDateRange`: "Dec 21 – 25",
     the year only outside this year by `CalendarLayout.titleNeedsYear`; TalkBack hears the whole

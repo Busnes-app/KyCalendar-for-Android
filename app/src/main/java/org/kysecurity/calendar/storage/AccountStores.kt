@@ -1,13 +1,24 @@
 package org.kysecurity.calendar.storage
 
 import android.content.Context
+import org.kysecurity.calendar.core.open.CalendarKeys
+import org.kysecurity.calendar.core.open.SealedRecord
 import org.kysecurity.calendar.core.sync.RowSeal
 import java.io.File
 import java.io.IOException
 
-/** Each account's database and the key its rows are sealed with, by the account's store ID. */
+/**
+ * Each account's database, the key its rows are sealed with, and what opens its calendars
+ * ([CalendarKeys]), by the account's store ID.
+ */
 class AccountStores(private val context: Context) {
-    fun any(): Boolean = databases("").isNotEmpty()
+    /** Whether anything of any account is here. */
+    fun any(): Boolean = anyDatabase() || files(FLOOR).isNotEmpty() || files(KEYS).isNotEmpty()
+
+    fun anyDatabase(): Boolean = databases("").isNotEmpty()
+
+    /** The calendar keys work only while the phone is unlocked, the floor whenever it was unlocked once. */
+    fun calendarKeys(storeId: String) = CalendarKeys(record(FLOOR + storeId, floorKeys), record(KEYS + storeId, calendarKeys))
 
     /**
      * The seal for one account's rows. Null while its key can't be read or stored, or is missing
@@ -16,19 +27,40 @@ class AccountStores(private val context: Context) {
     fun seal(storeId: String): RowSeal? =
         runCatching { RowSeal.load(key(storeId), fresh = { databases(storeId).isEmpty() }) }.getOrNull()
 
-    /** Deletes one account's files and no other's. Throws when any is left. */
-    fun delete(storeId: String) {
-        key(storeId).delete() // first: without it the rows can't be read
+    /** Deletes one account's files and no other's, except its floor with [keepFloor]. Throws when any is left. */
+    fun delete(storeId: String, keepFloor: Boolean) {
+        // The keys first: without them nothing can be read.
+        calendarKeys(storeId).deleteKeys()
+        key(storeId).delete()
         deleteDatabases(storeId)
+        if (!keepFloor) calendarKeys(storeId).deleteFloor()
     }
+
+    /** Deletes the calendar keys of every account and nothing else. Throws when any is left. */
+    fun dropCalendarKeys() = drop(KEYS, calendarKeys)
 
     /** Deletes every account's files. Throws when any is left. */
     fun deleteAll() {
-        context.noBackupFilesDir.list().orEmpty().filter { it.startsWith(KEY) }
-            .map { it.removeSuffix(".tmp").removeSuffix(".bin") }.distinct()
-            .forEach { KeystoreSealedFile(context, it).delete() }
+        dropCalendarKeys()
+        files(KEY).forEach { KeystoreSealedFile(context, it).delete() }
         deleteDatabases("")
+        drop(FLOOR, floorKeys)
     }
+
+    /** Also keys that no file names. */
+    private fun drop(kind: String, keys: KeystoreKeys) {
+        keys.names(ALIAS + kind).forEach(keys::delete)
+        files(kind).forEach { file(it).delete() }
+    }
+
+    /** The names of the [kind]'s files, half-written ones too, without what comes after the store ID. */
+    private fun files(kind: String) = context.noBackupFilesDir.list().orEmpty().filter { it.startsWith(kind) }
+        .map { it.removeSuffix(".tmp").removeSuffix(".bin") }.distinct()
+
+    private fun file(name: String) = SyncedRecordFile(File(context.noBackupFilesDir, "$name.bin"))
+
+    /** The dot ends the store ID, so that no account's keys begin with another's. */
+    private fun record(name: String, keys: KeystoreKeys) = SealedRecord("$ALIAS$name.", file(name), keys)
 
     private fun key(storeId: String) = KeystoreSealedFile(context, KEY + storeId)
 
@@ -43,5 +75,10 @@ class AccountStores(private val context: Context) {
 
     private companion object {
         const val KEY = "store_key."
+        const val FLOOR = "calendar_floor."
+        const val KEYS = "calendar_keys."
+        const val ALIAS = "org.kysecurity.calendar."
+        val floorKeys = KeystoreKeys(unlockedDeviceRequired = false)
+        val calendarKeys = KeystoreKeys(unlockedDeviceRequired = true)
     }
 }

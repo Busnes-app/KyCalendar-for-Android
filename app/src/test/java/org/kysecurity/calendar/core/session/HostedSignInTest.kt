@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.session
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -71,8 +72,9 @@ class MemoryMark(var text: String? = null) : DurableMark {
 }
 
 /** Data that [wipe] deletes for one account; whether any is left is up to [any]. */
-fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
-    override fun wipe(storeId: String) = wipe(storeId)
+fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, dropKeys: () -> Unit = {}, onWipe: (Boolean) -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
+    override fun wipe(storeId: String, keepFloor: Boolean) { onWipe(keepFloor); wipe(storeId) }
+    override fun dropKeys() = dropKeys()
     override fun any() = any()
     override fun wipeAll() = wipeAll()
 }
@@ -193,10 +195,31 @@ class HostedSignInTest {
     private fun newKeeper() =
         SessionKeeper(ORIGIN, sessionFile, endingMark, account, pausedMark, MemoryMark(), localData { wipes++ }, auth::logout) { PhoneTime(now, now, 1) }
     private val keeper = newKeeper()
+    private val keys = Keys()
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
     private fun signIn(enabled: Boolean = true) =
-        HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, { it.name }) { now }
+        HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, keys, { it.name }) { now }
     private val signIn = signIn()
+
+    /** Stands in for opening the account: the tests of that are [org.kysecurity.calendar.core.open.AccountUnlockTest]. */
+    private inner class Keys : SignInKeys {
+        var refused: SignInFailure? = null
+        var unlockFails: SignInFailure? = null
+        var appKey: ByteArray? = null
+        val opened = mutableListOf<ByteArray>()
+        val keptFor = mutableListOf<String>()
+        var closed = 0
+        override fun check() { refused?.let { throw SignInException(it) } }
+        override fun unlock(session: HostedSession, appKey: ByteArray): UnlockedAccount {
+            this.appKey = appKey
+            opened += appKey.copyOf()
+            unlockFails?.let { throw SignInException(it) }
+            return object : UnlockedAccount {
+                override fun hold(save: (keep: (String) -> Unit) -> Unit) = save { keptFor += it }
+                override fun close() { closed++ }
+            }
+        }
+    }
 
     @AfterEach
     fun stop() = cell.server.stop(0)
@@ -204,6 +227,42 @@ class HostedSignInTest {
     private fun failure() = (signIn.state.value as? KeyringUiState.Locked)?.errorCode
 
     private fun paths() = cell.seen.map { it.first.substringAfterLast('/') }
+
+    @Test
+    fun `the app key opens the account once and is zeroed, also when that fails`() {
+        for (failure in listOf(null, SignInFailure.NOT_SET_UP)) {
+            keys.unlockFails = failure
+            complete()
+            assertArrayEquals(ByteArray(32) { 9 }, keys.opened.last())
+            assertArrayEquals(ByteArray(32), keys.appKey)
+            assertEquals(failure?.name, failure())
+        }
+        assertEquals(1, keys.closed)
+    }
+
+    @Test
+    fun `an account that doesn't open keeps no session, here or on the server`() {
+        keys.unlockFails = SignInFailure.NOT_SET_UP
+        complete()
+        assertEquals("NOT_SET_UP", failure())
+        assertEquals(null, keeper.current())
+        assertEquals(null, sessionFile.bytes)
+        assertTrue(cell.live.isEmpty())
+    }
+
+    @Test
+    fun `the keys belong to the sign-in that is kept`() {
+        complete()
+        assertEquals(listOf(keeper.shown()!!.id), keys.keptFor)
+    }
+
+    @Test
+    fun `a phone that can't keep keys never opens the browser`() {
+        keys.refused = SignInFailure.NO_SCREEN_LOCK
+        signIn.begin()
+        assertEquals("NO_SCREEN_LOCK", failure())
+        assertTrue(cell.seen.isEmpty())
+    }
 
     /** Starts, returns with [uri] and finishes. */
     private fun complete(uri: String? = null) {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -16,17 +17,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 
 /**
- * Signed in, before this app can open a calendar: says so and offers Sign out. [onDeleteAccount]
- * opens the page where the account is deleted; null when there is none.
+ * The signed-in account: every notice about its calendars in full, its safety number while they are
+ * open, and Sign out. [onDeleteAccount] opens the page where the account is deleted; null when there is none.
  */
 @Composable
-fun SignedInScreen(unopenable: Boolean = false, onDeleteAccount: (() -> Unit)? = null, onSignOut: () -> Unit) {
+fun AccountScreen(
+    notices: List<String> = emptyList(),
+    safetyNumber: String? = null,
+    onBack: () -> Unit = {},
+    onDeleteAccount: (() -> Unit)? = null,
+    onSignOut: () -> Unit,
+) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -34,26 +43,46 @@ fun SignedInScreen(unopenable: Boolean = false, onDeleteAccount: (() -> Unit)? =
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
             Text(stringResource(R.string.signed_in_title), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Text(
-                stringResource(if (unopenable) R.string.store_unopenable else R.string.signed_in_body),
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(stringResource(R.string.action_sign_out))
-            }
-            if (onDeleteAccount != null) {
-                OutlinedButton(onClick = onDeleteAccount, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.delete_account))
-                }
+            (notices + stringResource(R.string.signed_in_body)).forEach {
                 Text(
-                    stringResource(R.string.delete_account_note),
-                    style = MaterialTheme.typography.bodyMedium,
+                    it,
+                    style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (safetyNumber != null) {
+                Text(stringResource(R.string.safety_number), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    safetyNumber,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("safety-number"),
+                )
+                Note(R.string.safety_number_note)
+            }
+            Button(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.action_back))
+            }
+            OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.action_sign_out))
+            }
+            Note(R.string.sign_out_note)
+            if (onDeleteAccount != null) {
+                OutlinedButton(onClick = onDeleteAccount, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.delete_account))
+                }
+                Note(R.string.delete_account_note)
+            }
         }
     }
 }
+
+@Composable
+private fun Note(text: Int) = Text(
+    stringResource(text),
+    style = MaterialTheme.typography.bodyMedium,
+    textAlign = TextAlign.Center,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+)

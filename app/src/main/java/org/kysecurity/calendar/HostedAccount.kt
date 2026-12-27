@@ -9,6 +9,9 @@ import org.kysecurity.calendar.core.keyring.AllowedBrowser
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
+import org.kysecurity.calendar.core.open.AccountUnlock
+import org.kysecurity.calendar.core.open.CalendarOpener
+import org.kysecurity.calendar.core.open.PhoneLock
 import org.kysecurity.calendar.core.session.AuthApi
 import org.kysecurity.calendar.core.session.HostedSignIn
 import org.kysecurity.calendar.core.session.LocalData
@@ -24,6 +27,9 @@ import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
 import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
+import org.kysecurity.calendar.core.view.CalendarRef
+import org.kysecurity.calendar.core.view.Occurrence
+import org.kysecurity.calendar.core.view.SyncedOccurrences
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
 import org.kysecurity.calendar.storage.AccountStores
 import org.kysecurity.calendar.storage.CalendarDatabase
@@ -32,6 +38,8 @@ import org.kysecurity.calendar.storage.MarkFile
 import org.kysecurity.calendar.storage.RoomLocalStore
 import org.kysecurity.calendar.sync.SyncScheduling
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -49,6 +57,15 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
 
     private val stores = AccountStores(context)
 
+    private val phone = object : PhoneLock {
+        private val keyguard = context.getSystemService(KeyguardManager::class.java)
+        override val secure get() = keyguard.isDeviceSecure
+        override val locked get() = keyguard.isDeviceLocked
+    }
+
+    /** Held while calendar keys are stored or opened. Taken before the keeper's lock, never inside it. */
+    private val opening = Any()
+
     val keeper = SessionKeeper(
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
@@ -57,9 +74,16 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
         removedMark = MarkFile(File(context.noBackupFilesDir, "hosted_removed")),
         data = object : LocalData {
-            override fun wipe(storeId: String) = openSync.whileClosed { stores.delete(storeId) }
+            override fun wipe(storeId: String, keepFloor: Boolean) {
+                opener.close()
+                openSync.whileClosed { stores.delete(storeId, keepFloor) }
+            }
+            override fun dropKeys() = stores.dropCalendarKeys()
             override fun any() = stores.any()
-            override fun wipeAll() = openSync.whileClosed { stores.deleteAll() }
+            override fun wipeAll() {
+                opener.close()
+                openSync.whileClosed { stores.deleteAll() }
+            }
         },
         logout = { ending.logout(it) },
         clock = ::phoneTime,
@@ -80,13 +104,18 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
                 override fun browsers() = CustomTabsBrowserResolver.resolve(context)
                 override fun open(url: String, browser: AllowedBrowser) = CustomTabsBrowserResolver.launchCustomTab(context, url, browser)
             },
+            keys = AccountUnlock(
+                GoCalendarCore, phone, stores::calendarKeys,
+                api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, { _, _ -> null }) },
+                opening = opening,
+            ),
             describe = { context.getString(message(it)) },
         )
     }
 
     /**
-     * The runner for the signed-in account, or null. It only pulls: nothing here can open or verify
-     * an object yet, so every row stays unverified and is never shown.
+     * The runner for the signed-in account, or null. It only pulls: rows stay unverified, and [opener]
+     * checks each one when it opens it to show it.
      */
     fun syncRunner(): SyncRunner? = openSync.runner()
 
@@ -110,14 +139,31 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         keeper,
         clock = SystemClock::elapsedRealtime,
         // With no database here it's the new key that couldn't be stored, and signing out mends nothing.
-        telling = { stores.any() && !context.getSystemService(KeyguardManager::class.java).isDeviceLocked },
+        telling = { stores.anyDatabase() && !phone.locked },
     ) { storeId, generation ->
         val seal = stores.seal(storeId) ?: return@OpenSync null
         val db = CalendarDatabase.open(context, storeId) ?: return@OpenSync null
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
         val api = checkedApi()
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
-        OpenSync.Opened(SyncRunner(api, engine, store) { store.current }, db::close)
+        OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys), store, db::close)
+    }
+
+    /** The calendars on screen: open only between its `open` and `close`. */
+    val opener: CalendarOpener = CalendarOpener(
+        GoCalendarCore, phone, stores::calendarKeys, keeper::shown, keeper.generation, opening, store = openSync::store,
+    )
+
+    /**
+     * The events of [open]'s calendars in the [days] from [from], for memory only. Null when they can't be read.
+     */
+    fun occurrences(open: CalendarOpener.State.Open, from: LocalDate, days: Int, zone: ZoneId, unnamed: String, untitled: String): List<Occurrence>? = try {
+        val calendars = open.calendars.filter { it.refusal == null }.map { CalendarRef(it.id, it.name ?: unnamed) }
+        openSync.store()?.let { store ->
+            SyncedOccurrences(store, GoCoreExpander).occurrences(calendars, from, days, zone, untitled) { open.read(it, zone) }
+        }
+    } catch (_: Exception) {
+        null
     }
 
     /** At start: reads the session, or finishes a sign-out that was cut short. */
@@ -164,5 +210,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.NO_KEY -> R.string.signin_failed_no_key
         SignInFailure.OTHER_ACCOUNT -> R.string.signin_failed_other_account
         SignInFailure.STORAGE -> R.string.signin_failed_storage
+        SignInFailure.NOT_SET_UP -> R.string.signin_failed_not_set_up
+        SignInFailure.NO_SCREEN_LOCK -> R.string.signin_failed_no_screen_lock
+        SignInFailure.PHONE_LOCKED -> R.string.signin_failed_phone_locked
+        SignInFailure.ACCOUNT_CHANGED -> R.string.account_changed
     }
 }

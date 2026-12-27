@@ -20,6 +20,8 @@ data class Occurrence(
     val title: String,
     val calendar: String,
     val time: When,
+    /** Of an opened event; null in the demo. */
+    val details: EventDetails? = null,
 ) {
     sealed interface When
 
