@@ -150,12 +150,15 @@ class CalendarOpener(
         if (phone.locked) return State.PhoneLocked
         val store = store() ?: return State.WaitingForSync
         val served = Served.account(signedIn.session.orgId, signedIn.session.userId) { store.chain(it, null) }
+        val synced = synced == signedIn.id
         val calendars = store.calendars().filter { !it.archived }.map { cal ->
-            val snapshot = if (cal.own) Served.calendar(cal, store.wraps(cal.id), store.chain(ChainKind.CALENDAR, cal.id), store.chain(ChainKind.GRANT, cal.id)) else null
+            val wraps = store.wraps(cal.id)
+            // Before a complete sync a calendar without a wrap may only not have been read yet: it waits.
+            // After one, the server lists none, and the core decides what that is worth.
+            val snapshot = if (cal.own && (synced || Served.isWrapped(cal, wraps))) Served.calendar(cal, wraps, store.chain(ChainKind.CALENDAR, cal.id), store.chain(ChainKind.GRANT, cal.id)) else null
             cal to snapshot
         }
         val digest = digest(served, calendars)
-        val synced = synced == signedIn.id
         if (old != null && old.signInId == signedIn.id && old.digest.contentEquals(digest)) return old.shown(synced)
 
         val files = keysOf(signedIn.session.storeId)

@@ -68,11 +68,28 @@ class SealedRecordTest {
     }
 
     @Test
-    fun `an earlier copy of the file never opens again`() {
+    fun `an earlier copy of the file never opens again once a write is over`() {
         write("one")
         val earlier = file.bytes!!
         write("two")
         file.bytes = earlier
+        assertThrows(UnreadableRecord::class.java) { record.read() }
+    }
+
+    /** The one known limit: a write cut short between the new file and the delete, and the file before put back. */
+    @Test
+    fun `an earlier file put back before a cut-short write was cleaned up is the one that counts`() {
+        write("one")
+        val earlier = file.bytes!!
+        file.afterWrite = { throw IOException("killed") }
+        assertThrows(IOException::class.java) { write("two") }
+        file.afterWrite = {}
+        val later = file.bytes!!
+        assertEquals(2, keys.held.size)
+        file.bytes = earlier
+        assertEquals("one", text())
+        assertEquals(1, keys.held.size)
+        file.bytes = later
         assertThrows(UnreadableRecord::class.java) { record.read() }
     }
 

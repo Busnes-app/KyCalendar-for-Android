@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
   "database": {
-    "version": 3,
-    "identityHash": "08e01912d690c217ee00aa8500a594ba",
+    "version": 4,
+    "identityHash": "a087d4f488c6f6f6d9c01106009d81fe",
     "entities": [
       {
         "tableName": "objects",
@@ -278,7 +278,7 @@
       },
       {
         "tableName": "wraps",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `version` INTEGER NOT NULL, `wrapRecord` BLOB NOT NULL, `wrappedSeed` BLOB NOT NULL, `former` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `version`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`calendar` TEXT NOT NULL, `version` INTEGER NOT NULL, `wrapRecord` BLOB NOT NULL, `wrappedSeed` BLOB NOT NULL, `former` INTEGER NOT NULL, `listed` INTEGER NOT NULL, PRIMARY KEY(`calendar`, `version`))",
         "fields": [
           {
             "fieldPath": "calendar",
@@ -309,6 +309,12 @@
             "columnName": "former",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "listed",
+            "columnName": "listed",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -322,7 +328,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '08e01912d690c217ee00aa8500a594ba')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a087d4f488c6f6f6d9c01106009d81fe')"
     ]
   }
 }

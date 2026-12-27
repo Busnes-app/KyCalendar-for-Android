@@ -175,7 +175,8 @@ calendar provider.
     call tries again. Clean-up touches only keys of that record's own prefix. A
     write cut short leaves the earlier or the new version, whole, and the next use deletes the spare key.
   - Order: floor, then keys, then session. The floor is written only when it says something new, and
-    through `Generation.commit`, so nothing begun before an ending writes after it.
+    through `Generation.commit`, so nothing begun before an ending writes after it. An ending deletes at once
+    also while such a write hangs, but stays unfinished (`Generation.settled`) and deletes again.
   - `CalendarOpener` holds the open keys, only while somebody looks: `want()` on the main thread, then
     `refresh()` off it; every sync refreshes too; `close()` at `onStop`, sign-out and removal lets go of all.
     Lock order: `opening`, then the keeper's lock, then the store's and `Generation`'s, then files; the
@@ -204,7 +205,8 @@ calendar provider.
     (`ServerCalendar.own`). `pullKeys` reads what opening needs: the account's signed chains (with
     the sealed pins), those calendars' chains and every calendar key wrapped to the account. Chains
     only grow: they are read from the stored head, a gap is refused and a stored record is never
-    replaced. A calendar or wrap the server stops listing is kept.
+    replaced. A calendar or wrap the server stops listing is kept, but not given out:
+    without a wrap listed now the core trusts no kept key of that version.
   - Verification runs only unlocked, and only on calendars whose keys were all read after their rows
     (`KeyPull.ready`); other rows stay unverified and wait, and so does a row without a UID (left by store
     version 1) until it is read again. A verifier answers `Good`, `Bad` or `KeyMissing`.

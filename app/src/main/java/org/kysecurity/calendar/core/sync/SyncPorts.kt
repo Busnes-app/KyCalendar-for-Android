@@ -79,6 +79,7 @@ interface LocalStore {
 
     /** Adds and updates wraps; one the server stops listing is kept. */
     fun putWraps(wraps: List<CalendarWrap>)
+    /** Those the server listed last; one it stops listing is kept, but not given out. */
     fun wraps(calendar: String): List<CalendarWrap>
 
     /** The last stored record's number, 0 for none. */

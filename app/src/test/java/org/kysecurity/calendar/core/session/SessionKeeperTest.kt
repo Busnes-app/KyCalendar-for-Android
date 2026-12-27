@@ -1208,9 +1208,67 @@ class SessionKeeperTest {
             if (!hangs) thread { Thread.sleep(100); release.countDown() }
             generation.raise()
             assertEquals(!hangs, over)
+            assertEquals(!hangs, generation.settled())
             release.countDown()
             writer.join()
+            assertTrue(generation.settled())
         }
+    }
+
+    @Test
+    fun `an ending is over only once no write from before it can come`() {
+        fun hanging(end: () -> Unit) {
+            val generation = keeper.generation
+            val release = CountDownLatch(1)
+            val inside = CountDownLatch(1)
+            val writer = thread { generation.commit(generation.now) { inside.countDown(); release.await(20, TimeUnit.SECONDS); data = "late" } }
+            assertTrue(inside.await(10, TimeUnit.SECONDS))
+            end()
+            assertNull(data, "the deletion waited for the write")
+            release.countDown()
+            writer.join()
+            assertEquals("late", data)
+        }
+        keeper.signedIn(session())
+        hanging {
+            assertEquals(SignOut.UNFINISHED, keeper.signOut())
+            assertEquals(SessionState.Ending, keeper.state.value)
+        }
+        keeper.load()
+        assertEquals(SessionState.SignedOut(), keeper.state.value)
+        assertNull(data)
+
+        keeper.signedIn(session("t2"))
+        data = "synced"
+        both(revoked)
+        hanging {
+            api().calendars()
+            assertEquals(SessionState.Ending, keeper.state.value)
+        }
+        keeper.load()
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
+        assertNull(data)
+
+        hanging { assertFalse(keeper.removeAll()) }
+        assertTrue(keeper.removeAll())
+        assertNull(data)
+    }
+
+    @Test
+    fun `an ending drops every sign-in's keys only when it can't tell whose they are`() {
+        keeper.load()
+        keysDropped = 0
+        keeper.signedIn(session())
+        keeper.signOut()
+        assertEquals(0, keysDropped)
+        assertNull(data)
+        sessionFile.readFails = true
+        account.text = null
+        sessionFile.bytes = byteArrayOf(1)
+        keeper = keeper()
+        assertEquals(SessionState.Unreadable, keeper.load())
+        assertEquals(SignOut.DONE, keeper.signOut())
+        assertEquals(1, keysDropped)
     }
 
     @Test

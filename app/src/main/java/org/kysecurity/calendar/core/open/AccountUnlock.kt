@@ -45,9 +45,9 @@ class AccountUnlock(
         val slot = server.slot().value() ?: throw SignInException(SignInFailure.NOT_SET_UP)
         val chains = ChainKind.entries.filter { !it.perCalendar }.associateWith { server.whole(it, null) }
         val served = Served.account(session.orgId, session.userId, slot, chains::getValue)
-        val calendars = server.calendars().value().filter { it.own }
+        val own = server.calendars().value().filter { it.own }
         val wraps = server.wraps().value()
-        val snapshots = calendars.mapNotNull { Served.calendar(it, wraps, server.whole(ChainKind.CALENDAR, it.id), server.whole(ChainKind.GRANT, it.id)) }
+        val snapshots = own.filter { Served.isWrapped(it, wraps) }.map { Served.calendar(it, wraps, server.whole(ChainKind.CALENDAR, it.id), server.whole(ChainKind.GRANT, it.id)) }
 
         val payload = KeyringProtocol.openSlotSeed(appKey, session.orgId, session.subject, slot.wrapped)
         val account = try {

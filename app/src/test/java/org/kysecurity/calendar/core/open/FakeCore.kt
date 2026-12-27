@@ -18,6 +18,9 @@ class FakeCore : CalendarCore {
     val secrets = mutableListOf<ByteArray>()
     val payloads = mutableListOf<ByteArray>()
     var openHandles = 0
+
+    /** The calendars it was asked to open, as served. */
+    val asked = mutableListOf<JSONObject>()
     var keptOpened = 0
 
     /** Called while an account is being opened from kept keys. */
@@ -62,7 +65,8 @@ class FakeCore : CalendarCore {
     }
 
     private fun calendar(served: ByteArray): OpenCalendar {
-        val id = JSONObject(String(served)).getString("ID")
+        val row = JSONObject(String(served)).also(asked::add)
+        val id = row.getString("ID")
         refused[id]?.let { throw CoreRefused(it) }
         return object : OpenCalendar {
             override fun name() = names[id] ?: "Calendar $id"

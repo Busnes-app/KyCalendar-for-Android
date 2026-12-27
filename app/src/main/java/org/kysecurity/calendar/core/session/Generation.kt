@@ -9,7 +9,8 @@ class EndedException : IllegalStateException("the session this work belongs to h
 /**
  * One number shared by everything that works for the signed-in account. Ending the session raises
  * it, and from then on nothing started before can write: [commit] checks the number and writes
- * under one lock, and [raise] returns once a write already under way is over.
+ * under one lock, and [raise] returns once a write already under way is over. One that takes longer
+ * is still there for [settled]: what it was started for hasn't ended until it is over.
  */
 class Generation(private val waitMs: Long = 5_000) {
     private val lock = ReentrantLock()
@@ -24,6 +25,9 @@ class Generation(private val waitMs: Long = 5_000) {
         if (lock.tryLock(waitMs, TimeUnit.MILLISECONDS)) lock.unlock()
     }
 
+    /** After [raise]: whether no write from before it is still under way, so that none can come after a deletion. */
+    fun settled(): Boolean = lock.tryLock(SETTLED_MS, TimeUnit.MILLISECONDS).also { if (it) lock.unlock() }
+
     fun <T> commit(of: Long, write: () -> T): T {
         lock.lock()
         try {
@@ -32,5 +36,10 @@ class Generation(private val waitMs: Long = 5_000) {
         } finally {
             lock.unlock()
         }
+    }
+
+    private companion object {
+        /** For a write that is only being refused. */
+        const val SETTLED_MS = 100L
     }
 }

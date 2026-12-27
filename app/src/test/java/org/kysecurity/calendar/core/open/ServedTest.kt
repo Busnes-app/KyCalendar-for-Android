@@ -3,7 +3,8 @@ package org.kysecurity.calendar.core.open
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.CalendarWrap
 import org.kysecurity.calendar.core.sync.ChainKind
@@ -58,7 +59,13 @@ class ServedTest {
                "Older":[{"WrapRecord":"Ag==","WrappedSeed":"DA=="},{"WrapRecord":"AQ==","WrappedSeed":"Cw=="}],"Grants":["Ag=="],"Contacts":{}}""",
             Served.calendar(calendar, listOf(wrap(1), wrap(3), wrap(4, former = true), wrap(2), wrap(9, of = "d")), listOf(record(1)), listOf(record(2))),
         )
-        assertNull(Served.calendar(calendar, listOf(wrap(1, former = true), wrap(1, of = "d")), emptyList(), emptyList()))
+        assertTrue(Served.isWrapped(calendar, listOf(wrap(1))))
+        val none = listOf(wrap(1, former = true), wrap(1, of = "d"))
+        assertFalse(Served.isWrapped(calendar, none))
+        same(
+            """{"ID":"c","Chain":["AQ=="],"WrapRecord":"","WrappedSeed":"","Metadata":"AQ==","Older":[],"Grants":[],"Contacts":{}}""",
+            Served.calendar(calendar, none, listOf(record(1)), emptyList()),
+        )
     }
 
     @Test

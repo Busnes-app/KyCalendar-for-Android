@@ -45,7 +45,10 @@ interface LocalData {
      */
     fun wipe(storeId: String, keepFloor: Boolean)
 
-    /** Deletes the calendar keys of every sign-in, and nothing else. For when no session is stored. */
+    /**
+     * Deletes the calendar keys of every sign-in, and nothing else. For when no session is stored, or
+     * the one that ends doesn't say whose it is.
+     */
     fun dropKeys()
 
     /** Whether any account's data is here. */
@@ -512,7 +515,8 @@ class SessionKeeper(
     fun removeAll(): Boolean = synchronized(lock) {
         val signedOut = mutableState.value as? SessionState.SignedOut ?: return false
         generation.raise()
-        val gone = runCatching { data.wipeAll() }.isSuccess
+        val settled = generation.settled()
+        val gone = runCatching { data.wipeAll() }.isSuccess && settled
         if (gone) runCatching { account.clear() }
         mutableState.value = signedOut.copy(leftovers = data.any())
         gone
@@ -528,16 +532,19 @@ class SessionKeeper(
 
     /**
      * Deletes the account's files. The mark goes last, so a crash or a failure on the way is
-     * finished later and never brings the session back.
+     * finished later and never brings the session back. So is an ending during which a write from
+     * before it hung: that write may still come, and what it leaves is deleted then.
      */
     private fun end() {
         ending = true
         mutableState.value = try {
             val ended = about!!
             if (!recorded) record(ended)
+            val settled = generation.settled()
             // Only the person's own ending lets go of what the phone knows about the account.
             ended.storeId?.let { data.wipe(it, keepFloor = ended.server == EndingMark.Server.REVOKED) }
-            data.dropKeys()
+            if (ended.storeId == null) data.dropKeys()
+            check(settled) { "a write from before the ending is still under way" }
             sessionFile.delete()
             pausedMark.clear()
             account.clear()

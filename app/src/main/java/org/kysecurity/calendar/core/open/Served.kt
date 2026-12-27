@@ -31,19 +31,24 @@ object Served {
     }
 
     /**
-     * `clientcore.CollectionSnapshot`, or null when no key of the calendar is wrapped to this
-     * account. A key kept from a membership that ended is left out.
+     * `clientcore.CollectionSnapshot`. A key kept from a membership that ended is left out. Without any
+     * wrap to this account the core trusts none of the kept keys.
      */
-    fun calendar(calendar: ServerCalendar, wraps: List<CalendarWrap>, chain: List<ChainRecord>, grants: List<ChainRecord>): ByteArray? {
-        val live = wraps.filter { it.calendar == calendar.id && !it.former }.sortedByDescending { it.version }
-        val newest = live.firstOrNull() ?: return null
+    fun calendar(calendar: ServerCalendar, wraps: List<CalendarWrap>, chain: List<ChainRecord>, grants: List<ChainRecord>): ByteArray {
+        val live = live(calendar, wraps).sortedByDescending { it.version }
+        val newest = live.firstOrNull()
         return JSONObject().put("ID", calendar.id).put("Chain", records(chain))
-            .put("WrapRecord", base64(newest.wrapRecord)).put("WrappedSeed", base64(newest.wrappedSeed))
+            .put("WrapRecord", newest?.let { base64(it.wrapRecord) } ?: "").put("WrappedSeed", newest?.let { base64(it.wrappedSeed) } ?: "")
             .put("Metadata", calendar.sealedMetadata?.let(::base64) ?: "")
             .put("Older", JSONArray(live.drop(1).map { JSONObject().put("WrapRecord", base64(it.wrapRecord)).put("WrappedSeed", base64(it.wrappedSeed)) }))
             .put("Grants", records(grants)).put("Contacts", JSONObject())
             .toString().toByteArray()
     }
+
+    /** Whether any key of the calendar is wrapped to this account. */
+    fun isWrapped(calendar: ServerCalendar, wraps: List<CalendarWrap>) = live(calendar, wraps).isNotEmpty()
+
+    private fun live(calendar: ServerCalendar, wraps: List<CalendarWrap>) = wraps.filter { it.calendar == calendar.id && !it.former }
 
     /** `clientcore.PersonalItem`. A time without a zone is read in [zone], as the views lay it out. */
     fun item(obj: ServerObject, subscribed: Boolean, zone: ZoneId): ByteArray =

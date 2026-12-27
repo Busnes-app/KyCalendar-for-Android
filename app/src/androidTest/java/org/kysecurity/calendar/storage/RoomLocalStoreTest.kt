@@ -63,8 +63,9 @@ class RoomLocalStoreTest {
 
         store.putWraps(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)))
         store.putWraps(listOf(CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = true)))
-        store.putWraps(emptyList())
         assertTrue(store.wraps("cal").single().former)
+        store.putWraps(emptyList())
+        assertEquals("a wrap the server doesn't list was given out", emptyList<CalendarWrap>(), store.wraps("cal"))
     }
 
     @Test

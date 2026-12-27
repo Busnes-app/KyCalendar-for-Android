@@ -73,6 +73,16 @@ class CalendarOpenerTest {
     }
 
     @Test
+    fun `a wrap the server no longer lists isn't shown to the core as served`() {
+        opener.open()
+        assertEquals("BA==", core.asked.last().getString("WrapRecord"))
+        rows.putWraps(emptyList())
+        sync()
+        assertEquals("", core.asked.last().getString("WrapRecord"))
+        assertNull(open.calendars.single().refusal)
+    }
+
+    @Test
     fun `closing lets go of everything`() {
         opener.open()
         val was = open

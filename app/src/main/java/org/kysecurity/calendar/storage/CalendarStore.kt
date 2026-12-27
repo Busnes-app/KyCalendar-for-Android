@@ -88,6 +88,7 @@ data class WrapRow(
     val wrapRecord: ByteArray,
     val wrappedSeed: ByteArray,
     val former: Boolean,
+    val listed: Boolean,
 )
 
 @Entity(tableName = "quarantine", primaryKeys = ["calendar", "nameId", "etag"])
@@ -126,10 +127,19 @@ interface CalendarDao {
     @Query("SELECT * FROM calendars WHERE listed ORDER BY id")
     fun calendars(): List<CalendarRow>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    fun putWraps(rows: List<WrapRow>)
+    @Query("UPDATE wraps SET listed = 0")
+    fun unlistWraps()
 
-    @Query("SELECT * FROM wraps WHERE calendar = :calendar ORDER BY version")
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun putWrapRows(rows: List<WrapRow>)
+
+    @Transaction
+    fun putWraps(rows: List<WrapRow>) {
+        unlistWraps()
+        putWrapRows(rows)
+    }
+
+    @Query("SELECT * FROM wraps WHERE calendar = :calendar AND listed ORDER BY version")
     fun wraps(calendar: String): List<WrapRow>
 
     @Query("SELECT COALESCE(MAX(seq), 0) FROM chains WHERE calendar = :calendar AND kind = :kind")
@@ -257,7 +267,7 @@ interface CalendarDao {
         CalendarRow::class, ChainRow::class, WrapRow::class,
     ],
     // No migration from 1 or 2: no release had them, and one could leave readable text in free pages.
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class CalendarDatabase : RoomDatabase() {
@@ -318,7 +328,7 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         )
     }
     override fun putWraps(wraps: List<CalendarWrap>) =
-        dao.putWraps(wraps.map { WrapRow(it.calendar, it.version, it.wrapRecord, it.wrappedSeed, it.former) })
+        dao.putWraps(wraps.map { WrapRow(it.calendar, it.version, it.wrapRecord, it.wrappedSeed, it.former, listed = true) })
     override fun wraps(calendar: String) =
         dao.wraps(calendar).map { CalendarWrap(it.calendar, it.version, it.wrapRecord, it.wrappedSeed, it.former) }
     override fun chainHead(kind: ChainKind, calendar: String?) = dao.chainHead(calendar.orEmpty(), kind.wire)

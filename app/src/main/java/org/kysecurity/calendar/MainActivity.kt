@@ -72,10 +72,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Nobody is looking any more, also when the phone locks: no calendar key stays open. */
+    /** No calendar key stays open, also when the phone locks or turns: the next screen opens them again. */
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) (application as? CalendarApp)?.hosted?.opener?.close()
+        (application as? CalendarApp)?.hosted?.opener?.close()
     }
 
     /** From the main thread, like [onStop]: a screen that has gone never opens anything after it. */
