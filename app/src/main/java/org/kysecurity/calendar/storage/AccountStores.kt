@@ -36,12 +36,12 @@ class AccountStores(private val context: Context) {
         if (!keepFloor) calendarKeys(storeId).deleteFloor()
     }
 
-    /** Deletes the calendar keys of every account and nothing else. Throws when any is left. */
-    fun dropCalendarKeys() = drop(KEYS, calendarKeys)
+    /** Deletes the calendar keys of one account, or with null of every one, and nothing else. Throws when any is left. */
+    fun dropCalendarKeys(storeId: String?) = if (storeId == null) drop(KEYS, calendarKeys) else calendarKeys(storeId).deleteKeys()
 
     /** Deletes every account's files. Throws when any is left. */
     fun deleteAll() {
-        dropCalendarKeys()
+        dropCalendarKeys(null)
         files(KEY).forEach { KeystoreSealedFile(context, it).delete() }
         deleteDatabases("")
         drop(FLOOR, floorKeys)

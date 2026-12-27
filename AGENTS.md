@@ -182,7 +182,8 @@ calendar provider.
     Lock order: `opening`, then the keeper's lock, then the store's and `Generation`'s, then files; the
     opener's own lock is a leaf. A wipe never takes `opening`.
   - Only the account's own, unarchived, never shared calendars open (`ServerCalendar.own`); the Go core
-    decides, and its fixed words are `Refusal`. A refusal closes that calendar alone, except `account`.
+    decides, and its fixed words are `Refusal`. A sign-in hands it the account's calendars without a wrap too, so
+    that the floor holds their records. A refusal closes that calendar alone, except `account`.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves

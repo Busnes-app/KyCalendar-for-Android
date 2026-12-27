@@ -64,7 +64,8 @@ class SessionKeeperTest {
     }
     private val http = HttpSyncApi.clientBuilder().build()
 
-    private var keysDropped = 0
+    /** Whose keys went; null is everybody's. */
+    private val keysDropped = mutableListOf<String?>()
     private val floorKept = mutableListOf<Boolean>()
 
     private fun keeper() = SessionKeeper(
@@ -72,7 +73,7 @@ class SessionKeeperTest {
         data = localData(
             any = { data != null },
             wipeAll = { if (wipeFails) error("busy") else { data = null; wiped += "all" } },
-            dropKeys = { if (wipeFails) error("busy") else keysDropped++ },
+            dropKeys = { if (wipeFails) error("busy") else keysDropped += it },
             onWipe = { floorKept += it },
         ) { store -> if (wipeFails) error("busy") else { data = null; wiped += store } },
         logout = { token -> logout(token).also { ok -> if (ok) loggedOut += token } },
@@ -165,21 +166,21 @@ class SessionKeeperTest {
         val session = session()
         // A start without a session looks for leftovers.
         keeper.load()
-        assertEquals(1, keysDropped)
-        keysDropped = 0
+        assertEquals(listOf(null), keysDropped)
+        keysDropped.clear()
         keeper.signedIn(session)
-        assertEquals(0, keysDropped)
+        assertEquals(emptyList<String?>(), keysDropped)
         keeper.undo(session)
-        assertEquals(1, keysDropped)
+        assertEquals(listOf<String?>(session.storeId), keysDropped, "another account's keys went too")
         assertEquals("synced", data)
         // Left by a sign-in that was cut short.
         keeper = keeper()
         keeper.load()
-        assertEquals(2, keysDropped)
+        assertEquals(listOf(session.storeId, null), keysDropped)
         keeper.signedIn(session("t2"))
         keeper = keeper()
         keeper.load()
-        assertEquals(2, keysDropped)
+        assertEquals(listOf(session.storeId, null), keysDropped)
     }
 
     @Test
@@ -1249,18 +1250,22 @@ class SessionKeeperTest {
         assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
         assertNull(data)
 
-        hanging { assertFalse(keeper.removeAll()) }
+        hanging {
+            assertFalse(keeper.removeAll())
+            assertEquals(SessionState.SignedOut(revoked = true, leftovers = true), keeper.state.value, "not offered again")
+        }
         assertTrue(keeper.removeAll())
         assertNull(data)
+        assertEquals(SessionState.SignedOut(revoked = true), keeper.state.value)
     }
 
     @Test
     fun `an ending drops every sign-in's keys only when it can't tell whose they are`() {
         keeper.load()
-        keysDropped = 0
+        keysDropped.clear()
         keeper.signedIn(session())
         keeper.signOut()
-        assertEquals(0, keysDropped)
+        assertEquals(emptyList<String?>(), keysDropped)
         assertNull(data)
         sessionFile.readFails = true
         account.text = null
@@ -1268,7 +1273,7 @@ class SessionKeeperTest {
         keeper = keeper()
         assertEquals(SessionState.Unreadable, keeper.load())
         assertEquals(SignOut.DONE, keeper.signOut())
-        assertEquals(1, keysDropped)
+        assertEquals(listOf(null), keysDropped)
     }
 
     @Test

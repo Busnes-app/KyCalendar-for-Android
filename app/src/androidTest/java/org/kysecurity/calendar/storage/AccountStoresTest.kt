@@ -81,7 +81,10 @@ class AccountStoresTest {
     fun droppingTheKeysLeavesEveryFloor() {
         keep("aa")
         keep("bb")
-        stores.dropCalendarKeys()
+        stores.dropCalendarKeys("aa")
+        assertEquals(emptyList<String>(), aliases("calendar_keys.aa"))
+        assertEquals("another account's keys went", 1, aliases("calendar_keys.bb").size)
+        stores.dropCalendarKeys(null)
         assertEquals(emptyList<String>(), aliases("calendar_keys"))
         for (id in listOf("aa", "bb")) assertEquals("floor $id", String(stores.calendarKeys(id).floor()))
     }
@@ -161,7 +164,7 @@ class AccountStoresTest {
             "https://calendar.example", sessionFile, mark("test_ending"), mark("test_account"), mark("test_paused"), mark("test_removed"),
             data = object : LocalData {
                 override fun wipe(storeId: String, keepFloor: Boolean) = stores.delete(storeId, keepFloor)
-                override fun dropKeys() = stores.dropCalendarKeys()
+                override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
                 override fun any() = stores.any()
                 override fun wipeAll() = stores.deleteAll()
             },

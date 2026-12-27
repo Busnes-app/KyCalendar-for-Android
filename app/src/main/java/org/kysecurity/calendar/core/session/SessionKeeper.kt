@@ -46,10 +46,10 @@ interface LocalData {
     fun wipe(storeId: String, keepFloor: Boolean)
 
     /**
-     * Deletes the calendar keys of every sign-in, and nothing else. For when no session is stored, or
-     * the one that ends doesn't say whose it is.
+     * Deletes the calendar keys of the account [storeId], and nothing else. Null means every account's:
+     * for when no session is stored, or the one that ends doesn't say whose it is.
      */
-    fun dropKeys()
+    fun dropKeys(storeId: String?)
 
     /** Whether any account's data is here. */
     fun any(): Boolean
@@ -269,7 +269,7 @@ class SessionKeeper(
                 stored = found
                 ending = false
                 // Left by a sign-in that was cut short: they open nothing.
-                if (found == null) runCatching { data.dropKeys() }
+                if (found == null) runCatching { data.dropKeys(null) }
                 if (found == null) mutableState.value = SessionState.SignedOut(revoked = removedMark.read() != null, leftovers = data.any()) else refresh()
             }
         }
@@ -518,7 +518,7 @@ class SessionKeeper(
         val settled = generation.settled()
         val gone = runCatching { data.wipeAll() }.isSuccess && settled
         if (gone) runCatching { account.clear() }
-        mutableState.value = signedOut.copy(leftovers = data.any())
+        mutableState.value = signedOut.copy(leftovers = !settled || data.any()) // The late write may still leave something.
         gone
     }
 
@@ -543,7 +543,7 @@ class SessionKeeper(
             val settled = generation.settled()
             // Only the person's own ending lets go of what the phone knows about the account.
             ended.storeId?.let { data.wipe(it, keepFloor = ended.server == EndingMark.Server.REVOKED) }
-            if (ended.storeId == null) data.dropKeys()
+            if (ended.storeId == null) data.dropKeys(saved?.session?.storeId)
             check(settled) { "a write from before the ending is still under way" }
             sessionFile.delete()
             pausedMark.clear()

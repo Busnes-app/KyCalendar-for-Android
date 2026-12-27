@@ -47,7 +47,7 @@ class AccountUnlock(
         val served = Served.account(session.orgId, session.userId, slot, chains::getValue)
         val own = server.calendars().value().filter { it.own }
         val wraps = server.wraps().value()
-        val snapshots = own.filter { Served.isWrapped(it, wraps) }.map { Served.calendar(it, wraps, server.whole(ChainKind.CALENDAR, it.id), server.whole(ChainKind.GRANT, it.id)) }
+        val snapshots = own.map { Served.calendar(it, wraps, server.whole(ChainKind.CALENDAR, it.id), server.whole(ChainKind.GRANT, it.id)) }
 
         val payload = KeyringProtocol.openSlotSeed(appKey, session.orgId, session.subject, slot.wrapped)
         val account = try {
@@ -57,7 +57,8 @@ class AccountUnlock(
         } finally {
             payload.fill(0)
         }
-        // One that doesn't open is left out here; the list then says what is wrong with it.
+        // One that doesn't open, without a wrap for one, is left out here; the list then says what is wrong
+        // with it. The core still remembers its records, so that it can't come back as it was before them.
         for (snapshot in snapshots) try {
             account.openCalendar(snapshot)
         } catch (_: CoreRefused) {

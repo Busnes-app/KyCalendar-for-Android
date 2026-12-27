@@ -266,7 +266,7 @@ interface CalendarDao {
         ObjectRow::class, QuarantineRow::class, OutboxRow::class, SyncStateRow::class,
         CalendarRow::class, ChainRow::class, WrapRow::class,
     ],
-    // No migration from 1 or 2: no release had them, and one could leave readable text in free pages.
+    // No migration from 1, 2 or 3: no release had them, and one could leave readable text in free pages.
     version = 4,
     exportSchema = true,
 )

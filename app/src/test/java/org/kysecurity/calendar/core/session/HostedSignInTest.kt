@@ -72,9 +72,9 @@ class MemoryMark(var text: String? = null) : DurableMark {
 }
 
 /** Data that [wipe] deletes for one account; whether any is left is up to [any]. */
-fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, dropKeys: () -> Unit = {}, onWipe: (Boolean) -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
+fun localData(any: () -> Boolean = { false }, wipeAll: () -> Unit = {}, dropKeys: (String?) -> Unit = {}, onWipe: (Boolean) -> Unit = {}, wipe: (String) -> Unit) = object : LocalData {
     override fun wipe(storeId: String, keepFloor: Boolean) { onWipe(keepFloor); wipe(storeId) }
-    override fun dropKeys() = dropKeys()
+    override fun dropKeys(storeId: String?) = dropKeys(storeId)
     override fun any() = any()
     override fun wipeAll() = wipeAll()
 }

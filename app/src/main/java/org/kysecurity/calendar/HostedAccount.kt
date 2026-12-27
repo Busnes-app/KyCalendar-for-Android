@@ -78,7 +78,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
                 opener.close()
                 openSync.whileClosed { stores.delete(storeId, keepFloor) }
             }
-            override fun dropKeys() = stores.dropCalendarKeys()
+            override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
             override fun any() = stores.any()
             override fun wipeAll() {
                 opener.close()

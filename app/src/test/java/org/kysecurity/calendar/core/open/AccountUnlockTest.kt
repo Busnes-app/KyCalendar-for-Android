@@ -91,6 +91,19 @@ class AccountUnlockTest {
     }
 
     @Test
+    fun `the core also sees the records of a calendar without a wrap`() {
+        api.wrapList = ApiResult.Ok(emptyList())
+        api.chains[ChainKind.CALENDAR to "cal"] = listOf(ChainRecord(1, byteArrayOf(9)))
+        core.refused["cal"] = Refusal.FAILED
+        signIn()
+        val seen = core.asked.single()
+        assertEquals("cal", seen.getString("ID"))
+        assertEquals("", seen.getString("WrapRecord"))
+        assertEquals("CQ==", seen.getJSONArray("Chain").getString(0))
+        assertEquals("keys of []", String(accounts.of(store).open("s1")!!.secret))
+    }
+
+    @Test
     fun `each answer of the server has its reason`() {
         val slot = api.keyringSlot
         for ((answer, reason) in listOf(
