@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.session
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
@@ -180,12 +181,14 @@ class SessionKeeper(
     fun isCheckDue(): Boolean = mutableState.value == SessionState.Active && saved?.confirmedWithin(CONFIRM_EVERY_MS, clock()) == false
 
     /**
-     * Returns once no check is due any more, or after [limitMs]. Only an answer that settles it ends
-     * the wait early: the account is confirmed, paused or gone. Asks nothing itself.
+     * Returns once no check is due any more, or [limitMs] after the session was loaded: before that nothing
+     * can be asked. Only an answer that settles it ends the wait early: the account is confirmed, paused or
+     * gone. Asks nothing itself.
      */
     suspend fun awaitCheck(limitMs: Long = COVER_LIMIT_MS) {
+        mutableState.first { it != SessionState.Loading }
         withTimeoutOrNull(limitMs) {
-            while (mutableState.value == SessionState.Loading || isCheckDue()) delay(COVER_POLL_MS)
+            while (isCheckDue()) delay(COVER_POLL_MS)
         }
     }
 

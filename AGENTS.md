@@ -133,9 +133,9 @@ calendar provider.
     phone may have restarted. A session file without the end's time (older versions) gets the time of its
     first load. The ended session is looked up once; its token goes with both questions and only it is ended.
   - A return to the app on a confirmation older than 15 minutes covers the hosted screen for up to
-    3 seconds (`isCheckDue`, `awaitCheck`). Only an answer lifts it sooner: confirmed, paused or gone.
+    3 seconds, counted once the session is loaded (`isCheckDue`, `awaitCheck`). Only an answer lifts it sooner: confirmed, paused or gone.
   - `hosted_removed` (`MarkFile`) remembers that a confirmed revocation deleted the account, so the
-    sign-in screen says why after a restart too. The next sign-in clears it.
+    sign-in screen says why after a restart too. The next sign-in clears it, and so does its sign-out.
   - Sign-out first sets a mark that needs no Keystore (`MarkFile`), naming the account's store and this
     one sign-in (`EndingMark`), and what the server knew, so an ending finished after a restart says
     the same as one finished at once. If the mark can't be set, the sign-out hasn't started, nothing
@@ -276,7 +276,7 @@ calendar provider.
   cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
   is never sent. Plain loopback HTTP exists only in unit tests.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
-  hourly network-constrained WorkManager job, an expedited job per wake (`syncNow`), and a 60 s loop
+  hourly network-constrained WorkManager job (`UpdatedReceiver` schedules it after an app update too), an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
   enrollment exists. The Application provides the runner (`SyncHost`). None while
   signed in means that the store doesn't open: the session alone is checked (`SyncHost.checkSession`),

@@ -125,6 +125,11 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         keeper.load()
     }
 
+    /** After an update nobody has opened yet: the hourly check goes on, or starts, while an account is here. */
+    fun keepChecks() {
+        if (SyncScheduling.isKept(keeper.load())) SyncScheduling.schedule(context)
+    }
+
     /** Finishes a sign-in whose callback has arrived; true when there was one. */
     fun resumeSignIn(): Boolean = signIn.resume()
 

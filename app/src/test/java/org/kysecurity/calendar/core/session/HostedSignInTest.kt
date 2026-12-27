@@ -63,7 +63,9 @@ class MemoryMark(var text: String? = null) : DurableMark {
         if (setFails) error("disk full")
         this.text = text
     }
+    var clearFails = false
     override fun clear() {
+        if (clearFails) error("busy")
         text = null
     }
 }

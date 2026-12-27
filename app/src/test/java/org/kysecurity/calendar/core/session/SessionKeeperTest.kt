@@ -448,6 +448,33 @@ class SessionKeeperTest {
     }
 
     @Test
+    fun `a reason that couldn't be cleared at the next sign-in goes with its sign-out`() {
+        keeper.signedIn(session())
+        both(revoked)
+        api().calendars()
+        removedMark.clearFails = true
+        keeper.signedIn(session("t2"))
+        removedMark.clearFails = false
+        keeper.signOut()
+        keeper = keeper()
+        assertEquals(SessionState.SignedOut(), keeper.load())
+    }
+
+    @Test
+    fun `the limit of the wait starts once the session is loaded`() = runBlocking<Unit> {
+        keeper.signedIn(session())
+        pass(SessionKeeper.CONFIRM_EVERY_MS + 1)
+        keeper = keeper()
+        val waits = launch(Dispatchers.IO) { keeper.awaitCheck(limitMs = 1_000) }
+        delay(1_500)
+        assertTrue(waits.isActive, "it ended before the session was loaded")
+        keeper.load()
+        delay(300)
+        assertTrue(waits.isActive, "the time before the load was counted")
+        withTimeout(20_000) { waits.join() }
+    }
+
+    @Test
     fun `a removal doesn't wait for its reason to be kept`() {
         keeper.signedIn(session())
         removedMark.setFails = true
