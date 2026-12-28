@@ -178,6 +178,15 @@ class SessionKeeper(
     /** The sign-in whose calendars may be shown, or null: also while access is paused. */
     fun shown(): SignedIn? = synchronized(lock) { saved?.takeIf { mutableState.value == SessionState.Active }?.let { SignedIn(it.session, it.id) } }
 
+    /**
+     * The store ID of the account whose reminders may ring, or null. A phone that was offline for long or
+     * restarted still reminds: only what the server ended, refused or suspended, and a sign-out, stop it.
+     */
+    fun reminding(): String? = synchronized(lock) {
+        load()
+        saved?.takeIf { !it.expired && !it.refused && (state.value == SessionState.Active || state.value is SessionState.Paused) }?.session?.storeId
+    }
+
     /** The session the server ended, while it is still asked about ([askAfterEnd]). */
     fun ended(): HostedSession? = saved?.takeIf { !ending && it.endedWithin(ASK_AFTER_END_MS, clock()) }?.session
 

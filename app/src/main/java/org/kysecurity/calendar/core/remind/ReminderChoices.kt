@@ -1,0 +1,70 @@
+package org.kysecurity.calendar.core.remind
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.kysecurity.calendar.core.sync.objects
+import org.kysecurity.calendar.core.sync.strictLong
+import org.kysecurity.calendar.core.sync.strictString
+import org.kysecurity.calendar.core.view.EventId
+
+/**
+ * What one account's reminders need and the person chose, on this phone only. Kept readable while the
+ * phone is locked, so nothing else belongs in here: no title, no other person's address.
+ */
+data class ReminderChoices(
+    /** The account's own address, to leave out what it declined; null when it isn't known. */
+    val address: String? = null,
+    /** The person has answered the explaining screen. Nothing rings before. */
+    val answered: Boolean = false,
+    /** Minutes before the start, for every event without its own choice; null for off. */
+    val lead: Int? = DEFAULT_LEAD,
+    /** An event's own choice, null for off. A repeating event has one for the whole series. */
+    val events: Map<EventId, Int?> = emptyMap(),
+    /** Epoch milliseconds: what was due up to here has rung or was passed over, and doesn't ring again. */
+    val handled: Long = 0,
+) {
+    init {
+        require((events.values + lead).all { it == null || it in LEADS })
+    }
+
+    fun leadOf(event: EventId): Int? = if (event in events) events[event] else lead
+
+    /** Whether anything could ring at all. */
+    val on: Boolean get() = answered && (lead != null || events.values.any { it != null })
+
+    fun encode(): ByteArray = JSONObject()
+        .put("v", VERSION)
+        .put("address", address.orEmpty())
+        .put("answered", answered)
+        .put("lead", lead ?: OFF)
+        .put("events", JSONArray(events.map { (e, lead) -> JSONObject().put("calendar", e.calendar).put("name", e.name).put("lead", lead ?: OFF) }))
+        .put("handled", handled)
+        .toString().toByteArray()
+
+    companion object {
+        val LEADS = listOf(0, 5, 10, 15, 30, 60)
+        const val DEFAULT_LEAD = 10
+        private const val VERSION = 1L
+        private const val OFF = -1
+
+        /** Throws on anything [encode] doesn't write. */
+        fun decode(bytes: ByteArray): ReminderChoices {
+            val o = JSONObject(String(bytes, Charsets.UTF_8))
+            if (o.strictLong("v") != VERSION) throw JSONException("unknown version")
+            return ReminderChoices(
+                address = o.strictString("address").ifEmpty { null },
+                answered = o.get("answered") as? Boolean ?: throw JSONException("answered is not a boolean"),
+                lead = o.lead(),
+                events = o.objects("events").associate { EventId(it.strictString("calendar"), it.strictString("name")) to it.lead() },
+                handled = o.strictLong("handled"),
+            )
+        }
+
+        private fun JSONObject.lead(): Int? {
+            val lead = strictLong("lead")
+            if (lead == OFF.toLong()) return null
+            return LEADS.firstOrNull { it.toLong() == lead } ?: throw JSONException("unknown lead")
+        }
+    }
+}

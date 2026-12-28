@@ -10,6 +10,9 @@ import java.time.format.FormatStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
+/** One stored event by the names the server gave it. A repeating event is one. */
+data class EventId(val calendar: String, val name: String)
+
 /**
  * One occurrence ready to lay out: an instance already expanded by the Go core (design §3.1), or
  * a demo event. Views never read a Calendar format.
@@ -22,6 +25,8 @@ data class Occurrence(
     val time: When,
     /** Of an opened event; null in the demo. */
     val details: EventDetails? = null,
+    /** The stored event it comes from; null for a demo event. */
+    val event: EventId? = null,
 ) {
     sealed interface When
 

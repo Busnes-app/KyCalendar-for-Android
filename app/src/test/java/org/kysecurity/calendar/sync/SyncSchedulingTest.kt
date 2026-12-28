@@ -90,6 +90,7 @@ class SyncSchedulingTest {
 
     private var askedAfterEnd = 0
     private var checked = 0
+    private var replanned = 0
 
     private fun host(signedIn: Boolean = true, removed: Boolean = false, open: () -> SyncRunner?) = object : SyncHost {
         override fun syncRunner() = open()
@@ -99,6 +100,23 @@ class SyncSchedulingTest {
         }
         override fun askAfterEnd() {
             askedAfterEnd++
+        }
+        override fun replanReminders() {
+            replanned++
+        }
+    }
+
+    @Test
+    fun remindersAreWorkedOutAgainAfterEveryPass() = runBlocking {
+        val failing = object : SyncApi by FakeApi() {
+            override fun calendars(): ApiResult<List<ServerCalendar>> = throw IllegalStateException("store failure")
+        }
+        val out = FakeApi().apply { calendarList = ApiResult.Failed(401, "session_expired") }
+        val hosts = listOf(host { runner(FakeApi()) }, host { runner(out) }, host { runner(failing) }, host { null }, host(signedIn = false) { null })
+        for ((i, host) in hosts.withIndex()) {
+            replanned = 0
+            runCatching { withTimeout(200) { SyncScheduling.foregroundLoop(host, intervalMs = 60_000) } }
+            assertTrue(replanned > 0, "host $i")
         }
     }
 

@@ -26,12 +26,13 @@ import org.kysecurity.calendar.R
 
 /**
  * The signed-in account: every notice about its calendars in full, its safety number while they are
- * open, and Sign out. [onDeleteAccount] opens the page where the account is deleted; null when there is none.
+ * open, its [reminders] and Sign out. [onDeleteAccount] opens the page where the account is deleted; null when there is none.
  */
 @Composable
 fun AccountScreen(
     notices: List<String> = emptyList(),
     safetyNumber: String? = null,
+    reminders: @Composable () -> Unit = {},
     onBack: () -> Unit = {},
     onDeleteAccount: (() -> Unit)? = null,
     onSignOut: () -> Unit,
@@ -62,6 +63,7 @@ fun AccountScreen(
                 )
                 Note(R.string.safety_number_note)
             }
+            reminders()
             Button(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.action_back))
             }

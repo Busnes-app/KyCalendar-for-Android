@@ -1,6 +1,7 @@
 package org.kysecurity.calendar
 
 import android.app.Application
+import androidx.annotation.VisibleForTesting
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
@@ -36,4 +37,10 @@ class CalendarApp : Application(), SyncHost {
     override fun askAfterEnd() {
         hosted?.askAfterEnd()
     }
+    override fun replanReminders() = tickReminders()
+
+    /** Replaced only by the device test: no build with a hosted account runs there. */
+    @VisibleForTesting
+    @Volatile
+    internal var tickReminders: () -> Unit = { hosted?.reminders?.tick() }
 }

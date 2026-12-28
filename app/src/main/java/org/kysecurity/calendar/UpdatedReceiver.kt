@@ -15,6 +15,7 @@ class UpdatedReceiver : BroadcastReceiver() {
         thread {
             try {
                 hosted.keepChecks()
+                hosted.reminders.tick() // an update takes the alarm away
             } finally {
                 update?.finish()
             }

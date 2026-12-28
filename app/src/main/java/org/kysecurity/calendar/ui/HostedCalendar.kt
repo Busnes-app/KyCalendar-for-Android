@@ -56,6 +56,8 @@ private class Read(val from: State.Open, val month: YearMonth, val occurrences: 
  * the main thread, or answers null when it can't.
  *
  * Events are in memory only, and shown only while the opening they were read from lasts.
+ *
+ * Whoever turns [reminders] on sees first what they do, and only then Android's question.
  */
 @Composable
 fun HostedCalendar(
@@ -64,6 +66,7 @@ fun HostedCalendar(
     unopenable: Boolean,
     today: LocalDate,
     zone: ZoneId,
+    reminders: ReminderControls,
     load: suspend (open: State.Open, from: LocalDate, days: Int) -> List<Occurrence>?,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
@@ -89,11 +92,37 @@ fun HostedCalendar(
     val shown = current?.occurrences.orEmpty().takeUnless { covered }.orEmpty()
     val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null)
 
+    // What to do once the explaining screen was agreed to.
+    var turningOn by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun turnOn(choose: () -> Unit) = if (reminders.allowed) choose() else turningOn = choose
+    val choices = reminders.choices
+    val first = open != null && !covered && choices?.answered == false
+    if (first || turningOn != null) {
+        val notNow = {
+            if (first) reminders.onAnswer(false)
+            turningOn = null
+        }
+        BackHandler(onBack = notNow)
+        ReminderExplanation(
+            onContinue = {
+                turningOn?.invoke() ?: reminders.onAnswer(true)
+                turningOn = null
+                if (!reminders.allowed) reminders.onAskAndroid()
+            },
+            onNotNow = notNow,
+        )
+        return
+    }
     if (account) {
         BackHandler { account = false }
         AccountScreen(
             notices = notices.map { it.text },
             safetyNumber = open?.safetyNumber?.takeUnless { covered },
+            reminders = {
+                if (choices != null) {
+                    ReminderSetting(reminders, choices) { if (it == null) reminders.onLead(null) else turnOn { reminders.onLead(it) } }
+                }
+            },
             onBack = { account = false },
             onDeleteAccount = onDeleteAccount,
             onSignOut = onSignOut,
@@ -112,7 +141,19 @@ fun HostedCalendar(
         )
     }
     // Looked up again each time: what is no longer in sight closes its details too.
-    shown.firstOrNull { it.key == selected }?.let { EventDetailsDialog(it, zone) { selected = null } }
+    shown.firstOrNull { it.key == selected }?.let {
+        EventDetailsDialog(
+            it, zone,
+            reminder = {
+                val event = it.event
+                if (event != null && choices != null) {
+                    EventReminder(event, it.allDay, reminders, choices) { lead ->
+                        if (lead == null) reminders.onEvent(event, null) else turnOn { reminders.onEvent(event, lead) }
+                    }
+                }
+            },
+        ) { selected = null }
+    }
 }
 
 /** Something to tell the person; [signIn]: signing in again mends it. */
@@ -172,7 +213,7 @@ private const val NOTICE_LINES = 5
 
 /** One event, to read. Its texts are plain text: nothing in them is a link. */
 @Composable
-private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, onClose: () -> Unit) {
+private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, reminder: @Composable () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val details = o.details
     AlertDialog(
@@ -184,6 +225,7 @@ private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, onClose: () -> Unit)
                 if (details?.cancelled == true) Text(stringResource(R.string.event_cancelled), color = MaterialTheme.colorScheme.error)
                 Text(remember(o.time, zone) { whenText(context, o.time, zone) })
                 Text(stringResource(R.string.event_calendar, o.calendar))
+                reminder()
                 details?.location?.ifBlank { null }?.let { Labelled(R.string.event_location, it) }
                 details?.notes?.ifBlank { null }?.let { Labelled(R.string.event_notes, it) }
                 details?.origin?.let { originTexts(it) }?.forEach {

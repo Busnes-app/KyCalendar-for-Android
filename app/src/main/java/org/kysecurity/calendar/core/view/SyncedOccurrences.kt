@@ -12,10 +12,11 @@ import java.time.ZoneId
 /**
  * Expands one readable skeleton over `[from, to)` for a viewer in [zone] and returns the Go core's
  * JSON occurrences (`clientcore.Occurrence`). The app implements it with the Go core AAR
- * (`Mobile.expandSkeleton`); Kotlin never reads the Calendar format (design §3.1).
+ * (`Mobile.expandSkeleton`); Kotlin never reads the Calendar format (design §3.1). Only with the viewer's
+ * own address as [self] does an occurrence say that they declined it; empty when it isn't needed.
  */
 fun interface SkeletonExpander {
-    fun expand(skeleton: ByteArray, from: Instant, to: Instant, zone: ZoneId): String
+    fun expand(skeleton: ByteArray, from: Instant, to: Instant, zone: ZoneId, self: String): String
 }
 
 /** A calendar the views show, by its server ID and the name its label speaks (design §10). */
@@ -41,10 +42,10 @@ class SyncedOccurrences(private val store: LocalStore, private val expander: Ske
                 // One object the core can't expand or open, or that reads as something malformed, is
                 // left out on its own; it never hides the rest of the calendar.
                 runCatching {
-                    val expanded = expander.expand(obj.skeleton.toByteArray(Charsets.UTF_8), start, end, zone)
+                    val expanded = expander.expand(obj.skeleton.toByteArray(Charsets.UTF_8), start, end, zone, self = "")
                     // Opened only when something of it is in the window.
                     val view by lazy(LazyThreadSafetyMode.NONE) { read(obj) }
-                    OccurrenceJson.parse(expanded, keyPrefix = "${cal.id}/${obj.name}", calendar = cal.name) { recurrenceId ->
+                    OccurrenceJson.parse(expanded, EventId(cal.id, obj.name), calendar = cal.name) { recurrenceId ->
                         view?.at(recurrenceId)?.let { (title, details) -> title.ifBlank { untitled } to details }
                     }
                 }.getOrDefault(emptyList())
@@ -60,7 +61,7 @@ class SyncedOccurrences(private val store: LocalStore, private val expander: Ske
 /** Reads the Go core's occurrence JSON at the boundary: every field has its exact type. */
 object OccurrenceJson {
     /** [text] gives an occurrence its title and details by its recurrence ID, empty for none; null leaves it out. */
-    fun parse(json: String, keyPrefix: String, calendar: String, text: (recurrenceId: String) -> Pair<String, EventDetails?>?): List<Occurrence> {
+    fun parse(json: String, event: EventId, calendar: String, text: (recurrenceId: String) -> Pair<String, EventDetails?>?): List<Occurrence> {
         val arr = JSONArray(json)
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
@@ -70,7 +71,7 @@ object OccurrenceJson {
             } else {
                 Occurrence.Timed(Instant.ofEpochMilli(o.long("start_ms")), Instant.ofEpochMilli(o.long("end_ms")))
             }
-            text(rid)?.let { (title, details) -> Occurrence("$keyPrefix/${o.string("uid")}/$rid", title, calendar, time, details) }
+            text(rid)?.let { (title, details) -> Occurrence("${event.calendar}/${event.name}/${o.string("uid")}/$rid", title, calendar, time, details, event) }
         }
     }
 

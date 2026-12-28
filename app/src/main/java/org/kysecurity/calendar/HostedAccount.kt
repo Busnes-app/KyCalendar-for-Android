@@ -12,6 +12,7 @@ import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.open.AccountUnlock
 import org.kysecurity.calendar.core.open.CalendarOpener
 import org.kysecurity.calendar.core.open.PhoneLock
+import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.session.AuthApi
 import org.kysecurity.calendar.core.session.HostedSignIn
 import org.kysecurity.calendar.core.session.LocalData
@@ -31,6 +32,7 @@ import org.kysecurity.calendar.core.view.CalendarRef
 import org.kysecurity.calendar.core.view.Occurrence
 import org.kysecurity.calendar.core.view.SyncedOccurrences
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
+import org.kysecurity.calendar.remind.ReminderNotifications
 import org.kysecurity.calendar.storage.AccountStores
 import org.kysecurity.calendar.storage.CalendarDatabase
 import org.kysecurity.calendar.storage.KeystoreSealedFile
@@ -66,7 +68,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** Held while calendar keys are stored or opened. Taken before the keeper's lock, never inside it. */
     private val opening = Any()
 
-    val keeper = SessionKeeper(
+    val keeper: SessionKeeper = SessionKeeper(
         origin = origin,
         sessionFile = KeystoreSealedFile(context, "hosted_session"),
         endingMark = MarkFile(File(context.noBackupFilesDir, "hosted_ending")),
@@ -76,12 +78,15 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         data = object : LocalData {
             override fun wipe(storeId: String, keepFloor: Boolean) {
                 opener.close()
+                // Another account may be signed in by now: these are then its reminders.
+                if (keeper.current()?.storeId.let { it == null || it == storeId }) reminders.clear()
                 openSync.whileClosed { stores.delete(storeId, keepFloor) }
             }
             override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
             override fun any() = stores.any()
             override fun wipeAll() {
                 opener.close()
+                reminders.clear()
                 openSync.whileClosed { stores.deleteAll() }
             }
         },
@@ -108,6 +113,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
                 GoCalendarCore, phone, stores::calendarKeys,
                 api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, { _, _ -> null }) },
                 opening = opening,
+                signedIn = reminders::signedInAs,
             ),
             describe = { context.getString(message(it)) },
         )
@@ -149,6 +155,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys), store, db::close)
     }
 
+    /** What Android lets the reminders do. */
+    val notifications = ReminderNotifications(context)
+
+    val reminders: Reminders = Reminders(
+        keeper::reminding, keeper.generation, stores::reminders, openSync::store, GoCoreExpander, notifications,
+        clock = System::currentTimeMillis, zone = ZoneId::systemDefault,
+    )
+
     /** The calendars on screen: open only between its `open` and `close`. */
     val opener: CalendarOpener = CalendarOpener(
         GoCalendarCore, phone, stores::calendarKeys, keeper::shown, keeper.generation, opening, store = openSync::store,
@@ -166,9 +180,10 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         null
     }
 
-    /** At start: reads the session, or finishes a sign-out that was cut short. */
+    /** At start: reads the session, or finishes a sign-out that was cut short, and looks at the reminders. */
     fun start() {
         keeper.load()
+        reminders.tick()
     }
 
     /** After an update nobody has opened yet: the hourly check goes on, or starts, while an account is here. */
