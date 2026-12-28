@@ -116,7 +116,5 @@ for mode in light dark; do
   shot 04-day "Lunch with Sam"
   tap "Agenda"
   shot 05-agenda "Design review"
-  tap "Design review"
-  shot 06-event "Design review"
 done
 ls -1 "$out"
