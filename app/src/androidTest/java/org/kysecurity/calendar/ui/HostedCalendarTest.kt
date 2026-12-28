@@ -43,6 +43,7 @@ class HostedCalendarTest {
     )
     private var state by mutableStateOf<State>(State.Closed)
     private var covered by mutableStateOf(false)
+    private var behind by mutableStateOf(false)
     /** Most tests are about something else: the person has answered, and Android allows it. */
     private var choices by mutableStateOf<ReminderChoices?>(ReminderChoices(ME, answered = true))
     private var problem by mutableStateOf<Reminders.Problem?>(null)
@@ -74,7 +75,7 @@ class HostedCalendarTest {
     private fun show(load: suspend (State.Open) -> List<Occurrence>? = { listOf(event) }) = compose.setContent {
         CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
             HostedCalendar(
-                state, covered, unopenable = false, today, ZoneOffset.UTC,
+                state, covered, unopenable = false, behind, today, ZoneOffset.UTC,
                 reminders = ReminderControls(
                     choices, problem, allowed, exact = true,
                     onAnswer = { on ->
@@ -112,6 +113,22 @@ class HostedCalendarTest {
         details.assertDoesNotExist()
         compose.onNodeWithText("Bring the card").assertDoesNotExist()
         compose.onNodeWithTag("notice").assertTextContains(text(R.string.calendars_phone_locked))
+    }
+
+    @Test
+    fun aSyncThatDidNotGetEverythingIsSaidBesideTheEvents() {
+        state = opened()
+        show()
+        agenda()
+        compose.onNodeWithTag("notice").assertDoesNotExist()
+        behind = true
+        compose.onNodeWithTag("notice").assertTextContains(text(R.string.calendars_behind))
+        row.assertExists()
+        covered = true
+        compose.onNodeWithTag("notice").assertTextContains(text(R.string.calendars_checking))
+        covered = false
+        behind = false
+        compose.onNodeWithTag("notice").assertDoesNotExist()
     }
 
     @Test

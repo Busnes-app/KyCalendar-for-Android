@@ -261,8 +261,11 @@ class HttpSyncApi(
         private val ACCOUNT = listOf("accounts", "me")
         private val JSON = "application/json".toMediaType()
 
-        /** A strong or weak entity tag of visible ASCII (RFC 9110 §8.8.3), safe to send back in If-Match. */
-        private val ETAG = Regex("""(W/)?"[\x21\x23-\x7E]*"""")
+        /**
+         * An object's version, as the server writes it: a SHA-256 in lower-case hex, without the quotation
+         * marks of an HTTP entity tag. The server compares `If-Match` as text, so it goes back as it came.
+         */
+        private val ETAG = Regex("[0-9a-f]{64}")
 
         /** A path segment the server may name: never empty, `.`, `..` or containing `/`. */
         fun isName(s: String): Boolean = s.isNotEmpty() && s != "." && s != ".." && '/' !in s
@@ -272,7 +275,7 @@ class HttpSyncApi(
         }
 
         private fun JSONObject.etag(): String =
-            strictString("etag").takeIf { ETAG.matches(it) } ?: throw JSONException("etag is not an entity tag")
+            strictString("etag").takeIf { ETAG.matches(it) } ?: throw JSONException("etag is not a version of the server's")
 
         private fun JSONObject.sameName(requested: String): String =
             strictString("name").takeIf { it == requested } ?: throw JSONException("a different object")

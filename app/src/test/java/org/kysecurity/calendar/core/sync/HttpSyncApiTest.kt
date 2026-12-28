@@ -20,6 +20,14 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** The sync transport against a loopback server (plain HTTP is allowed only in tests). */
 class HttpSyncApiTest {
+    private companion object {
+        /** Versions as the server writes them (KyCalendar `objectETag`): a SHA-256 in hex, without quotation marks. */
+        val TAG1 = "3f".repeat(32)
+        val TAG2 = "a0".repeat(32)
+        val TAG3 = "07".repeat(32)
+        val TAG4 = "e9".repeat(32)
+    }
+
     private data class Seen(val method: String, val rawPath: String, val query: String?, val headers: Map<String, String?>, val body: String)
     private data class Reply(val status: Int, val body: String, val headers: Map<String, String> = emptyMap(), val chunked: Boolean = false)
 
@@ -99,12 +107,12 @@ class HttpSyncApiTest {
     fun `an object reads back with its sealed bytes`() {
         val sealed = byteArrayOf(1, 2, 3, -1)
         val (origin, _) = serve {
-            Reply(200, JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 7).put("uid", "u1").put("component", "VTODO")
+            Reply(200, JSONObject().put("name", "a.ics").put("etag", TAG1).put("parts_version", 7).put("uid", "u1").put("component", "VTODO")
                 .put("skeleton", "BEGIN:VCALENDAR").put("sealed", Base64.getEncoder().encodeToString(sealed))
                 .put("worker_keys", JSONArray("""[{"id":"w1","key_version":3,"wrapped":"AQI="}]""")).toString())
         }
         val obj = (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value
-        assertEquals("\"e1\"", obj.etag)
+        assertEquals(TAG1, obj.etag)
         assertEquals(7, obj.partsVersion)
         assertArrayEquals(sealed, obj.sealed)
         assertEquals("u1" to "VTODO", obj.uid to obj.component)
@@ -114,8 +122,26 @@ class HttpSyncApiTest {
     }
 
     @Test
+    fun `a first pass stores the event as the server serves it`() {
+        // The answers of KyCalendar 34d360e8 field by field, those the app doesn't read too.
+        val object1 = """{"name":"a.ics","uid":"u1","component":"VEVENT","etag":"$TAG1","parts_version":1,"skeleton":"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n","sealed":"AQI=","updated_at":"2026-12-28T18:55:00.123456Z"}"""
+        val (origin, _) = serve {
+            when (it.rawPath.substringAfter("/api/e2ee/v1/")) {
+                "calendars/cal_1/changes" -> Reply(200, """{"changes":[{"seq":1,"name":"a.ics","deleted":false}],"has_more":false,"sync_token":"t1"}""")
+                "calendars/cal_1/objects" -> Reply(200, """{"has_more":false,"names":["a.ics"]}""")
+                "calendars/cal_1/objects/a.ics" -> Reply(200, object1)
+                else -> Reply(404, """{"error":"Not found","code":"not_found"}""")
+            }
+        }
+        val store = MemoryStore()
+        val engine = SyncEngine(api(origin), store, { Verdict.KeyMissing }, { _, _ -> null }, { false })
+        assertTrue(engine.pull("cal_1"))
+        assertEquals(TAG1, store.get("cal_1", "a.ics")?.obj?.etag)
+    }
+
+    @Test
     fun `an object with a skeleton only comes without sealed bytes`() {
-        val (origin, _) = serve { Reply(200, """{"name":"a.ics","etag":"\"e1\"","parts_version":0,"uid":"u1","component":"VEVENT","skeleton":"S"}""") }
+        val (origin, _) = serve { Reply(200, """{"name":"a.ics","etag":"$TAG1","parts_version":0,"uid":"u1","component":"VEVENT","skeleton":"S"}""") }
         assertEquals(0, (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value.sealed.size)
     }
 
@@ -193,7 +219,7 @@ class HttpSyncApiTest {
 
     @Test
     fun `a create is conditional on absence and carries a proof over the decoded path`() {
-        val (origin, seen) = serve { Reply(201, """{"name":"my ev.ics","uid":"u","etag":"\"e2\"","parts_version":1}""") }
+        val (origin, seen) = serve { Reply(201, """{"name":"my ev.ics","uid":"u","etag":"$TAG2","parts_version":1}""") }
         val body = HttpSyncApi.putBody("BEGIN:VCALENDAR", byteArrayOf(9, 8))
         val obj = (api(origin).putObject("cal_1", "my ev.ics", null, body) as ApiResult.Ok).value
         val s = seen.single()
@@ -203,14 +229,14 @@ class HttpSyncApiTest {
         assertEquals("*", s.headers["If-None-Match"])
         assertNull(s.headers["If-Match"])
         assertEquals(String(body), s.body)
-        assertEquals(Written("\"e2\"", 1), obj)
+        assertEquals(Written(TAG2, 1), obj)
     }
 
     @Test
     fun `an update names the version it replaces`() {
-        val (origin, seen) = serve { Reply(200, """{"name":"a.ics","uid":"u","etag":"\"e3\"","parts_version":2}""") }
-        api(origin).putObject("cal_1", "a.ics", "\"e2\"", HttpSyncApi.putBody("S", byteArrayOf(1)))
-        assertEquals("\"e2\"", seen.single().headers["If-Match"])
+        val (origin, seen) = serve { Reply(200, """{"name":"a.ics","uid":"u","etag":"$TAG3","parts_version":2}""") }
+        api(origin).putObject("cal_1", "a.ics", TAG2, HttpSyncApi.putBody("S", byteArrayOf(1)))
+        assertEquals(TAG2, seen.single().headers["If-Match"])
         assertNull(seen.single().headers["If-None-Match"])
     }
 
@@ -219,7 +245,7 @@ class HttpSyncApiTest {
         val (origin, seen) = serve { Reply(204, "") }
         val body = HttpSyncApi.putBody("S", byteArrayOf(1))
         assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).putObject("cal_1", "a.ics", null, body))
-        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).deleteObject("cal_1", "a.ics", "\"e\""))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).deleteObject("cal_1", "a.ics", TAG1))
         assertEquals(ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT), api(origin, token = null).changes("cal_1", null))
         assertEquals(ApiResult.Failed(428, HttpSyncApi.PRECONDITION_REQUIRED), api(origin).deleteObject("cal_1", "a.ics", null))
         for (bad in listOf("not json", """{"skeleton":"S"}""", """{"skeleton":"S","sealed":"!!"}""")) {
@@ -231,10 +257,10 @@ class HttpSyncApiTest {
     @Test
     fun `a delete names its version and carries a proof`() {
         val (origin, seen) = serve { Reply(204, "") }
-        assertEquals(ApiResult.Ok(Unit), api(origin).deleteObject("cal_1", "a.ics", "\"e4\""))
+        assertEquals(ApiResult.Ok(Unit), api(origin).deleteObject("cal_1", "a.ics", TAG4))
         val s = seen.single()
         assertEquals("DELETE", s.method)
-        assertEquals("\"e4\"", s.headers["If-Match"])
+        assertEquals(TAG4, s.headers["If-Match"])
         assertEquals("proof", s.headers[HttpSyncApi.PROOF_HEADER])
     }
 
@@ -243,7 +269,7 @@ class HttpSyncApiTest {
         var reply = Reply(409, """{"error":"Reset in progress","code":"reset_in_progress"}""")
         val (origin, _) = serve { reply }
         val body = HttpSyncApi.putBody("S", byteArrayOf(1))
-        assertEquals(ApiResult.Failed(409, SyncEngine.RESET_IN_PROGRESS), api(origin).putObject("cal_1", "a.ics", "\"e\"", body))
+        assertEquals(ApiResult.Failed(409, SyncEngine.RESET_IN_PROGRESS), api(origin).putObject("cal_1", "a.ics", TAG1, body))
         reply = Reply(410, """{"error":"Sync token expired","code":"sync_token_expired"}""")
         assertEquals(ApiResult.Failed(410, "sync_token_expired"), api(origin).changes("cal_1", "old"))
         reply = Reply(502, "<html>bad gateway</html>")
@@ -258,7 +284,7 @@ class HttpSyncApiTest {
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null), page)
         }
         reply = Reply(202, "")
-        assertEquals(ApiResult.Failed(202, HttpSyncApi.BAD_RESPONSE), api(origin).deleteObject("cal_1", "a.ics", "\"e\""))
+        assertEquals(ApiResult.Failed(202, HttpSyncApi.BAD_RESPONSE), api(origin).deleteObject("cal_1", "a.ics", TAG1))
     }
 
     @Test
@@ -271,8 +297,8 @@ class HttpSyncApiTest {
     }
 
     @Test
-    fun `an object must be the one asked for, with a sendable ETag and exact types`() {
-        val good = JSONObject().put("name", "a.ics").put("etag", "\"e1\"").put("parts_version", 1)
+    fun `an object must be the one asked for, with a version of the server and exact types`() {
+        val good = JSONObject().put("name", "a.ics").put("etag", TAG1).put("parts_version", 1)
             .put("skeleton", "S").put("sealed", Base64.getEncoder().encodeToString(byteArrayOf(1))).put("uid", "u").put("component", "VEVENT")
         fun keys(json: String) = JSONObject(good.toString()).put("worker_keys", JSONArray(json))
         val key = """{"id":"w","key_version":0,"wrapped":"AQ=="}"""
@@ -281,9 +307,12 @@ class HttpSyncApiTest {
         assertTrue(api(origin).getObject("cal_1", "a.ics") is ApiResult.Ok)
         for (bad in listOf(
             JSONObject(good.toString()).put("name", "b.ics"), // another object (M1)
-            JSONObject(good.toString()).put("etag", "\"e\r\nX-Evil: 1\""), // not an entity tag (M2)
-            JSONObject(good.toString()).put("etag", "e1"),
-            JSONObject(good.toString()).put("etag", "\"é\""),
+            JSONObject(good.toString()).put("etag", "$TAG1\r\nX-Evil: 1"), // not a version (M2)
+            JSONObject(good.toString()).put("etag", "$TAG1\n"),
+            JSONObject(good.toString()).put("etag", "\"$TAG1\""), // the server never quotes it
+            JSONObject(good.toString()).put("etag", TAG1.uppercase()),
+            JSONObject(good.toString()).put("etag", TAG1.dropLast(1)),
+            JSONObject(good.toString()).put("etag", ""),
             JSONObject(good.toString()).put("parts_version", "1"), // a string, not a number (L1)
             JSONObject(good.toString()).put("parts_version", 1.5),
             JSONObject(good.toString()).put("skeleton", 7),
@@ -302,7 +331,7 @@ class HttpSyncApiTest {
             reply = Reply(200, bad.toString())
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).getObject("cal_1", "a.ics"), bad.toString())
         }
-        reply = Reply(201, """{"name":"other.ics","uid":"u","etag":"\"e2\"","parts_version":1}""")
+        reply = Reply(201, """{"name":"other.ics","uid":"u","etag":"$TAG2","parts_version":1}""")
         assertEquals(ApiResult.Failed(201, HttpSyncApi.BAD_RESPONSE), api(origin).putObject("cal_1", "a.ics", null, HttpSyncApi.putBody("S", byteArrayOf(1))))
     }
 

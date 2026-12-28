@@ -19,6 +19,8 @@ class SyncRunner(
     private val current: () -> Boolean = { true },
     /** Called before the keys are read; what it returns is called after them, with whether they are complete. */
     private val readingKeys: () -> (Boolean) -> Unit = { {} },
+    /** Hears after each pass whether it got everything, but not after one that was skipped or whose session ended. */
+    private val passed: (complete: Boolean) -> Unit = {},
 ) {
     enum class Outcome {
         /** Every calendar pulled, or another pass was already running. */
@@ -41,34 +43,41 @@ class SyncRunner(
         if (!current()) return Outcome.SignedOut
         if (!running.tryLock()) return Outcome.Done
         try {
-            val calendars = when (val list = api.calendars()) {
-                is ApiResult.Ok -> list.value
-                // Only an answer that says so ends the session's work: a proxy or a server fault can
-                // send a plain 401 or 403, and those are tried again.
-                is ApiResult.Failed -> return if (list.status == 401 && list.code in ENDED) Outcome.SignedOut else Outcome.Retry
-                ApiResult.Unreachable -> return Outcome.Retry
-            }
-            store.putCalendars(calendars)
-            // The first release shows the account's own calendars and tasks. Shared and group
-            // calendars also need other people's chains, which nothing here reads yet.
-            val own = calendars.filter { it.own }.map { it.id }
-            var complete = true
-            for (calendar in own) {
-                if (!engine.pull(calendar)) complete = false
-            }
-            // After the objects: a key they were sealed with is then on the server already.
-            val keysRead = readingKeys()
-            val keys = engine.pullKeys(own)
-            engine.verifyPending(keys.ready)
-            keysRead(keys.complete)
-            if (!keys.complete) complete = false
-            return if (complete) Outcome.Done else Outcome.Retry
+            val outcome = pass()
+            if (outcome != Outcome.SignedOut && current()) passed(outcome == Outcome.Done)
+            return outcome
         } catch (e: Exception) {
             // Ended in the middle of a pass: its writes are refused and its store may be closed.
-            if (current()) throw e
-            return Outcome.SignedOut
+            if (!current()) return Outcome.SignedOut
+            passed(false)
+            throw e
         } finally {
             running.unlock()
         }
+    }
+
+    private fun pass(): Outcome {
+        val calendars = when (val list = api.calendars()) {
+            is ApiResult.Ok -> list.value
+            // Only an answer that says so ends the session's work: a proxy or a server fault can
+            // send a plain 401 or 403, and those are tried again.
+            is ApiResult.Failed -> return if (list.status == 401 && list.code in ENDED) Outcome.SignedOut else Outcome.Retry
+            ApiResult.Unreachable -> return Outcome.Retry
+        }
+        store.putCalendars(calendars)
+        // The first release shows the account's own calendars and tasks. Shared and group
+        // calendars also need other people's chains, which nothing here reads yet.
+        val own = calendars.filter { it.own }.map { it.id }
+        var complete = true
+        for (calendar in own) {
+            if (!engine.pull(calendar)) complete = false
+        }
+        // After the objects: a key they were sealed with is then on the server already.
+        val keysRead = readingKeys()
+        val keys = engine.pullKeys(own)
+        engine.verifyPending(keys.ready)
+        keysRead(keys.complete)
+        if (!keys.complete) complete = false
+        return if (complete) Outcome.Done else Outcome.Retry
     }
 }

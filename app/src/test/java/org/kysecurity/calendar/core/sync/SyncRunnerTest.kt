@@ -69,6 +69,31 @@ class SyncRunnerTest {
     }
 
     @Test
+    fun eachPassSaysWhetherItGotEverything() {
+        val said = mutableListOf<Boolean>()
+        var here = true
+        val runner = SyncRunner(api, engine, store, { here }) { said += it }
+        api.objects["a"] = api.obj("a")
+        api.heads += ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE)
+        runner.run() // one calendar couldn't be pulled
+        runner.run()
+        val list = api.calendarList
+        api.calendarList = ApiResult.Unreachable
+        runner.run()
+        api.calendarList = list
+        api.wrapList = ApiResult.Failed(503)
+        runner.run()
+        assertEquals(listOf(false, true, false, false), said)
+
+        api.calendarList = ApiResult.Failed(401, "session_expired")
+        runner.run()
+        here = false
+        api.calendarList = ApiResult.Unreachable
+        runner.run()
+        assertEquals(4, said.size, "a sign-in that ended said something")
+    }
+
+    @Test
     fun aFailedKeyReadStillPullsObjectsAndRetries() {
         api.wrapList = ApiResult.Failed(503)
         assertEquals(SyncRunner.Outcome.Retry, runner.run())
