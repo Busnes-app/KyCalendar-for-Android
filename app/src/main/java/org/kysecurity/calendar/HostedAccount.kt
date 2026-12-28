@@ -32,6 +32,7 @@ import org.kysecurity.calendar.core.view.CalendarRef
 import org.kysecurity.calendar.core.view.Occurrence
 import org.kysecurity.calendar.core.view.SyncedOccurrences
 import org.kysecurity.calendar.keyring.CustomTabsBrowserResolver
+import org.kysecurity.calendar.keyring.SignInBrowser
 import org.kysecurity.calendar.remind.ReminderNotifications
 import org.kysecurity.calendar.storage.AccountStores
 import org.kysecurity.calendar.storage.CalendarDatabase
@@ -49,7 +50,7 @@ import kotlin.random.Random
  * The hosted account on this phone: the rules in [SessionKeeper] and [HostedSignIn] with Keystore,
  * Room, Custom Tabs and WorkManager behind them. Exists in the staging build only.
  */
-class HostedAccount(private val context: Context, pending: PendingFlows, callbacks: NativeSignIn) {
+class HostedAccount(private val context: Context, pending: PendingFlows, callbacks: NativeSignIn, signInBrowser: SignInBrowser) {
     private val origin = BuildConfig.HOSTED_ORIGIN
     private val client by lazy { DeviceTls.client(origin) }
     private val auth by lazy { AuthApi(origin, client) }
@@ -107,7 +108,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             device = object : SignInDevice {
                 override fun preflight() = AndroidAppLinkPreflight.check(context, KeyringOriginPolicy.hostOf(origin).orEmpty())
                 override fun browsers() = CustomTabsBrowserResolver.resolve(context)
-                override fun open(url: String, browser: AllowedBrowser) = CustomTabsBrowserResolver.launchCustomTab(context, url, browser)
+                override fun open(url: String, browser: AllowedBrowser) = signInBrowser.open(url, browser)
             },
             keys = AccountUnlock(
                 GoCalendarCore, phone, stores::calendarKeys,

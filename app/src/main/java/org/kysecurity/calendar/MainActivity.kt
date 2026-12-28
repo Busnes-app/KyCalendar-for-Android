@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         day = LocalDate.now() to ZoneId.systemDefault()
+        (application as? CalendarApp)?.signInBrowser?.shown(this)
         val keeper = (application as? CalendarApp)?.hosted?.keeper ?: return
         covering?.cancel()
         covered = keeper.state.value == SessionState.Loading || keeper.isCheckDue()
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
     /** No calendar key stays open, also when the phone locks or turns: the next screen opens them again. */
     override fun onStop() {
         super.onStop()
+        (application as? CalendarApp)?.signInBrowser?.left(this)
         (application as? CalendarApp)?.hosted?.opener?.close()
     }
 

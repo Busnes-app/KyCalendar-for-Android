@@ -7,6 +7,7 @@ import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.keyring.PendingNativeFlow
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.keyring.SignInBrowser
 import org.kysecurity.calendar.storage.PendingSeedStore
 import org.kysecurity.calendar.sync.SyncHost
 import org.kysecurity.calendar.ui.SignInConfig
@@ -26,8 +27,11 @@ class CalendarApp : Application(), SyncHost {
         }
     }
 
+    /** The screen the sign-in page opens from. */
+    val signInBrowser = SignInBrowser()
+
     /** Hosted sign-in, in the staging build only; every other build has the demo alone. */
-    val hosted: HostedAccount? by lazy { if (SignInConfig.offered(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)) HostedAccount(this, pending, signIn) else null }
+    val hosted: HostedAccount? by lazy { if (SignInConfig.offered(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)) HostedAccount(this, pending, signIn, signInBrowser) else null }
 
     override fun syncRunner(): SyncRunner? = hosted?.syncRunner()
     override fun signedIn(): Boolean = hosted?.signedIn() == true

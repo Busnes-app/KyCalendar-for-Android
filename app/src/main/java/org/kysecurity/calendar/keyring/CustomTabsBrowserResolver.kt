@@ -1,5 +1,6 @@
 package org.kysecurity.calendar.keyring
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -73,22 +74,26 @@ object CustomTabsBrowserResolver {
         return services.isNotEmpty()
     }
 
-    fun launchCustomTab(context: Context, url: String, browser: AllowedBrowser): Boolean {
-        if (!isPackageAllowedAndSupportsCustomTabs(context.packageManager, browser)) {
+    fun launchCustomTab(activity: Activity, url: String, browser: AllowedBrowser): Boolean {
+        if (!isPackageAllowedAndSupportsCustomTabs(activity.packageManager, browser)) {
             return false
         }
         val safe = KeyringOriginPolicy.browserUrlFor(url, BuildConfig.IS_STAGING) ?: return false
-        return try {
+        return showTab(activity, safe, browser)
+    }
+
+    /** An [Activity], not any context: Android refuses to start a page from the application object. */
+    internal fun showTab(activity: Activity, url: String, browser: AllowedBrowser): Boolean =
+        try {
             val customTabsIntent = CustomTabsIntent.Builder()
                 .setShowTitle(true)
                 .build()
             customTabsIntent.intent.setPackage(browser.packageName)
-            customTabsIntent.launchUrl(context, safe.toUri())
+            customTabsIntent.launchUrl(activity, url.toUri())
             true
         } catch (_: Exception) {
             false
         }
-    }
 
     @Suppress("DEPRECATION")
     private fun resolveDefaultHttpsBrowser(pm: PackageManager): String? {
