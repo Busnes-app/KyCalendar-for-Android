@@ -24,9 +24,13 @@ class RemindersTest {
         val rang = mutableListOf<String>()
         val onScreen = mutableSetOf<String>()
         var alarm: Pair<Long, Boolean>? = null
+
+        /** Runs while Android shows one. */
+        var onShow: () -> Unit = {}
         override fun shown() = onScreen.toSet()
         override fun show(slot: Slot, forMs: Long) {
             assertTrue(forMs >= 0)
+            onShow()
             rang += slot.tag
             onScreen += slot.tag
         }
@@ -445,6 +449,24 @@ class RemindersTest {
             account = "aa"
             file().delete()
         }
+    }
+
+    @Test
+    fun `an end of the sign-in while a reminder is being shown takes it away again`() {
+        val start = now + hour
+        put("a", timed(start))
+        put("b", timed(start + minute))
+        reminders.answer(true)
+        phone.onShow = {
+            phone.onShow = {}
+            generation.raise()
+            account = null
+            reminders.clear()
+        }
+        tickAt(start - 9 * minute)
+        assertEquals(emptySet<String>(), phone.onScreen)
+        assertNull(phone.alarm)
+        assertNull(reminders.choices.value)
     }
 
     @Test

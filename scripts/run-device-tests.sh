@@ -6,6 +6,7 @@ classes="
   org.kysecurity.calendar.GoCoreExpanderTest
   org.kysecurity.calendar.remind.ReminderDeviceTest
   org.kysecurity.calendar.storage.AccountStoresTest
+  org.kysecurity.calendar.storage.RoomLocalStoreTest
   org.kysecurity.calendar.ui.HostedCalendarTest
 "
 
