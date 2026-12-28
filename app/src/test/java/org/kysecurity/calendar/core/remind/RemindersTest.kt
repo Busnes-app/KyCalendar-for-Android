@@ -94,7 +94,7 @@ class RemindersTest {
     @BeforeEach
     fun signedIn() {
         store.putCalendars(listOf(calendar("cal"), calendar("theirs", role = "reader"), calendar("team", kind = "group")))
-        reminders.signedInAs("aa", "me@example.com")
+        reminders.signedInAs("aa", "mailto:me@example.com")
     }
 
     @Test
@@ -202,7 +202,7 @@ class RemindersTest {
             timed(first + 26 * hour).put("declined", true),
         )
         reminders.answer(true)
-        assertEquals(setOf("me@example.com"), selves)
+        assertEquals(setOf("mailto:me@example.com"), selves)
         tickAt(first - 10 * minute)
         assertEquals(first + 24 * hour - 10 * minute to true, phone.alarm)
         tickAt(first + 24 * hour - 10 * minute)
@@ -385,19 +385,19 @@ class RemindersTest {
         assertNull(phone.alarm)
         assertNull(reminders.choices.value)
         reminders.answer(true)
-        reminders.signedInAs("aa", "x@example.com")
-        assertEquals("me@example.com", saved.address)
+        reminders.signedInAs("aa", "mailto:x@example.com")
+        assertEquals("mailto:me@example.com", saved.address)
     }
 
     @Test
     fun `each account has its own choices, and a new sign-in keeps them`() {
         reminders.setLead(30)
-        reminders.signedInAs("aa", "new@example.com")
-        assertEquals("new@example.com" to 30, saved.address to saved.lead)
+        reminders.signedInAs("aa", "mailto:new@example.com")
+        assertEquals("mailto:new@example.com" to 30, saved.address to saved.lead)
         account = "bb"
-        reminders.signedInAs("aa", "x@example.com")
+        reminders.signedInAs("aa", "mailto:x@example.com")
         reminders.tick()
-        assertEquals("new@example.com", saved.address)
+        assertEquals("mailto:new@example.com", saved.address)
         assertEquals(ReminderChoices(), reminders.choices.value)
     }
 
@@ -449,7 +449,7 @@ class RemindersTest {
             reminders.tick()
             reminders.answer(false)
             reminders.setLead(5)
-            reminders.signedInAs("aa", "new@example.com")
+            reminders.signedInAs("aa", "mailto:new@example.com")
             assertTrue(there === file().bytes, "it was replaced")
             assertNull(reminders.choices.value)
             assertEquals(Reminders.Problem.UNREADABLE, reminders.problem.value)
@@ -459,7 +459,7 @@ class RemindersTest {
             file().bytes = before
             reminders.tick()
             assertNull(reminders.problem.value)
-            assertEquals("new@example.com" to 30, saved.address to saved.lead)
+            assertEquals("mailto:new@example.com" to 30, saved.address to saved.lead)
         }
         assertEquals(1, phone.rang.size)
     }
@@ -474,13 +474,13 @@ class RemindersTest {
         assertEquals(emptySet<String>(), selves)
         // One that couldn't be saved counts from now on, and is saved later.
         file().writeFails = true
-        reminders.signedInAs("aa", "me@example.com")
+        reminders.signedInAs("aa", "mailto:me@example.com")
         assertEquals(start - 10 * minute to true, phone.alarm)
         assertNull(saved.address)
         file().writeFails = false
         reminders.tick()
-        assertEquals("me@example.com", saved.address)
-        assertEquals(setOf("me@example.com"), selves)
+        assertEquals("mailto:me@example.com", saved.address)
+        assertEquals(setOf("mailto:me@example.com"), selves)
     }
 
     @Test
@@ -490,7 +490,7 @@ class RemindersTest {
         val steps = listOf<() -> Unit>({ tickAt(start - 10 * minute) }, { reminders.setLead(30) }, { reminders.answer(false) })
         for (step in steps) {
             now = start - hour
-            reminders.signedInAs("aa", "me@example.com")
+            reminders.signedInAs("aa", "mailto:me@example.com")
             reminders.answer(true)
             phone.rang.clear()
             file().onWrite = {

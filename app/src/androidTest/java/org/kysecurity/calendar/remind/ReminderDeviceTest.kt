@@ -67,7 +67,7 @@ class ReminderDeviceTest {
             woken.incrementAndGet()
         }
         store.putCalendars(listOf(ServerCalendar("cal", "personal", "owner", "", listOf("VEVENT"), null, rotateRequired = false, subscribed = false, archived = false)))
-        reminders.signedInAs("aa", "me@example.com")
+        reminders.signedInAs("aa", "mailto:me@example.com")
         reminders.answer(true)
         reminders.setLead(0)
     }

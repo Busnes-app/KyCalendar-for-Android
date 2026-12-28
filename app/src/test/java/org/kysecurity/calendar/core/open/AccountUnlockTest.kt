@@ -70,7 +70,7 @@ class AccountUnlockTest {
     fun `the reminders learn the account's address, and failing at it stops no sign-in`() {
         tellFails = true
         signIn()
-        assertEquals(listOf(store to "me@example.com"), told)
+        assertEquals(listOf(store to "mailto:me@example.com"), told)
         assertEquals("keys of [cal]", String(accounts.of(store).open("s1")!!.secret))
         assertEquals(SignInFailure.STORAGE, refused { signIn("s2") { error("the session wasn't saved") } })
         assertEquals(1, told.size, "told about a sign-in that failed")

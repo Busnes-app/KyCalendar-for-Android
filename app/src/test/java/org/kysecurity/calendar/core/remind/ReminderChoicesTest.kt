@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.view.EventId
 
 class ReminderChoicesTest {
-    private val full = ReminderChoices("me@example.com", true, 15, mapOf(EventId("cal", "a") to 60, EventId("cal", "b") to null), mapOf("at-5" to 4L), 123)
+    private val full = ReminderChoices("mailto:me@example.com", true, 15, mapOf(EventId("cal", "a") to 60, EventId("cal", "b") to null), mapOf("at-5" to 4L), 123)
 
     @Test
     fun `what is written reads back the same`() {
@@ -40,10 +40,10 @@ class ReminderChoicesTest {
     fun `nothing rings before the person was asked`() {
         assertFalse(ReminderChoices().on)
         assertFalse(ReminderChoices(answered = true).on)
-        assertTrue(ReminderChoices("me@example.com", answered = true).on)
-        assertFalse(ReminderChoices("me@example.com", answered = true, lead = null).on)
-        assertTrue(ReminderChoices("me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to 5)).on)
-        assertFalse(ReminderChoices("me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to null)).on)
+        assertTrue(ReminderChoices("mailto:me@example.com", answered = true).on)
+        assertFalse(ReminderChoices("mailto:me@example.com", answered = true, lead = null).on)
+        assertTrue(ReminderChoices("mailto:me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to 5)).on)
+        assertFalse(ReminderChoices("mailto:me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to null)).on)
     }
 
     @Test

@@ -82,13 +82,13 @@ class AccountStoresTest {
     @Test
     fun theAddressAndReminderChoicesGoAtASignOutAndAtAConfirmedRemoval() {
         for (keepFloor in listOf(false, true)) {
-            for (id in listOf("aa", "bb")) stores.reminders(id).write(ReminderChoices("$id@example.com", answered = true).encode())
+            for (id in listOf("aa", "bb")) stores.reminders(id).write(ReminderChoices("mailto:$id@example.com", answered = true).encode())
             assertTrue("they count as something left", stores.any())
             stores.delete("aa", keepFloor)
             assertNull("keepFloor $keepFloor", stores.reminders("aa").read())
             assertEquals(emptyList<String>(), aliases("reminders.aa"))
             assertEquals(emptyList<String>(), context.noBackupFilesDir.list()!!.filter { "aa" in it })
-            assertEquals("bb@example.com", ReminderChoices.decode(stores.reminders("bb").read()!!).address)
+            assertEquals("mailto:bb@example.com", ReminderChoices.decode(stores.reminders("bb").read()!!).address)
         }
         stores.deleteAll()
         assertNull(stores.reminders("bb").read())

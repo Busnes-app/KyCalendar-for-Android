@@ -189,6 +189,7 @@ class RoomLocalStoreTest {
     @Test
     fun everyRowOfACalendarComesOnceWithoutItsSealedCopy() {
         val names = (1..205).map { "n$it" }
+        store.setSyncToken("cal", "t1")
         for (n in names) store.putServed(obj(n, "e1"))
         store.markVerified("cal", "n7", "e1")
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(1), "u", "VEVENT"))
