@@ -3,22 +3,26 @@ package org.kysecurity.calendar.storage
 import android.content.Context
 import org.kysecurity.calendar.core.open.CalendarKeys
 import org.kysecurity.calendar.core.open.SealedRecord
+import org.kysecurity.calendar.core.session.SealedFile
 import org.kysecurity.calendar.core.sync.RowSeal
 import java.io.File
 import java.io.IOException
 
 /**
- * Each account's database, the key its rows are sealed with, and what opens its calendars
- * ([CalendarKeys]), by the account's store ID.
+ * Each account's database, the key its rows are sealed with, what opens its calendars ([CalendarKeys])
+ * and its reminder choices, by the account's store ID.
  */
 class AccountStores(private val context: Context) {
     /** Whether anything of any account is here. */
-    fun any(): Boolean = anyDatabase() || files(FLOOR).isNotEmpty() || files(KEYS).isNotEmpty()
+    fun any(): Boolean = anyDatabase() || listOf(FLOOR, KEYS, REMINDERS).any { files(it).isNotEmpty() }
 
     fun anyDatabase(): Boolean = databases("").isNotEmpty()
 
     /** The calendar keys work only while the phone is unlocked, the floor whenever it was unlocked once. */
     fun calendarKeys(storeId: String) = CalendarKeys(record(FLOOR + storeId, floorKeys), record(KEYS + storeId, calendarKeys))
+
+    /** The account's own address and its reminder choices. Readable whenever the phone was unlocked once, also while it is locked. */
+    fun reminders(storeId: String): SealedFile = KeystoreSealedFile(context, REMINDERS + storeId)
 
     /**
      * The seal for one account's rows. Null while its key can't be read or stored, or is missing
@@ -32,6 +36,7 @@ class AccountStores(private val context: Context) {
         // The keys first: without them nothing can be read.
         calendarKeys(storeId).deleteKeys()
         key(storeId).delete()
+        reminders(storeId).delete()
         deleteDatabases(storeId)
         if (!keepFloor) calendarKeys(storeId).deleteFloor()
     }
@@ -42,7 +47,7 @@ class AccountStores(private val context: Context) {
     /** Deletes every account's files. Throws when any is left. */
     fun deleteAll() {
         dropCalendarKeys(null)
-        files(KEY).forEach { KeystoreSealedFile(context, it).delete() }
+        (files(KEY) + files(REMINDERS)).forEach { KeystoreSealedFile(context, it).delete() }
         deleteDatabases("")
         drop(FLOOR, floorKeys)
     }
@@ -77,6 +82,7 @@ class AccountStores(private val context: Context) {
         const val KEY = "store_key."
         const val FLOOR = "calendar_floor."
         const val KEYS = "calendar_keys."
+        const val REMINDERS = "reminders."
         const val ALIAS = "org.kysecurity.calendar."
         val floorKeys = KeystoreKeys(unlockedDeviceRequired = false)
         val calendarKeys = KeystoreKeys(unlockedDeviceRequired = true)

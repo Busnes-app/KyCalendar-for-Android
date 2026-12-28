@@ -35,7 +35,12 @@ class AccountUnlockTest {
         chains[ChainKind.PINS to null] = listOf(ChainRecord(1, byteArrayOf(6), PinSeal(byteArrayOf(7), 1)))
     }
     private var asked: HostedSession? = null
-    private val unlock = AccountUnlock(core, phone, accounts::of, { asked = it; api }, Any())
+    private val unlock = AccountUnlock(core, phone, accounts::of, { asked = it; api }, Any()) { id, address ->
+        told += id to address
+        if (tellFails) error("disk full")
+    }
+    private val told = mutableListOf<Pair<String, String>>()
+    private var tellFails = false
     private val appKey = hex("subkey_hex")
 
     private fun signIn(id: String = "s1", save: () -> Unit = {}) =
@@ -59,6 +64,16 @@ class AccountUnlockTest {
             val text = String(file.bytes!!, Charsets.ISO_8859_1)
             for (secret in listOf(hex("plaintext_hex"), appKey)) assertTrue(!text.contains(String(secret, Charsets.ISO_8859_1)))
         }
+    }
+
+    @Test
+    fun `the reminders learn the account's address, and failing at it stops no sign-in`() {
+        tellFails = true
+        signIn()
+        assertEquals(listOf(store to "mailto:me@example.com"), told)
+        assertEquals("keys of [cal]", String(accounts.of(store).open("s1")!!.secret))
+        assertEquals(SignInFailure.STORAGE, refused { signIn("s2") { error("the session wasn't saved") } })
+        assertEquals(1, told.size, "told about a sign-in that failed")
     }
 
     @Test

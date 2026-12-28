@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.open.Refusal
+import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.view.EventOrigin
 import org.kysecurity.calendar.core.view.Occurrence
 import java.time.LocalDate
@@ -56,6 +57,8 @@ private class Read(val from: State.Open, val month: YearMonth, val occurrences: 
  * the main thread, or answers null when it can't.
  *
  * Events are in memory only, and shown only while the opening they were read from lasts.
+ *
+ * Whoever turns [reminders] on sees first what they do, and only then Android's question.
  */
 @Composable
 fun HostedCalendar(
@@ -64,6 +67,7 @@ fun HostedCalendar(
     unopenable: Boolean,
     today: LocalDate,
     zone: ZoneId,
+    reminders: ReminderControls,
     load: suspend (open: State.Open, from: LocalDate, days: Int) -> List<Occurrence>?,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
@@ -87,13 +91,45 @@ fun HostedCalendar(
     }
     val current = read?.takeIf { open != null && open.continues(it.from) }
     val shown = current?.occurrences.orEmpty().takeUnless { covered }.orEmpty()
-    val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null)
+    // Without the account's address nothing can remind, so nothing about it is asked either.
+    val choices = reminders.choices?.takeIf { it.address != null }
+    val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null) +
+        if (open != null && !covered && !unopenable) reminderNotices(reminders) else emptyList()
 
+    // What to do once the explaining screen was agreed to.
+    var turningOn by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun turnOn(choose: () -> Unit) = if (reminders.allowed) choose() else turningOn = choose
+    // Answered on this visit, whether or not the answer could be saved.
+    var answered by remember { mutableStateOf(false) }
+    val first = open != null && !covered && choices?.answered == false && !answered
+    if (first || turningOn != null) {
+        val notNow = {
+            if (first) reminders.onAnswer(false)
+            answered = true
+            turningOn = null
+        }
+        BackHandler(onBack = notNow)
+        ReminderExplanation(
+            onContinue = {
+                turningOn?.invoke() ?: reminders.onAnswer(true)
+                answered = true
+                turningOn = null
+                if (!reminders.allowed) reminders.onAskAndroid()
+            },
+            onNotNow = notNow,
+        )
+        return
+    }
     if (account) {
         BackHandler { account = false }
         AccountScreen(
             notices = notices.map { it.text },
             safetyNumber = open?.safetyNumber?.takeUnless { covered },
+            reminders = {
+                if (choices != null) {
+                    ReminderSetting(reminders, choices) { if (it == null) reminders.onLead(null) else turnOn { reminders.onLead(it) } }
+                }
+            },
             onBack = { account = false },
             onDeleteAccount = onDeleteAccount,
             onSignOut = onSignOut,
@@ -112,7 +148,19 @@ fun HostedCalendar(
         )
     }
     // Looked up again each time: what is no longer in sight closes its details too.
-    shown.firstOrNull { it.key == selected }?.let { EventDetailsDialog(it, zone) { selected = null } }
+    shown.firstOrNull { it.key == selected }?.let {
+        EventDetailsDialog(
+            it, zone,
+            reminder = {
+                val event = it.event
+                if (event != null && choices != null) {
+                    EventReminder(event, it.allDay, reminders, choices) { lead ->
+                        if (lead == null) reminders.onEvent(event, null) else turnOn { reminders.onEvent(event, lead) }
+                    }
+                }
+            },
+        ) { selected = null }
+    }
 }
 
 /** Something to tell the person; [signIn]: signing in again mends it. */
@@ -141,6 +189,16 @@ private fun notices(state: State, covered: Boolean, unopenable: Boolean, unreada
             if (Refusal.SHARED in refused) add(Notice(stringResource(R.string.calendar_shared)))
         }
     }
+}
+
+@Composable
+private fun reminderNotices(reminders: ReminderControls): List<Notice> = buildList {
+    when (reminders.problem) {
+        Reminders.Problem.UNREADABLE -> add(Notice(stringResource(R.string.reminder_unreadable)))
+        Reminders.Problem.UNSAVED -> add(Notice(stringResource(R.string.reminder_unsaved)))
+        null -> Unit
+    }
+    if (reminders.choices != null && reminders.choices.address == null) add(Notice(stringResource(R.string.reminder_no_address), signIn = true))
 }
 
 /** The brand, the first notice and the way to the account page, which has them all in full. */
@@ -172,7 +230,7 @@ private const val NOTICE_LINES = 5
 
 /** One event, to read. Its texts are plain text: nothing in them is a link. */
 @Composable
-private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, onClose: () -> Unit) {
+private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, reminder: @Composable () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val details = o.details
     AlertDialog(
@@ -184,6 +242,7 @@ private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, onClose: () -> Unit)
                 if (details?.cancelled == true) Text(stringResource(R.string.event_cancelled), color = MaterialTheme.colorScheme.error)
                 Text(remember(o.time, zone) { whenText(context, o.time, zone) })
                 Text(stringResource(R.string.event_calendar, o.calendar))
+                reminder()
                 details?.location?.ifBlank { null }?.let { Labelled(R.string.event_location, it) }
                 details?.notes?.ifBlank { null }?.let { Labelled(R.string.event_notes, it) }
                 details?.origin?.let { originTexts(it) }?.forEach {

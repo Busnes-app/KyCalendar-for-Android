@@ -37,6 +37,9 @@ interface SyncHost {
 
     /** Asked in place of a pass while nobody is signed in: a sign-in the server ended may have been revoked since. */
     fun askAfterEnd()
+
+    /** After every pass, whatever came of it: the events or the account may have changed. Never throws. */
+    fun replanReminders()
 }
 
 /** The three sync triggers of design §5.1. Each runs a pull-and-verify pass only (see [SyncRunner]). */
@@ -94,7 +97,7 @@ object SyncScheduling {
     suspend fun foregroundLoop(host: SyncHost, onSignedIn: () -> Unit = {}, intervalMs: Long = FOREGROUND_INTERVAL_MS) {
         var runner = withContext(Dispatchers.IO) { host.syncRunner() }
         if (runner == null && !host.signedIn()) {
-            withContext(Dispatchers.IO) { host.askAfterEnd() }
+            withContext(Dispatchers.IO) { pass(host, null) }
             return
         }
         onSignedIn()
@@ -115,7 +118,7 @@ object SyncScheduling {
     }
 
     /** One pass; without a [runner] a signed-in account's is only checked, and tried again. */
-    fun pass(host: SyncHost, runner: SyncRunner?): SyncRunner.Outcome =
+    fun pass(host: SyncHost, runner: SyncRunner?): SyncRunner.Outcome = try {
         runner?.run() ?: if (host.signedIn()) {
             host.checkSession()
             if (host.signedIn()) SyncRunner.Outcome.Retry else SyncRunner.Outcome.SignedOut
@@ -123,6 +126,9 @@ object SyncScheduling {
             host.askAfterEnd()
             SyncRunner.Outcome.SignedOut
         }
+    } finally {
+        host.replanReminders()
+    }
 
     fun workerResult(outcome: SyncRunner.Outcome, attempt: Int): ListenableWorker.Result = when {
         outcome == SyncRunner.Outcome.Retry && attempt + 1 < MAX_ATTEMPTS -> ListenableWorker.Result.retry()

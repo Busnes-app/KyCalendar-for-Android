@@ -201,6 +201,13 @@ interface CalendarDao {
     @Query("SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified, stale FROM objects WHERE calendar = :calendar")
     fun detailRows(calendar: String): List<ObjectRow>
 
+    /** The next [limit] of [detailRows] after [after], by name ID. */
+    @Query(
+        "SELECT calendar, nameId, etag, partsVersion, details, x'' AS sealed, verified, stale FROM objects " +
+            "WHERE calendar = :calendar AND nameId > :after ORDER BY nameId LIMIT :limit",
+    )
+    fun detailPage(calendar: String, after: String, limit: Int): List<ObjectRow>
+
     @Query("SELECT nameId FROM objects WHERE calendar = :calendar")
     fun nameIds(calendar: String): List<String>
 
@@ -357,6 +364,14 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified, row.stale) } }
     override fun unverified() = dao.unverified().mapNotNull { it.served() }
     override fun verified(calendar: String) = dao.verified(calendar).mapNotNull { it.served() }
+    override fun eachWithoutSealed(calendar: String, each: (ServerObject) -> Unit) {
+        var after = ""
+        while (true) {
+            val page = dao.detailPage(calendar, after, PAGE)
+            page.forEach { row -> row.served()?.let(each) }
+            after = page.lastOrNull()?.nameId ?: return
+        }
+    }
     override fun markVerified(calendar: String, name: String, etag: String) = dao.markVerified(calendar, seal.nameId(calendar, name), etag)
     override fun quarantine(obj: ServerObject) = dao.quarantine(obj.row(verified = false))
     override fun isQuarantined(calendar: String, name: String, etag: String) = dao.quarantined(calendar, seal.nameId(calendar, name), etag) > 0
@@ -416,5 +431,6 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     private companion object {
         const val OBJECTS = "objects"
         const val OUTBOX = "outbox"
+        const val PAGE = 100
     }
 }

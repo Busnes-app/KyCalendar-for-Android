@@ -25,7 +25,8 @@ interface PhoneLock {
  * stored ([CalendarKeys]). The app key, the account's keys and what opens them are zeroed.
  *
  * [opening] is held while keys are stored, so nobody opens calendars from files half replaced. It
- * is taken before the session keeper's lock, never inside it.
+ * is taken before the session keeper's lock, never inside it. [signedIn] hears the account's own address
+ * once its sign-in is kept; what it does with it never fails the sign-in.
  */
 class AccountUnlock(
     private val core: CalendarCore,
@@ -33,6 +34,7 @@ class AccountUnlock(
     private val keysOf: (storeId: String) -> CalendarKeys,
     private val api: (HostedSession) -> SyncApi,
     private val opening: Any,
+    private val signedIn: (storeId: String, address: String) -> Unit = { _, _ -> },
 ) : SignInKeys {
     override fun check() {
         if (!phone.secure) throw SignInException(SignInFailure.NO_SCREEN_LOCK)
@@ -92,6 +94,8 @@ class AccountUnlock(
                     else -> SignInException(SignInFailure.STORAGE)
                 }
             }
+            runCatching { signedIn(session.storeId, account.address) }
+            Unit
         }
 
         /** Closes its calendars too. */

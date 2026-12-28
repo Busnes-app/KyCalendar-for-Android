@@ -18,6 +18,7 @@ object GoCalendarCore : CalendarCore {
     override fun openKept(served: ByteArray, floor: ByteArray, keys: ByteArray): KeptAccount = Kept(asked { Mobile.openKept(served, floor, keys) })
 
     private class Fresh(private val account: Account) : FreshAccount {
+        override val address: String = account.address()
         override val safetyNumber: String = account.safetyNumber()
         override fun openCalendar(served: ByteArray): OpenCalendar = Opened(asked { account.openCalendar(served) })
         override fun keep(floor: ByteArray): KeptRecords = asked {

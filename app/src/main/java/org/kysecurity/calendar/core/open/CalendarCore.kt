@@ -37,6 +37,9 @@ interface CalendarCore {
 
 /** An account opened by a sign-in. It never outlives that sign-in. */
 interface FreshAccount : AutoCloseable {
+    /** The account's own address; empty when the core has none. */
+    val address: String
+
     /** The number a person compares between their devices. */
     val safetyNumber: String
     fun openCalendar(served: ByteArray): OpenCalendar

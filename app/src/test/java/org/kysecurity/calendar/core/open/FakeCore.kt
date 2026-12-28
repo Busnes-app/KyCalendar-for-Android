@@ -34,6 +34,7 @@ class FakeCore : CalendarCore {
         openHandles++
         return object : FreshAccount {
             val opened = mutableListOf<String>()
+            override val address = "mailto:me@example.com"
             override val safetyNumber = "12345 67890"
             override fun openCalendar(served: ByteArray) = calendar(served).also { opened += JSONObject(String(served)).getString("ID") }
             override fun keep(floor: ByteArray): KeptRecords {

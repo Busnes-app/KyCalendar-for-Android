@@ -4,6 +4,10 @@
 
 - `android.permission.INTERNET` — Reserved for HTTPS sync once native sign-in is enabled; unused in offline **Try demo** mode.
 - `android.permission.HIDE_OVERLAY_WINDOWS` — Tapjacking protection on sensitive sign-in and key-verification flows.
+- `android.permission.POST_NOTIFICATIONS` — Event reminders. The app explains them on its own screen first and asks Android only after a yes there.
+- `android.permission.USE_EXACT_ALARM` (Android 13+) and `SCHEDULE_EXACT_ALARM` (Android 12 only) — The app is a calendar whose event reminders ring at the time the person chose. Play Console asks for a declaration: choose **Calendar**.
+- `android.permission.RECEIVE_BOOT_COMPLETED` — Sets the next reminder again after a restart.
+- Reminders need a signed-in account, so none appears in **Try demo**.
 - **No** `READ_CALENDAR` / `WRITE_CALENDAR` (events stay in Krotri Calendar's own encrypted Room database, never the system Calendar Provider).
 - **No** location, contacts, storage, camera, or SMS permissions.
 

@@ -1,5 +1,6 @@
 package org.kysecurity.calendar
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,12 +41,14 @@ import org.kysecurity.calendar.core.keyring.KeyringUiState
 import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
+import org.kysecurity.calendar.remind.ReminderNotifications
 import org.kysecurity.calendar.sync.SyncScheduling
 import org.kysecurity.calendar.core.DemoCalendar
 import org.kysecurity.calendar.ui.DemoCalendarHost
 import org.kysecurity.calendar.ui.CalendarTheme
 import org.kysecurity.calendar.ui.HostedCalendar
 import org.kysecurity.calendar.ui.KeyringLockScreen
+import org.kysecurity.calendar.ui.ReminderControls
 import org.kysecurity.calendar.ui.SignInScreen
 import org.kysecurity.calendar.ui.ThemeMode
 import org.kysecurity.calendar.ui.ThemeSelection
@@ -55,6 +59,25 @@ class MainActivity : ComponentActivity() {
     /** The hosted calendars wait for the server's answer ([SessionKeeper.awaitCheck]). */
     private var covered by mutableStateOf(false)
     private var covering: Job? = null
+
+    /** What Android lets the reminders do; asked again at each return, since its settings are elsewhere. */
+    private var remindersAllowed by mutableStateOf(false)
+    private var remindersExact by mutableStateOf(false)
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { readReminderAccess() }
+
+    private fun readReminderAccess() {
+        val hosted = (application as? CalendarApp)?.hosted ?: return
+        val before = remindersAllowed
+        remindersAllowed = hosted.notifications.allowed
+        remindersExact = hosted.notifications.exact
+        // What came due while Android showed nothing may still be of use.
+        if (remindersAllowed && !before) lifecycleScope.launch(Dispatchers.IO) { hosted.reminders.tick() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        readReminderAccess()
+    }
 
     /** Asked again at each start: the phone may have come back on another day or in another time zone. */
     private var day by mutableStateOf(LocalDate.now() to ZoneId.systemDefault())
@@ -182,6 +205,8 @@ class MainActivity : ComponentActivity() {
         val signIn by hosted.signIn.state.collectAsState()
         val unopenable by hosted.storeUnopenable.collectAsState()
         val calendars by hosted.opener.state.collectAsState()
+        val choices by hosted.reminders.choices.collectAsState()
+        val problem by hosted.reminders.problem.collectAsState()
         fun work(step: () -> Unit) {
             lifecycleScope.launch(Dispatchers.IO) { step() }
         }
@@ -233,6 +258,16 @@ class MainActivity : ComponentActivity() {
                 unopenable = unopenable,
                 today = day.first,
                 zone = day.second,
+                reminders = ReminderControls(
+                    choices, problem, remindersAllowed, remindersExact,
+                    onAnswer = { work { hosted.reminders.answer(it) } },
+                    onLead = { work { hosted.reminders.setLead(it) } },
+                    onEvent = { event, lead -> work { hosted.reminders.setEvent(event, lead) } },
+                    onFollowDefault = { work { hosted.reminders.followDefault(it) } },
+                    // Before Android 13 there is no question, only its settings.
+                    onAskAndroid = { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    onOpenSettings = { startActivity(ReminderNotifications.settings(this)) },
+                ),
                 load = { open, from, days ->
                     val unnamed = getString(R.string.calendars_unnamed)
                     val untitled = getString(R.string.calendars_untitled)

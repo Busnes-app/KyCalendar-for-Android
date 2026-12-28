@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.kysecurity.calendar.core.open.AccountChanged
+import org.kysecurity.calendar.core.remind.ReminderChoices
 import org.kysecurity.calendar.core.session.HostedSession
 import org.kysecurity.calendar.core.session.LocalData
 import org.kysecurity.calendar.core.session.PhoneTime
@@ -75,6 +76,24 @@ class AccountStoresTest {
         assertEquals("floor bb", String(stores.calendarKeys("bb").floor()))
         stores.deleteAll()
         assertEquals(emptyList<String>(), aliases("calendar_floor") + aliases("calendar_keys"))
+    }
+
+    /** The one part of an account that stays readable while the phone is locked: its address and the reminder choices. */
+    @Test
+    fun theAddressAndReminderChoicesGoAtASignOutAndAtAConfirmedRemoval() {
+        for (keepFloor in listOf(false, true)) {
+            for (id in listOf("aa", "bb")) stores.reminders(id).write(ReminderChoices("mailto:$id@example.com", answered = true).encode())
+            assertTrue("they count as something left", stores.any())
+            stores.delete("aa", keepFloor)
+            assertNull("keepFloor $keepFloor", stores.reminders("aa").read())
+            assertEquals(emptyList<String>(), aliases("reminders.aa"))
+            assertEquals(emptyList<String>(), context.noBackupFilesDir.list()!!.filter { "aa" in it })
+            assertEquals("mailto:bb@example.com", ReminderChoices.decode(stores.reminders("bb").read()!!).address)
+        }
+        stores.deleteAll()
+        assertNull(stores.reminders("bb").read())
+        assertEquals(emptyList<String>(), aliases("reminders"))
+        assertFalse(stores.any())
     }
 
     @Test

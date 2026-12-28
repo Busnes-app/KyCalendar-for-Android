@@ -196,6 +196,33 @@ class SessionKeeperTest {
     }
 
     @Test
+    fun `reminders ring for a phone that is offline or restarted but not for a sign-in that ended`() {
+        assertNull(keeper.reminding())
+        val session = session()
+        keeper.signedIn(session)
+        assertEquals(session.storeId, keeper.reminding())
+        pass(SessionKeeper.GRACE_MS + 1)
+        assertEquals(session.storeId, keeper.reminding())
+        restartPhone(hour)
+        assertEquals(session.storeId, keeper.reminding(), "asked before anything else loaded the session")
+        val ends = listOf(refused, signedOutThere, 403 to """{"error":"x","code":"org_not_active"}""", 401 to """{"error":"x","code":"session_expired"}""")
+        for (end in ends) {
+            keeper.signedIn(session("t-$end"))
+            both(end)
+            api().calendars()
+            assertNull(keeper.reminding(), "$end")
+            assertNull(keeper().reminding(), "$end, after a restart")
+        }
+        keeper.signedIn(session("t3"))
+        wipeFails = true
+        keeper.signOut()
+        assertNull(keeper.reminding(), "while the sign-out isn't finished")
+        wipeFails = false
+        keeper.load()
+        assertNull(keeper.reminding())
+    }
+
+    @Test
     fun `nothing but a confirmed revocation deletes data`() {
         keeper.signedIn(session())
         for (answer in listOf(

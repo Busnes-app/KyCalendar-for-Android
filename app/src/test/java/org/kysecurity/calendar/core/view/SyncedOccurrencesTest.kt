@@ -26,7 +26,7 @@ class SyncedOccurrencesTest {
     }
 
     /** Each skeleton is the JSON the fake core returns for it. */
-    private val expander = SkeletonExpander { skeleton, from, to, _ ->
+    private val expander = SkeletonExpander { skeleton, from, to, _, _ ->
         val s = String(skeleton)
         asked += Triple(s, from, to)
         if (s == "THROW") throw IllegalStateException("core refused") else s
@@ -98,7 +98,7 @@ class SyncedOccurrencesTest {
             """[{"uid":"u","all_day":true,"first_date":"2026-12-25","end_date":"2026-12-25"}]""",
             """{"uid":"u"}""",
         )) {
-            assertThrows(Exception::class.java, { OccurrenceJson.parse(bad, "p", "c") { "t" to null } }, bad)
+            assertThrows(Exception::class.java, { OccurrenceJson.parse(bad, EventId("c", "o"), "c") { "t" to null } }, bad)
         }
     }
 }

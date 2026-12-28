@@ -184,6 +184,30 @@ calendar provider.
   - Only the account's own, unarchived, never shared calendars open (`ServerCalendar.own`); the Go core
     decides, and its fixed words are `Refusal`. A sign-in hands it the account's calendars without a wrap too, so
     that the floor holds their records. A refusal closes that calendar alone, except `account`.
+- **Reminders (`core/remind/`, `remind/`, `ui/ReminderControls.kt`):** Android notifications worked out on
+  the phone, with no push and no server. Only in builds with hosted sign-in.
+  - `Reminders.tick()` works out everything again from the store: what rings, what stays on screen, and the one
+    alarm. Everything that may change them calls it: each sync, the alarm, a restart, another time or zone,
+    an update, and Android's leave to show them. It runs off the main thread. It sets an alarm for another try before it looks at the events, and reads
+    them a few at a time (`LocalStore.eachWithoutSealed`): Android may stop the app during a long look. Every alarm
+    wakes the phone, also the daily look with nothing to ring.
+  - A reminder says only when something starts, never which event or calendar. It is private on the
+    lock screen, where its public version names only the channel.
+  - What rang is remembered for each start (`ReminderChoices.rang`, for a day), so a late sync still reminds. Events that
+    start together ring once for each time the person chose for them. What Android wouldn't show hasn't rung.
+  - A changed choice doesn't ring for what is already due, and passes over only the events it concerns
+    (`ReminderChoices.passed`, by event, for a day).
+  - Only the account's own, never shared calendars remind, and no cancelled, declined or quarantined event.
+  - `reminders.<store ID>.bin` holds the account's own address (the Go core needs it to see what the person
+    declined), the reminder choices, by event ID, when they changed in the last day, and the starts of what rang in it. It is sealed, never backed up, never sent, and usable while the
+    phone is locked, after its first unlock. A sign-out and a confirmed removal both delete it, also where the floor
+    stays (`AccountStoresTest`). Nothing opened goes in there.
+  - Without that address nothing rings and nothing is asked: only a sign-in brings it. One that couldn't be saved is
+    kept in memory and saved at a later tick. A file that can't be read is never replaced and changes nothing on screen;
+    `Problem` tells the person, also of a choice that wasn't saved.
+  - What a tick writes or shows goes through `Generation.commit`, so nothing appears after an ending; a write that
+    outlasts one shows nothing and clears again. A wipe calls only `clear()`. `ticking` is taken before the keeper's lock, never inside it.
+  - Android's question about notifications comes only after the app's own explanation and a yes there.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.
   - Pull only reads and works locked; rows are kept as served and unverified. The sync token moves
@@ -366,12 +390,13 @@ calendar provider.
 - Changes land through pull requests from worktrees at `.claude/worktrees/<name>`.
 - Run Gradle and emulator work memory-capped:
   `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- ./gradlew …`.
-- Instrumented tests run on the designated test phone only, selected with `ANDROID_SERIAL`.
+- Instrumented tests run on CI's emulator or on the designated test phone, selected with `ANDROID_SERIAL`.
 
 ## Verification
 
 - CI (`.github/workflows/ci.yml`): `repository files` (DOX and licence files), `unit tests and
-  lint` and `release build (unsigned)`; CodeQL in `codeql.yml`. Locally:
+  lint`, `device tests` (an emulator runs the classes named in `scripts/run-device-tests.sh`, and each
+  must have run) and `release build (unsigned)`; CodeQL in `codeql.yml`. Locally:
   ```bash
   ./gradlew \
     testKrotriPlayDebugUnitTest testKrotriGithubDebugUnitTest testKrotriFdroidDebugUnitTest testKyFdroidDebugUnitTest \
