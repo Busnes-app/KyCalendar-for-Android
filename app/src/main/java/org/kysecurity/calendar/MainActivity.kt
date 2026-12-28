@@ -66,9 +66,12 @@ class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { readReminderAccess() }
 
     private fun readReminderAccess() {
-        val notifications = (application as? CalendarApp)?.hosted?.notifications ?: return
-        remindersAllowed = notifications.allowed
-        remindersExact = notifications.exact
+        val hosted = (application as? CalendarApp)?.hosted ?: return
+        val before = remindersAllowed
+        remindersAllowed = hosted.notifications.allowed
+        remindersExact = hosted.notifications.exact
+        // What came due while Android showed nothing may still be of use.
+        if (remindersAllowed && !before) lifecycleScope.launch(Dispatchers.IO) { hosted.reminders.tick() }
     }
 
     override fun onResume() {

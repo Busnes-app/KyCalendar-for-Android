@@ -24,7 +24,7 @@ class ReminderNotifications(private val context: Context) : ReminderPhone {
     private val alarms = context.getSystemService(AlarmManager::class.java)
 
     /** The person lets the app show reminders, and hasn't turned their channel off. */
-    val allowed: Boolean
+    override val allowed: Boolean
         get() = notifications.areNotificationsEnabled() &&
             notifications.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 

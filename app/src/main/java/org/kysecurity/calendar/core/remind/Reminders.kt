@@ -12,6 +12,9 @@ import java.time.ZoneId
 
 /** The phone's notifications and its one alarm. */
 interface ReminderPhone {
+    /** Whether what [show] is given appears. */
+    val allowed: Boolean
+
     /** The [Slot.tag]s of the reminders on screen. */
     fun shown(): Set<String>
     fun show(slot: Slot, forMs: Long)
@@ -86,6 +89,7 @@ class Reminders(
         // The clock was set back: what comes now is new. A small correction isn't that.
         choices = choices.copy(
             rang = choices.rang.filterValues { it > now - REMEMBER_MS && it <= now + CLOCK_STEP_MS },
+            passed = choices.passed.filterValues { it > now - REMEMBER_MS }.mapValues { (_, at) -> if (at > now + CLOCK_STEP_MS) now else at },
             changed = if (choices.changed > now + CLOCK_STEP_MS) now else choices.changed,
         )
         if (!choices.on) {
@@ -104,28 +108,36 @@ class Reminders(
         }
         choices = choices.copy(events = choices.events.filterKeys { !gone(store, it) })
         val reminders = ReminderPlan.reminders(store, expander, choices, now, zone())
-        val passed = ReminderPlan.of(reminders.filter { it.atMs <= choices.changed }, choices.rang, now).ring
-        choices = choices.copy(rang = choices.rang + passed.map { it.slot.tag to it.atMs }, changed = 0)
-        val plan = ReminderPlan.of(reminders, choices.rang, now)
-        choices = choices.copy(rang = choices.rang + plan.ring.map { it.slot.tag to it.atMs })
+        val passed = reminders.filter { it.event !in choices.events && it.atMs <= choices.changed && now <= it.untilMs }
+            .associate { it.event to maxOf(choices.changed, choices.passed[it.event] ?: 0) }
+        choices = choices.copy(passed = choices.passed + passed, changed = 0)
+        val plan = ReminderPlan.of(reminders, choices.rang, choices.passed, now)
+        // What Android wouldn't show hasn't rung: it still may, once the person allows it.
+        val ring = if (phone.allowed) plan.ring else emptyList()
+        choices = choices.copy(rang = choices.rang + ring.map { it.slot.tag to it.atMs })
         commit(of) {
             keep(of, storeId, choices, saved)
             (phone.shown() - plan.keep).forEach(phone::cancel)
-            plan.ring.forEach { phone.show(it.slot, forMs = it.untilMs - now) }
+            ring.forEach { phone.show(it.slot, forMs = it.untilMs - now) }
             phone.wakeAt(plan.nextMs ?: (now + LOOK_AGAIN_MS), exact = plan.nextMs != null)
         }
     }
 
     /** The answer to the explaining screen. */
-    fun answer(on: Boolean) = change { it.copy(answered = true, lead = if (on) it.lead ?: ReminderChoices.DEFAULT_LEAD else null) }
+    fun answer(on: Boolean) = change { it, now ->
+        it.copy(answered = true, lead = if (on) it.lead ?: ReminderChoices.DEFAULT_LEAD else null, changed = now)
+    }
 
     /** The choice for every event without its own; null turns them off. */
-    fun setLead(lead: Int?) = change { it.copy(answered = true, lead = lead) }
+    fun setLead(lead: Int?) = change { it, now -> it.copy(answered = true, lead = lead, changed = now) }
 
-    fun setEvent(event: EventId, lead: Int?) = change { it.copy(answered = true, events = it.events + (event to lead)) }
+    /** Before any answer nothing rang, so this one turns the others on too. */
+    fun setEvent(event: EventId, lead: Int?) = change { it, now ->
+        it.copy(answered = true, events = it.events + (event to lead), passed = it.passed + (event to now), changed = if (it.answered) it.changed else now)
+    }
 
     /** Back to what is set for every event. */
-    fun followDefault(event: EventId) = change { it.copy(events = it.events - event) }
+    fun followDefault(event: EventId) = change { it, now -> it.copy(events = it.events - event, passed = it.passed + (event to now)) }
 
     /** After a sign-in. Its account's choices stay. An address that can't be saved now is saved at a later tick. */
     fun signedInAs(storeId: String, address: String) {
@@ -142,10 +154,10 @@ class Reminders(
     }
 
     /** What is due at this moment was passed over with the old choice, and doesn't ring for the new one. */
-    private fun change(to: (ReminderChoices) -> ReminderChoices) {
+    private fun change(to: (ReminderChoices, now: Long) -> ReminderChoices) {
         attempt { of, storeId ->
             // One that can't be read is never replaced; the tick below says so.
-            val choices = to(stored(storeId).addressed(storeId)).copy(changed = clock())
+            val choices = to(stored(storeId).addressed(storeId), clock())
             commit(of) {
                 val written = runCatching { file(storeId).write(choices.encode()) }.isSuccess
                 stillFor(of)

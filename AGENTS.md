@@ -188,16 +188,18 @@ calendar provider.
   the phone, with no push and no server. Only in builds with hosted sign-in.
   - `Reminders.tick()` works out everything again from the store: what rings, what stays on screen, and the one
     alarm. Everything that may change them calls it: each sync, the alarm, a restart, another time or zone,
-    an update. It runs off the main thread. It sets an alarm for another try before it looks at the events, and reads
+    an update, and Android's leave to show them. It runs off the main thread. It sets an alarm for another try before it looks at the events, and reads
     them a few at a time (`LocalStore.eachWithoutSealed`): Android may stop the app during a long look. Every alarm
     wakes the phone, also the daily look with nothing to ring.
   - A reminder says only when something starts, never which event or calendar. It is private on the
     lock screen, where its public version names only the channel.
   - What rang is remembered for each start (`ReminderChoices.rang`, for a day), so a late sync still reminds. Events that
-    start together ring once for each time the person chose for them.
+    start together ring once for each time the person chose for them. What Android wouldn't show hasn't rung.
+  - A changed choice doesn't ring for what is already due, and passes over only the events it concerns
+    (`ReminderChoices.passed`, by event, for a day).
   - Only the account's own, never shared calendars remind, and no cancelled, declined or quarantined event.
   - `reminders.<store ID>.bin` holds the account's own address (the Go core needs it to see what the person
-    declined), the reminder choices, by event ID, and the starts of what rang in the last day. It is sealed, never backed up, never sent, and usable while the
+    declined), the reminder choices, by event ID, when they changed in the last day, and the starts of what rang in it. It is sealed, never backed up, never sent, and usable while the
     phone is locked, after its first unlock. A sign-out and a confirmed removal both delete it, also where the floor
     stays (`AccountStoresTest`). Nothing opened goes in there.
   - Without that address nothing rings and nothing is asked: only a sign-in brings it. One that couldn't be saved is

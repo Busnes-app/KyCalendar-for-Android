@@ -22,12 +22,17 @@ data class ReminderChoices(
     /** An event's own choice, null for off. A repeating event has one for the whole series. */
     val events: Map<EventId, Int?> = emptyMap(),
     /**
-     * What rang lately or was passed over: the [Slot.tag] with the time its reminder was due. That one and
+     * What rang lately: the [Slot.tag] with the time its reminder was due. That one and
      * an earlier one for the same start don't ring again. One for each start, not one time for all: a sync
      * may bring an event whose reminder was due before another one rang.
      */
     val rang: Map<String, Long> = emptyMap(),
-    /** When a choice changed: the next look passes over what was due up to then. 0 when it has. */
+    /**
+     * Events whose choice changed lately, with the time: what was due for one up to then is passed over.
+     * For each event, so that no other one's reminder is lost with it.
+     */
+    val passed: Map<EventId, Long> = emptyMap(),
+    /** When the choice for all changed. The next look notes in [passed] the events this concerns; 0 when it has. */
     val changed: Long = 0,
 ) {
     init {
@@ -46,6 +51,7 @@ data class ReminderChoices(
         .put("lead", lead ?: OFF)
         .put("events", JSONArray(events.map { (e, lead) -> JSONObject().put("calendar", e.calendar).put("name", e.name).put("lead", lead ?: OFF) }))
         .put("rang", JSONArray(rang.map { (tag, at) -> JSONObject().put("tag", tag).put("at", at) }))
+        .put("passed", JSONArray(passed.map { (e, at) -> JSONObject().put("calendar", e.calendar).put("name", e.name).put("at", at) }))
         .put("changed", changed)
         .toString().toByteArray()
 
@@ -63,11 +69,14 @@ data class ReminderChoices(
                 address = o.strictString("address").ifEmpty { null },
                 answered = o.get("answered") as? Boolean ?: throw JSONException("answered is not a boolean"),
                 lead = o.lead(),
-                events = o.objects("events").associate { EventId(it.strictString("calendar"), it.strictString("name")) to it.lead() },
+                events = o.objects("events").associate { it.event() to it.lead() },
                 rang = o.objects("rang").associate { it.strictString("tag") to it.strictLong("at") },
+                passed = o.objects("passed").associate { it.event() to it.strictLong("at") },
                 changed = o.strictLong("changed"),
             )
         }
+
+        private fun JSONObject.event() = EventId(strictString("calendar"), strictString("name"))
 
         private fun JSONObject.lead(): Int? {
             val lead = strictLong("lead")

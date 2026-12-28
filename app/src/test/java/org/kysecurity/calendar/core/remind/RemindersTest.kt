@@ -22,6 +22,7 @@ import java.time.ZonedDateTime
 /** What rings, when, and what never does. */
 class RemindersTest {
     private class Phone : ReminderPhone {
+        override var allowed = true
         val rang = mutableListOf<String>()
         val onScreen = mutableSetOf<String>()
         var alarm: Pair<Long, Boolean>? = null
@@ -30,6 +31,7 @@ class RemindersTest {
         var onShow: () -> Unit = {}
         override fun shown() = onScreen.toSet()
         override fun show(slot: Slot, forMs: Long) {
+            if (!allowed) return
             assertTrue(forMs >= 0)
             onShow()
             rang += slot.tag
@@ -254,6 +256,84 @@ class RemindersTest {
         put("b", timed(start))
         repeat(2) { tickAt(now + minute) }
         assertEquals(listOf("at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `one event's choice never passes over another's reminder`() {
+        val start = now + 5 * minute
+        val a = EventId("cal", "a")
+        put("a", timed(start))
+        reminders.answer(true)
+        now += minute
+        // Both are due. The second one came with a sync that hasn't looked at the reminders yet.
+        for ((n, change) in listOf<() -> Unit>({ reminders.setEvent(a, null) }, { reminders.setEvent(a, 30) }, { reminders.followDefault(a) }).withIndex()) {
+            val other = start + (n + 1) * minute
+            put("b$n", timed(other))
+            change()
+            assertEquals("at-$other", phone.rang.last())
+            assertEquals(n + 1, phone.rang.size)
+        }
+        // Also one that starts with it, before or after the change.
+        put("same", timed(start))
+        reminders.setEvent(a, 15)
+        assertEquals("at-$start", phone.rang.last())
+        repeat(2) { tickAt(now + minute) }
+        assertEquals(4, phone.rang.size)
+    }
+
+    @Test
+    fun `the choice for all passes over only the events that follow it`() {
+        val start = now + 16 * minute
+        put("own", timed(start))
+        put("other", timed(start + minute))
+        reminders.answer(true)
+        reminders.setEvent(EventId("cal", "own"), 15)
+        now += 2 * minute // its own reminder came due since
+        reminders.setLead(30)
+        assertEquals(listOf("at-$start"), phone.rang)
+        repeat(2) { tickAt(now + minute) }
+        assertEquals(listOf("at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `the first choice for one event turns the others on without ringing for what is due`() {
+        put("a", timed(now + 5 * minute))
+        put("b", timed(now + 6 * minute))
+        reminders.setEvent(EventId("cal", "a"), 5)
+        repeat(2) { tickAt(now + minute) }
+        assertEquals(emptyList<String>(), phone.rang)
+    }
+
+    @Test
+    fun `a reminder that Android didn't show rings once it is allowed, while it is of use`() {
+        val start = now + hour
+        put("a", timed(start))
+        reminders.answer(true)
+        phone.allowed = false
+        tickAt(start - 10 * minute)
+        assertEquals(emptyMap<String, Long>(), saved.rang)
+        phone.allowed = true
+        repeat(2) { tickAt(now + minute) }
+        assertEquals(listOf("at-$start"), phone.rang)
+
+        put("b", timed(start + 5 * hour))
+        phone.allowed = false
+        tickAt(start + 5 * hour)
+        phone.allowed = true
+        tickAt(start + 5 * hour + ReminderPlan.LATE_MS + 1)
+        assertEquals(listOf("at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `a changed choice is forgotten after a day and a clock set back doesn't silence it`() {
+        val a = EventId("cal", "a")
+        reminders.answer(true)
+        reminders.setEvent(a, 5)
+        assertEquals(mapOf(a to now), saved.passed)
+        tickAt(now - 5 * hour)
+        assertEquals(mapOf(a to now), saved.passed)
+        tickAt(now + Reminders.REMEMBER_MS)
+        assertEquals(emptyMap<EventId, Long>(), saved.passed)
     }
 
     @Test
