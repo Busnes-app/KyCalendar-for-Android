@@ -67,9 +67,11 @@ class SignInBrowserTest {
             var waited = false
             assertTrue(
                 browsers.open("https://id.example.test/authorize", browser) { activity, _, _ ->
-                    leaving = thread { browsers.left(activity) }
-                    leaving?.join(500)
-                    waited = leaving?.isAlive == true
+                    val going = thread { browsers.left(activity) }
+                    leaving = going
+                    // Ends blocked on this launch, or, without the lock, terminated.
+                    while (going.state != Thread.State.BLOCKED && going.isAlive) Thread.sleep(5)
+                    waited = going.isAlive
                     true
                 },
             )
