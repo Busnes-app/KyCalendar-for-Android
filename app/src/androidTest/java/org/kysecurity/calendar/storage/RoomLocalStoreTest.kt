@@ -187,6 +187,20 @@ class RoomLocalStoreTest {
     }
 
     @Test
+    fun everyRowOfACalendarComesOnceWithoutItsSealedCopy() {
+        val names = (1..205).map { "n$it" }
+        for (n in names) store.putServed(obj(n, "e1"))
+        store.markVerified("cal", "n7", "e1")
+        store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(1), "u", "VEVENT"))
+        db.openHelper.writableDatabase.execSQL("UPDATE objects SET details = x'01' WHERE nameId = ?", arrayOf(RowSeal(ByteArray(32) { 7 }).nameId("cal", "n3")))
+        val seen = mutableListOf<ServerObject>()
+        store.eachWithoutSealed("cal", seen::add)
+        assertEquals((names - "n3").sorted(), seen.map { it.name }.sorted())
+        assertTrue(seen.all { it.sealed.isEmpty() })
+        assertTrue(store.restoring("cal"))
+    }
+
+    @Test
     fun damagedRowsAreFoundAndOnlyListedNamesAreKept() {
         for (n in listOf("a", "b", "c")) store.putServed(obj(n, "e1"))
         store.putServed(ServerObject("other", "x", "e", 1, "s", byteArrayOf(), "u", "VEVENT"))

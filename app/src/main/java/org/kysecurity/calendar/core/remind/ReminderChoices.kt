@@ -13,7 +13,7 @@ import org.kysecurity.calendar.core.view.EventId
  * phone is locked, so nothing else belongs in here: no title, no other person's address.
  */
 data class ReminderChoices(
-    /** The account's own address, to leave out what it declined; null when it isn't known. */
+    /** The account's own address, to leave out what it declined. While it isn't known (null), nothing rings. */
     val address: String? = null,
     /** The person has answered the explaining screen. Nothing rings before. */
     val answered: Boolean = false,
@@ -31,7 +31,7 @@ data class ReminderChoices(
     fun leadOf(event: EventId): Int? = if (event in events) events[event] else lead
 
     /** Whether anything could ring at all. */
-    val on: Boolean get() = answered && (lead != null || events.values.any { it != null })
+    val on: Boolean get() = address != null && answered && (lead != null || events.values.any { it != null })
 
     fun encode(): ByteArray = JSONObject()
         .put("v", VERSION)

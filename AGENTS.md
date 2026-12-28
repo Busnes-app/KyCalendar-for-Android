@@ -188,7 +188,9 @@ calendar provider.
   the phone, with no push and no server. Only in builds with hosted sign-in.
   - `Reminders.tick()` works out everything again from the store: what rings, what stays on screen, and the one
     alarm. Everything that may change them calls it: each sync, the alarm, a restart, another time or zone,
-    an update. It runs off the main thread.
+    an update. It runs off the main thread. It sets an alarm for another try before it looks at the events, and reads
+    them a few at a time (`LocalStore.eachWithoutSealed`): Android may stop the app during a long look. Every alarm
+    wakes the phone, also the daily look with nothing to ring.
   - A reminder says only when something starts, never which event or calendar. It is private on the
     lock screen, where its public version names only the channel.
   - Only the account's own, never shared calendars remind, and no cancelled, declined or quarantined event.
@@ -196,8 +198,11 @@ calendar provider.
     declined) and the reminder choices, by event ID. It is sealed, never backed up, never sent, and usable while the
     phone is locked, after its first unlock. A sign-out and a confirmed removal both delete it, also where the floor
     stays (`AccountStoresTest`). Nothing opened goes in there.
-  - What a tick writes or shows goes through `Generation.commit`, so nothing appears after an ending; a wipe calls
-    only `clear()`. `ticking` is taken before the keeper's lock, never inside it.
+  - Without that address nothing rings and nothing is asked: only a sign-in brings it. One that couldn't be saved is
+    kept in memory and saved at a later tick. A file that can't be read is never replaced and changes nothing on screen;
+    `Problem` tells the person, also of a choice that wasn't saved.
+  - What a tick writes or shows goes through `Generation.commit`, so nothing appears after an ending; a write that
+    outlasts one shows nothing and clears again. A wipe calls only `clear()`. `ticking` is taken before the keeper's lock, never inside it.
   - Android's question about notifications comes only after the app's own explanation and a yes there.
 - **Offline store and sync (design §5.1, §5.2):** `core/sync/SyncEngine.kt` is pure Kotlin behind
   `SyncApi`, `Verifier` (the Go core), `Merger`, `LockState` and `LocalStore`.

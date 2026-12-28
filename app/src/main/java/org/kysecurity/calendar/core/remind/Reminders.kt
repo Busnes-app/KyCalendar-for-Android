@@ -2,6 +2,7 @@ package org.kysecurity.calendar.core.remind
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.kysecurity.calendar.core.session.EndedException
 import org.kysecurity.calendar.core.session.Generation
 import org.kysecurity.calendar.core.session.SealedFile
 import org.kysecurity.calendar.core.sync.LocalStore
@@ -46,38 +47,63 @@ class Reminders(
     private val ticking = Any()
     private val mutableChoices = MutableStateFlow<ReminderChoices?>(null)
 
-    /** For the screen. Null while no account may remind. */
+    /** What the person has to know about their choices. */
+    enum class Problem {
+        /** The file can't be read at the moment. */
+        UNREADABLE,
+
+        /** The last choice wasn't saved, so the one before counts. */
+        UNSAVED,
+    }
+
+    /** For the screen. Null while no account may remind, or its choices can't be read. */
     val choices: StateFlow<ReminderChoices?> = mutableChoices
+
+    private val mutableProblem = MutableStateFlow<Problem?>(null)
+
+    /** For the screen. */
+    val problem: StateFlow<Problem?> = mutableProblem
+
+    /** The address of the last sign-in and whose it is, until the file has it. */
+    @Volatile
+    private var heard: Pair<String, String>? = null
 
     /** Never throws: what fails is tried again at the next tick. */
     fun tick() = attempt { of, storeId ->
         val now = clock()
-        val saved = read(storeId)
-        var choices = saved
-        // The clock was set back: what comes now is new. A small correction isn't that.
-        if (choices.handled > now + CLOCK_STEP_MS) choices = choices.copy(handled = now)
-        val store = if (choices.on) store() else null
-        if (choices.on && store == null) {
-            generation.commit(of) {
-                mutableChoices.value = choices
+        val saved = try {
+            stored(storeId)
+        } catch (_: Exception) {
+            // The file stays as it is, and so does what is on screen: it may open again soon.
+            commit(of) {
+                mutableChoices.value = null
+                mutableProblem.value = Problem.UNREADABLE
                 phone.wakeAt(now + RETRY_MS, exact = false)
             }
             return@attempt
         }
-        if (store == null) {
-            generation.commit(of) {
-                mutableChoices.value = choices
+        var choices = saved.addressed(storeId)
+        // The clock was set back: what comes now is new. A small correction isn't that.
+        if (choices.handled > now + CLOCK_STEP_MS) choices = choices.copy(handled = now)
+        if (!choices.on) {
+            commit(of) {
+                keep(of, storeId, choices, saved)
                 phone.clear()
             }
+            return@attempt
+        }
+        // The look below can take long. If Android stops the app during it, this alarm starts another.
+        commit(of) { phone.wakeAt(now + RETRY_MS, exact = false) }
+        val store = store()
+        if (store == null) {
+            commit(of) { keep(of, storeId, choices, saved) }
             return@attempt
         }
         choices = choices.copy(events = choices.events.filterKeys { !gone(store, it) })
         val plan = ReminderPlan.of(ReminderPlan.reminders(store, expander, choices, now, zone()), choices.handled, now)
         plan.ring.maxOfOrNull { it.atMs }?.let { choices = choices.copy(handled = it) }
-        generation.commit(of) {
-            // Before anything shows. With no room to write it, a reminder twice is better than none.
-            runCatching { if (choices != saved) file(storeId).write(choices.encode()) }
-            mutableChoices.value = choices
+        commit(of) {
+            keep(of, storeId, choices, saved)
             (phone.shown() - plan.keep).forEach(phone::cancel)
             plan.ring.forEach { phone.show(it.slot, forMs = it.untilMs - now) }
             phone.wakeAt(plan.nextMs ?: (now + LOOK_AGAIN_MS), exact = plan.nextMs != null)
@@ -95,31 +121,62 @@ class Reminders(
     /** Back to what is set for every event. */
     fun followDefault(event: EventId) = change { it.copy(events = it.events - event) }
 
-    /** After a sign-in. Its account's choices stay. */
-    fun signedInAs(storeId: String, address: String) = attempt { of, current ->
-        if (current == storeId) write(of, storeId, read(storeId).copy(address = address.ifEmpty { null }))
+    /** After a sign-in. Its account's choices stay. An address that can't be saved now is saved at a later tick. */
+    fun signedInAs(storeId: String, address: String) {
+        attempt { of, current -> if (current == storeId) commit(of) { heard = storeId to address } }
+        tick()
     }
 
     /** For a deletion, once [generation] was raised: takes no lock that a tick may hold. */
     fun clear() {
+        heard = null
         mutableChoices.value = null
+        mutableProblem.value = null
         phone.clear()
     }
 
     /** What is due at this moment was passed over with the old choice, and doesn't ring for the new one. */
     private fun change(to: (ReminderChoices) -> ReminderChoices) {
-        attempt { of, storeId -> write(of, storeId, to(read(storeId)).copy(handled = clock())) }
+        attempt { of, storeId ->
+            // One that can't be read is never replaced; the tick below says so.
+            val choices = to(stored(storeId).addressed(storeId)).copy(handled = clock())
+            commit(of) {
+                val written = runCatching { file(storeId).write(choices.encode()) }.isSuccess
+                stillFor(of)
+                if (written) mutableChoices.value = choices
+                mutableProblem.value = if (written) null else Problem.UNSAVED
+            }
+        }
         tick()
     }
 
-    private fun write(of: Long, storeId: String, choices: ReminderChoices) = generation.commit(of) {
-        file(storeId).write(choices.encode())
+    /** Before anything shows. With no room to write it, a reminder twice is better than none. */
+    private fun keep(of: Long, storeId: String, choices: ReminderChoices, saved: ReminderChoices) {
+        if (choices != saved) runCatching { file(storeId).write(choices.encode()) }
+        stillFor(of)
         mutableChoices.value = choices
+        if (mutableProblem.value == Problem.UNREADABLE) mutableProblem.value = null
     }
 
-    /** A file that can't be read is as good as none: the person is asked again. */
-    private fun read(storeId: String): ReminderChoices =
-        runCatching { file(storeId).read()?.let(ReminderChoices::decode) }.getOrNull() ?: ReminderChoices()
+    /** An ending waits for a write only so long: one that took longer finds the account's things already cleared. */
+    private fun stillFor(of: Long) {
+        if (generation.now != of) throw EndedException()
+    }
+
+    /** [Generation.commit], which leaves nothing on screen and no alarm when the sign-in ended during it. */
+    private fun commit(of: Long, step: () -> Unit) = generation.commit(of) {
+        try {
+            step()
+        } finally {
+            if (generation.now != of) clear()
+        }
+    }
+
+    /** Throws for a file that can't be read: it may hold choices, so it isn't the same as none. */
+    private fun stored(storeId: String): ReminderChoices = file(storeId).read()?.let(ReminderChoices::decode) ?: ReminderChoices()
+
+    private fun ReminderChoices.addressed(storeId: String): ReminderChoices =
+        heard?.takeIf { it.first == storeId }?.let { copy(address = it.second.ifEmpty { null }) } ?: this
 
     /** Only what the calendar surely no longer has: one the list leaves out may come back. */
     private fun gone(store: LocalStore, event: EventId) = store.calendars().any { it.id == event.calendar } &&
@@ -131,7 +188,7 @@ class Reminders(
             // Read before the account it belongs to.
             val of = generation.now
             val storeId = account()
-            if (storeId == null) generation.commit(of) { clear() } else work(of, storeId)
+            if (storeId == null) commit(of) { clear() } else work(of, storeId)
         } catch (_: Exception) {
             // Ended meanwhile, or the store or file failed.
         }

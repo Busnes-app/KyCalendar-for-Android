@@ -23,6 +23,7 @@ import org.kysecurity.calendar.core.open.KeptAccount
 import org.kysecurity.calendar.core.open.OpenCalendar
 import org.kysecurity.calendar.core.open.Refusal
 import org.kysecurity.calendar.core.remind.ReminderChoices
+import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.view.EventDetails
 import org.kysecurity.calendar.core.view.EventId
 import org.kysecurity.calendar.core.view.Occurrence
@@ -43,13 +44,19 @@ class HostedCalendarTest {
     private var state by mutableStateOf<State>(State.Closed)
     private var covered by mutableStateOf(false)
     /** Most tests are about something else: the person has answered, and Android allows it. */
-    private var choices by mutableStateOf<ReminderChoices?>(ReminderChoices(answered = true))
+    private var choices by mutableStateOf<ReminderChoices?>(ReminderChoices(ME, answered = true))
+    private var problem by mutableStateOf<Reminders.Problem?>(null)
+    private var saves = true
     private var allowed by mutableStateOf(true)
     private val did = mutableListOf<String>()
     private var signIns = 0
     private var signOuts = 0
 
     private fun text(id: Int) = ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    private companion object {
+        const val ME = "me@example.com"
+    }
 
     private object NoAccount : KeptAccount {
         override fun openCalendar(served: ByteArray): OpenCalendar = error("not asked for")
@@ -69,10 +76,10 @@ class HostedCalendarTest {
             HostedCalendar(
                 state, covered, unopenable = false, today, ZoneOffset.UTC,
                 reminders = ReminderControls(
-                    choices, allowed, exact = true,
+                    choices, problem, allowed, exact = true,
                     onAnswer = { on ->
                         did += "answer $on"
-                        choices = choices?.copy(answered = true, lead = if (on) 10 else null)
+                        if (saves) choices = choices?.copy(answered = true, lead = if (on) 10 else null)
                     },
                     onLead = { did += "all $it" }, onEvent = { event, lead -> did += "${event.name} $lead" },
                     onFollowDefault = { did += "${it.name} as all" }, onAskAndroid = { did += "android" }, onOpenSettings = { did += "settings" },
@@ -154,7 +161,7 @@ class HostedCalendarTest {
 
     @Test
     fun androidAsksOnlyAfterTheExplanationAndAYes() {
-        choices = ReminderChoices()
+        choices = ReminderChoices(ME)
         allowed = false
         show()
         explanation.assertDoesNotExist() // nothing is open yet
@@ -169,7 +176,7 @@ class HostedCalendarTest {
 
     @Test
     fun notNowNeverAsksAndroid() {
-        choices = ReminderChoices()
+        choices = ReminderChoices(ME)
         allowed = false
         state = opened()
         show()
@@ -179,8 +186,44 @@ class HostedCalendarTest {
     }
 
     @Test
+    fun theExplanationGoesEvenIfTheAnswerIsNotSaved() {
+        choices = ReminderChoices(ME)
+        saves = false
+        state = opened()
+        show()
+        tap(R.string.reminder_not_now)
+        explanation.assertDoesNotExist()
+        problem = Reminders.Problem.UNSAVED
+        compose.onNodeWithTag("notice").assertTextContains(text(R.string.reminder_unsaved))
+        compose.onNodeWithTag("view-title").assertExists()
+    }
+
+    @Test
+    fun withoutTheAddressNothingIsAskedAndASignInIsOffered() {
+        choices = ReminderChoices()
+        state = opened()
+        show()
+        explanation.assertDoesNotExist()
+        compose.onNodeWithTag("notice").assertTextContains(text(R.string.reminder_no_address))
+        agenda()
+        row.performClick()
+        details.assertExists()
+        compose.onNodeWithTag("event-reminder").assertDoesNotExist()
+    }
+
+    @Test
+    fun choicesThatCannotBeReadAreSaid() {
+        choices = null
+        problem = Reminders.Problem.UNREADABLE
+        state = opened()
+        show()
+        explanation.assertDoesNotExist()
+        compose.onNodeWithTag("notice").assertTextContains(text(R.string.reminder_unreadable))
+    }
+
+    @Test
     fun turningRemindersOnLaterExplainsFirstToo() {
-        choices = ReminderChoices(answered = true, lead = null)
+        choices = ReminderChoices(ME, answered = true, lead = null)
         allowed = false
         state = opened()
         show()

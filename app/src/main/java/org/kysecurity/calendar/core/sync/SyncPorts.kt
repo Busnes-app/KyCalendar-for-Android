@@ -129,6 +129,12 @@ interface LocalStore {
     fun markVerified(calendar: String, name: String, etag: String)
 
     /**
+     * Every row of the calendar, verified or not, with its [ServerObject.sealed] left empty. Only a few are
+     * in memory at once. Not one transaction: a row written meanwhile may be missed.
+     */
+    fun eachWithoutSealed(calendar: String, each: (ServerObject) -> Unit)
+
+    /**
      * Moves the version that failed verification out of sight: never shown, never sent back. A
      * newer version of the same object stored since is kept.
      */

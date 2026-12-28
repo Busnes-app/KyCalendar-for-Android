@@ -57,8 +57,8 @@ class ReminderNotifications(private val context: Context) : ReminderPhone {
     override fun cancel(tag: String) = notifications.cancel(tag, ID)
 
     override fun wakeAt(atMs: Long, exact: Boolean) = when {
-        !exact -> alarms.set(AlarmManager.RTC, atMs, alarm())
-        this.exact -> alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, alarm())
+        exact && this.exact -> alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, alarm())
+        // Another look wakes the phone too: the reminders after it hang on it.
         else -> alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, alarm())
     }
 

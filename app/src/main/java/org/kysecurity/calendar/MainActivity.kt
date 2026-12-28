@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
         val unopenable by hosted.storeUnopenable.collectAsState()
         val calendars by hosted.opener.state.collectAsState()
         val choices by hosted.reminders.choices.collectAsState()
+        val problem by hosted.reminders.problem.collectAsState()
         fun work(step: () -> Unit) {
             lifecycleScope.launch(Dispatchers.IO) { step() }
         }
@@ -255,7 +256,7 @@ class MainActivity : ComponentActivity() {
                 today = day.first,
                 zone = day.second,
                 reminders = ReminderControls(
-                    choices, remindersAllowed, remindersExact,
+                    choices, problem, remindersAllowed, remindersExact,
                     onAnswer = { work { hosted.reminders.answer(it) } },
                     onLead = { work { hosted.reminders.setLead(it) } },
                     onEvent = { event, lead -> work { hosted.reminders.setEvent(event, lead) } },

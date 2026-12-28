@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.open.Refusal
+import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.view.EventOrigin
 import org.kysecurity.calendar.core.view.Occurrence
 import java.time.LocalDate
@@ -90,22 +91,28 @@ fun HostedCalendar(
     }
     val current = read?.takeIf { open != null && open.continues(it.from) }
     val shown = current?.occurrences.orEmpty().takeUnless { covered }.orEmpty()
-    val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null)
+    // Without the account's address nothing can remind, so nothing about it is asked either.
+    val choices = reminders.choices?.takeIf { it.address != null }
+    val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null) +
+        if (open != null && !covered && !unopenable) reminderNotices(reminders) else emptyList()
 
     // What to do once the explaining screen was agreed to.
     var turningOn by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun turnOn(choose: () -> Unit) = if (reminders.allowed) choose() else turningOn = choose
-    val choices = reminders.choices
-    val first = open != null && !covered && choices?.answered == false
+    // Answered on this visit, whether or not the answer could be saved.
+    var answered by remember { mutableStateOf(false) }
+    val first = open != null && !covered && choices?.answered == false && !answered
     if (first || turningOn != null) {
         val notNow = {
             if (first) reminders.onAnswer(false)
+            answered = true
             turningOn = null
         }
         BackHandler(onBack = notNow)
         ReminderExplanation(
             onContinue = {
                 turningOn?.invoke() ?: reminders.onAnswer(true)
+                answered = true
                 turningOn = null
                 if (!reminders.allowed) reminders.onAskAndroid()
             },
@@ -182,6 +189,16 @@ private fun notices(state: State, covered: Boolean, unopenable: Boolean, unreada
             if (Refusal.SHARED in refused) add(Notice(stringResource(R.string.calendar_shared)))
         }
     }
+}
+
+@Composable
+private fun reminderNotices(reminders: ReminderControls): List<Notice> = buildList {
+    when (reminders.problem) {
+        Reminders.Problem.UNREADABLE -> add(Notice(stringResource(R.string.reminder_unreadable)))
+        Reminders.Problem.UNSAVED -> add(Notice(stringResource(R.string.reminder_unsaved)))
+        null -> Unit
+    }
+    if (reminders.choices != null && reminders.choices.address == null) add(Notice(stringResource(R.string.reminder_no_address), signIn = true))
 }
 
 /** The brand, the first notice and the way to the account page, which has them all in full. */

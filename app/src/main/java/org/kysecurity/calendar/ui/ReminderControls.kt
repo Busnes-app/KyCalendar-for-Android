@@ -32,12 +32,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.remind.ReminderChoices
+import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.view.EventId
 
 /** The reminders as the screen shows and changes them. */
 class ReminderControls(
-    /** Null while they aren't known: nothing about them is shown or asked. */
+    /** Null while they aren't known: nothing about them is asked. */
     val choices: ReminderChoices?,
+    val problem: Reminders.Problem?,
     /** Android lets the app show notifications. */
     val allowed: Boolean,
     /** Android lets it ring at the minute. */

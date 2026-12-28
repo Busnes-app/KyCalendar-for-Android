@@ -55,21 +55,19 @@ data class ReminderPlan(
          * and cause a false reminder: the check against the sealed part needs the calendar's key, which a
          * locked phone doesn't have. A row that failed that check is left out.
          */
-        // ponytail: expands every object at every look; keep the results by ETag if large calendars make it slow.
+        // ponytail: expands every object at every look, one at a time; keep the results by ETag if large calendars make it slow.
         fun reminders(store: LocalStore, expander: SkeletonExpander, choices: ReminderChoices, nowMs: Long, zone: ZoneId): List<Reminder> {
             val from = Instant.ofEpochMilli(nowMs - LATE_MS)
             val to = Instant.ofEpochMilli(nowMs + LOOK_AHEAD_MS + ReminderChoices.LEADS.max() * MINUTE_MS)
-            val waiting = store.unverified().groupBy { it.calendar }
-            return store.calendars().filter { it.own }.flatMap { cal ->
-                (store.verified(cal.id) + waiting[cal.id].orEmpty()).flatMap { obj ->
-                    val lead = choices.leadOf(EventId(cal.id, obj.name))
-                    if (lead == null || obj.component != "VEVENT" || store.isQuarantined(cal.id, obj.name, obj.etag)) return@flatMap emptyList()
-                    // One that can't be read is left out on its own.
-                    runCatching {
-                        parse(expander.expand(obj.skeleton.toByteArray(Charsets.UTF_8), from, to, zone, choices.address.orEmpty()), lead, zone)
-                    }.getOrDefault(emptyList())
-                }
-            }.distinct()
+            val self = requireNotNull(choices.address) { "without it, declined events would remind" }
+            val found = linkedSetOf<Reminder>()
+            for (cal in store.calendars().filter { it.own }) store.eachWithoutSealed(cal.id) { obj ->
+                val lead = choices.leadOf(EventId(cal.id, obj.name))
+                if (lead == null || obj.component != "VEVENT" || store.isQuarantined(cal.id, obj.name, obj.etag)) return@eachWithoutSealed
+                // One that can't be read is left out on its own.
+                runCatching { parse(expander.expand(obj.skeleton.toByteArray(Charsets.UTF_8), from, to, zone, self), lead, zone) }.onSuccess(found::addAll)
+            }
+            return found.toList()
         }
 
         private fun parse(json: String, lead: Int, zone: ZoneId): List<Reminder> {

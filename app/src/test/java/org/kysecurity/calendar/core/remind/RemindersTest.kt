@@ -3,7 +3,6 @@ package org.kysecurity.calendar.core.remind
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -88,7 +87,10 @@ class RemindersTest {
     }
 
     @BeforeEach
-    fun calendars() = store.putCalendars(listOf(calendar("cal"), calendar("theirs", role = "reader"), calendar("team", kind = "group")))
+    fun signedIn() {
+        store.putCalendars(listOf(calendar("cal"), calendar("theirs", role = "reader"), calendar("team", kind = "group")))
+        reminders.signedInAs("aa", "me@example.com")
+    }
 
     @Test
     fun `an event rings once, 10 minutes before`() {
@@ -194,7 +196,6 @@ class RemindersTest {
             "a", timed(first), timed(first + 24 * hour), timed(first + 25 * hour).put("cancelled", true),
             timed(first + 26 * hour).put("declined", true),
         )
-        reminders.signedInAs("aa", "me@example.com")
         reminders.answer(true)
         assertEquals(setOf("me@example.com"), selves)
         tickAt(first - 10 * minute)
@@ -322,12 +323,11 @@ class RemindersTest {
         assertNull(reminders.choices.value)
         reminders.answer(true)
         reminders.signedInAs("aa", "x@example.com")
-        assertNull(saved.address)
+        assertEquals("me@example.com", saved.address)
     }
 
     @Test
     fun `each account has its own choices, and a new sign-in keeps them`() {
-        reminders.signedInAs("aa", "me@example.com")
         reminders.setLead(30)
         reminders.signedInAs("aa", "new@example.com")
         assertEquals("new@example.com" to 30, saved.address to saved.lead)
@@ -355,17 +355,106 @@ class RemindersTest {
     }
 
     @Test
-    fun `it rings with a full disk, and an unreadable file asks the person again`() {
+    fun `it rings with a full disk`() {
         val start = now + hour
         put("a", timed(start))
         reminders.answer(true)
         file().writeFails = true
         tickAt(start - 10 * minute)
         assertEquals(1, phone.rang.size)
+        // A choice that wasn't saved doesn't count, and the person hears of it.
+        reminders.setLead(null)
+        assertEquals(Reminders.Problem.UNSAVED, reminders.problem.value)
+        assertEquals(10, reminders.choices.value?.lead)
         file().writeFails = false
-        file().bytes = "no".toByteArray()
+        reminders.setLead(null)
+        assertNull(reminders.problem.value)
+        assertNull(saved.lead)
+    }
+
+    @Test
+    fun `choices that can't be read are kept and read again`() {
+        val start = now + hour
+        put("a", timed(start))
+        reminders.answer(true)
+        reminders.setLead(30)
+        tickAt(start - 30 * minute)
+        val before = file().bytes
+        for (damaged in listOf(false, true)) {
+            if (damaged) file().bytes = "no".toByteArray() else file().readFails = true
+            val there = file().bytes
+            reminders.tick()
+            reminders.answer(false)
+            reminders.setLead(5)
+            reminders.signedInAs("aa", "new@example.com")
+            assertTrue(there === file().bytes, "it was replaced")
+            assertNull(reminders.choices.value)
+            assertEquals(Reminders.Problem.UNREADABLE, reminders.problem.value)
+            assertEquals(setOf("at-$start"), phone.onScreen)
+            assertEquals(now + Reminders.RETRY_MS to false, phone.alarm)
+            file().readFails = false
+            file().bytes = before
+            reminders.tick()
+            assertNull(reminders.problem.value)
+            assertEquals("new@example.com" to 30, saved.address to saved.lead)
+        }
+        assertEquals(1, phone.rang.size)
+    }
+
+    @Test
+    fun `nothing rings while the account's address isn't known`() {
+        val start = now + hour
+        put("a", timed(start))
+        file().bytes = ReminderChoices(answered = true).encode()
+        reminders().tick()
+        assertNull(phone.alarm)
+        assertEquals(emptySet<String>(), selves)
+        // One that couldn't be saved counts from now on, and is saved later.
+        file().writeFails = true
+        reminders.signedInAs("aa", "me@example.com")
+        assertEquals(start - 10 * minute to true, phone.alarm)
+        assertNull(saved.address)
+        file().writeFails = false
         reminders.tick()
-        assertEquals(false, reminders.choices.value?.answered)
-        assertFalse(phone.onScreen.any())
+        assertEquals("me@example.com", saved.address)
+        assertEquals(setOf("me@example.com"), selves)
+    }
+
+    @Test
+    fun `a write that outlasts the end of the sign-in leaves nothing on the phone`() {
+        val start = now + hour
+        put("a", timed(start))
+        val steps = listOf<() -> Unit>({ tickAt(start - 10 * minute) }, { reminders.setLead(30) }, { reminders.answer(false) })
+        for (step in steps) {
+            now = start - hour
+            reminders.signedInAs("aa", "me@example.com")
+            reminders.answer(true)
+            phone.rang.clear()
+            file().onWrite = {
+                file().onWrite = {}
+                generation.raise()
+                account = null
+                reminders.clear()
+            }
+            step()
+            assertEquals(emptyList<String>(), phone.rang)
+            assertEquals(emptySet<String>(), phone.onScreen)
+            assertNull(phone.alarm)
+            assertNull(reminders.choices.value)
+            assertNull(reminders.problem.value)
+            account = "aa"
+            file().delete()
+        }
+    }
+
+    @Test
+    fun `an alarm is set before the look at the calendar begins`() {
+        put("a", timed(now + 5 * hour))
+        reminders.answer(true)
+        val during = mutableListOf<Pair<Long, Boolean>?>()
+        whileExpanding = { during += phone.alarm }
+        reminders.tick()
+        assertEquals(listOf<Pair<Long, Boolean>?>(now + Reminders.RETRY_MS to false), during)
+        assertEquals(now + 5 * hour - 10 * minute to true, phone.alarm)
     }
 }

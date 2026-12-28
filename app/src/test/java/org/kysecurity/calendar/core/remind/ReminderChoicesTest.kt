@@ -38,10 +38,11 @@ class ReminderChoicesTest {
     @Test
     fun `nothing rings before the person was asked`() {
         assertFalse(ReminderChoices().on)
-        assertTrue(ReminderChoices(answered = true).on)
-        assertFalse(ReminderChoices(answered = true, lead = null).on)
-        assertTrue(ReminderChoices(answered = true, lead = null, events = mapOf(EventId("cal", "a") to 5)).on)
-        assertFalse(ReminderChoices(answered = true, lead = null, events = mapOf(EventId("cal", "a") to null)).on)
+        assertFalse(ReminderChoices(answered = true).on)
+        assertTrue(ReminderChoices("me@example.com", answered = true).on)
+        assertFalse(ReminderChoices("me@example.com", answered = true, lead = null).on)
+        assertTrue(ReminderChoices("me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to 5)).on)
+        assertFalse(ReminderChoices("me@example.com", answered = true, lead = null, events = mapOf(EventId("cal", "a") to null)).on)
     }
 
     @Test

@@ -141,6 +141,9 @@
     <string name="reminder_setting_note">For events in your own calendars, on this phone only. All-day events remind you at 9:00. You can choose differently in an event\'s details.</string>
     <string name="reminder_blocked">Android blocks this app\'s notifications, so no reminder can appear.</string>
     <string name="reminder_inexact">Android doesn\'t let this app ring at an exact time, so a reminder can be about 10 minutes late.</string>
+    <string name="reminder_unreadable">Your reminder choices can\'t be read right now, so reminders may be missing. If this stays, sign out and sign in again.</string>
+    <string name="reminder_unsaved">Your last choice about reminders wasn\'t saved. Please choose again.</string>
+    <string name="reminder_no_address">Reminders are off until you sign in again.</string>
     <string name="reminder_label">Reminder</string>
     <string name="reminder_as_set">As for all events (%1$s)</string>
     <string name="reminder_off">Off</string>
