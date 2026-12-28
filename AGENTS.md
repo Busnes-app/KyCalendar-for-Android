@@ -405,6 +405,9 @@ calendar provider.
     checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease \
     checkExportedComponentsKrotriPlayStaging :app:assembleRelease
   ```
+- `screenshots.yml` runs `scripts/capture-screenshots.sh` when either file changes, or by hand. It takes
+  the store listing's phone pictures from Try demo; the chosen ones are in
+  `store/play/en-US/images/phoneScreenshots/`.
 - `checkGoCorePin` (CI, unit-test job) and the release job's check that every release APK carries
   `lib/arm64-v8a/libgojni.so` and no other ABI.
 - `app/lint.xml` documents every suppressed lint check.
