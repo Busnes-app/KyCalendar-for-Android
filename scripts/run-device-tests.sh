@@ -4,6 +4,7 @@ set -euo pipefail
 
 classes="
   org.kysecurity.calendar.GoCoreExpanderTest
+  org.kysecurity.calendar.keyring.SignInBrowserTest
   org.kysecurity.calendar.remind.ReminderDeviceTest
   org.kysecurity.calendar.storage.AccountStoresTest
   org.kysecurity.calendar.storage.RoomLocalStoreTest

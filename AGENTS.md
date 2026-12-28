@@ -91,6 +91,8 @@ calendar provider.
     the released one. `checkExportedComponents<Variant>` fails if any other build changes its package name,
     if a provider authority does not start with it, or if the callback App
     Link names any other host.
+  - The sign-in page opens from the started `MainActivity` (`keyring/SignInBrowser.kt`), never from the
+    application object: Android refuses that (`SignInBrowserTest`, instrumented).
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
   - The app never deletes an account. `AccountScreen` links a hosted account to its page at the issuer
