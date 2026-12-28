@@ -240,6 +240,9 @@ calendar provider.
   It runs after the GitHub release is public. If it fails, rerun that job alone within 7 days,
   while the `play-bundle` artifact is kept, or upload the release's `*-play.aab` in the console
   by hand. Never run the whole workflow again: the version is used.
+- **Test bundles:** `release.yml` with `bundle_only` signs and hands over the same `play-bundle`
+  artifact, but skips the attestation, the tag and the GitHub release. Play takes a `versionCode`
+  once, so raise it before the next upload or release.
 - **Release signing & store metadata:** `.github/workflows/release.yml` runs only via
   `workflow_dispatch` on `main` with the target `version` input (never by pushing a tag by hand;
   protected by `concurrency: release`). The unsigned `validate-and-build` job checks out the exact
