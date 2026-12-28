@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -21,7 +22,9 @@ import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.open.KeptAccount
 import org.kysecurity.calendar.core.open.OpenCalendar
 import org.kysecurity.calendar.core.open.Refusal
+import org.kysecurity.calendar.core.remind.ReminderChoices
 import org.kysecurity.calendar.core.view.EventDetails
+import org.kysecurity.calendar.core.view.EventId
 import org.kysecurity.calendar.core.view.Occurrence
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -35,10 +38,14 @@ class HostedCalendarTest {
     private val today = LocalDate.of(2026, 12, 27)
     private val event = Occurrence(
         "cal/a", "Dentist", "Home", Occurrence.AllDay(today, today.plusDays(1)),
-        EventDetails(location = "High Street 1", notes = "Bring the card"),
+        EventDetails(location = "High Street 1", notes = "Bring the card"), event = EventId("cal", "a"),
     )
     private var state by mutableStateOf<State>(State.Closed)
     private var covered by mutableStateOf(false)
+    /** Most tests are about something else: the person has answered, and Android allows it. */
+    private var choices by mutableStateOf<ReminderChoices?>(ReminderChoices(answered = true))
+    private var allowed by mutableStateOf(true)
+    private val did = mutableListOf<String>()
     private var signIns = 0
     private var signOuts = 0
 
@@ -61,6 +68,15 @@ class HostedCalendarTest {
         CalendarTheme(ThemeSelection(BuildConfig.DEFAULT_THEME_PAIR, ThemeMode.SYSTEM)) {
             HostedCalendar(
                 state, covered, unopenable = false, today, ZoneOffset.UTC,
+                reminders = ReminderControls(
+                    choices, allowed, exact = true,
+                    onAnswer = { on ->
+                        did += "answer $on"
+                        choices = choices?.copy(answered = true, lead = if (on) 10 else null)
+                    },
+                    onLead = { did += "all $it" }, onEvent = { event, lead -> did += "${event.name} $lead" },
+                    onFollowDefault = { did += "${it.name} as all" }, onAskAndroid = { did += "android" }, onOpenSettings = { did += "settings" },
+                ),
                 load = { open, _, _ -> load(open) },
                 onSignIn = { signIns++ }, onSignOut = { signOuts++ }, onDeleteAccount = null,
             )
@@ -131,6 +147,85 @@ class HostedCalendarTest {
         compose.onNodeWithText("Bring the card").assertExists()
         compose.onNodeWithText(text(R.string.event_close)).performClick()
         details.assertDoesNotExist()
+    }
+
+    private val explanation get() = compose.onNodeWithTag("reminder-explanation")
+    private fun tap(id: Int) = compose.onNodeWithText(text(id)).performScrollTo().performClick()
+
+    @Test
+    fun androidAsksOnlyAfterTheExplanationAndAYes() {
+        choices = ReminderChoices()
+        allowed = false
+        show()
+        explanation.assertDoesNotExist() // nothing is open yet
+        state = opened()
+        explanation.assertExists()
+        assertEquals(emptyList<String>(), did)
+        tap(R.string.reminder_continue)
+        assertEquals(listOf("answer true", "android"), did)
+        explanation.assertDoesNotExist()
+        compose.onNodeWithTag("view-title").assertExists()
+    }
+
+    @Test
+    fun notNowNeverAsksAndroid() {
+        choices = ReminderChoices()
+        allowed = false
+        state = opened()
+        show()
+        tap(R.string.reminder_not_now)
+        explanation.assertDoesNotExist()
+        assertEquals(listOf("answer false"), did)
+    }
+
+    @Test
+    fun turningRemindersOnLaterExplainsFirstToo() {
+        choices = ReminderChoices(answered = true, lead = null)
+        allowed = false
+        state = opened()
+        show()
+        compose.onNodeWithText(text(R.string.action_account)).performClick()
+        fun pick(option: Int) {
+            compose.onNodeWithTag("reminder-setting").performScrollTo().performClick()
+            compose.onNodeWithTag("reminder-setting-$option").performClick()
+        }
+        pick(4) // 15 minutes
+        explanation.assertExists()
+        tap(R.string.reminder_not_now)
+        assertEquals(emptyList<String>(), did)
+        pick(4)
+        tap(R.string.reminder_continue)
+        assertEquals(listOf("all 15", "android"), did)
+        pick(0)
+        explanation.assertDoesNotExist()
+        assertEquals("all null", did.last())
+    }
+
+    @Test
+    fun blockedNotificationsAreSaidAndLeadToTheSettings() {
+        allowed = false
+        state = opened()
+        show()
+        compose.onNodeWithText(text(R.string.action_account)).performClick()
+        compose.onNodeWithText(text(R.string.reminder_blocked)).assertExists()
+        tap(R.string.action_settings)
+        assertEquals(listOf("settings"), did)
+    }
+
+    @Test
+    fun anEventHasItsOwnReminder() {
+        state = opened()
+        show()
+        agenda()
+        row.performClick()
+        fun pick(option: Int) {
+            compose.onNodeWithTag("event-reminder").performScrollTo().performClick()
+            compose.onNodeWithTag("event-reminder-$option").performClick()
+        }
+        pick(1)
+        pick(2)
+        pick(0)
+        assertEquals(listOf("a null", "a 0", "a as all"), did)
     }
 
     @Test

@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.kysecurity.calendar.core.view.EventId
 import org.kysecurity.calendar.core.view.Occurrence
 import org.kysecurity.calendar.core.view.OccurrenceJson
 import java.time.Instant
@@ -21,8 +22,8 @@ class GoCoreExpanderTest {
     @Test
     fun aWeeklyRuleWithAnExceptionAndAnAllDayEventExpand() {
         val zone = ZoneId.of("America/New_York")
-        val json = GoCoreExpander.expand(skeleton, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), zone)
-        val got = OccurrenceJson.parse(json, "cal/obj", "Work") { "Event" to null }
+        val json = GoCoreExpander.expand(skeleton, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), zone, "")
+        val got = OccurrenceJson.parse(json, EventId("cal", "obj"), "Work") { "Event" to null }
         val timed = got.mapNotNull { (it.time as? Occurrence.Timed)?.start }
         assertEquals(
             listOf("2026-12-01T10:00:00Z", "2026-12-15T10:00:00Z", "2026-12-22T10:00:00Z").map(Instant::parse),

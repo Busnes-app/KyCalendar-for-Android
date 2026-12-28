@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.kysecurity.calendar.core.view.EventDraft
+import org.kysecurity.calendar.core.view.EventId
 import org.kysecurity.calendar.core.view.Occurrence
 import org.kysecurity.calendar.core.view.OccurrenceJson
 import org.kysecurity.calendar.core.view.RepeatPreset
@@ -28,8 +29,8 @@ class GoCoreEventDraftTest {
     private fun occurrences(draft: EventDraft): List<Occurrence> {
         val split = Mobile.newEvent(draft.toFields().toByteArray(), now)
         try {
-            val json = GoCoreExpander.expand(split.skeleton(), Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), london)
-            return OccurrenceJson.parse(json, "cal/obj", "Work") { "Event" to null }
+            val json = GoCoreExpander.expand(split.skeleton(), Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), london, "")
+            return OccurrenceJson.parse(json, EventId("cal", "obj"), "Work") { "Event" to null }
         } finally {
             split.close()
         }
