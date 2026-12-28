@@ -84,7 +84,10 @@ class Reminders(
         }
         var choices = saved.addressed(storeId)
         // The clock was set back: what comes now is new. A small correction isn't that.
-        if (choices.handled > now + CLOCK_STEP_MS) choices = choices.copy(handled = now)
+        choices = choices.copy(
+            rang = choices.rang.filterValues { it > now - REMEMBER_MS && it <= now + CLOCK_STEP_MS },
+            changed = if (choices.changed > now + CLOCK_STEP_MS) now else choices.changed,
+        )
         if (!choices.on) {
             commit(of) {
                 keep(of, storeId, choices, saved)
@@ -100,8 +103,11 @@ class Reminders(
             return@attempt
         }
         choices = choices.copy(events = choices.events.filterKeys { !gone(store, it) })
-        val plan = ReminderPlan.of(ReminderPlan.reminders(store, expander, choices, now, zone()), choices.handled, now)
-        plan.ring.maxOfOrNull { it.atMs }?.let { choices = choices.copy(handled = it) }
+        val reminders = ReminderPlan.reminders(store, expander, choices, now, zone())
+        val passed = ReminderPlan.of(reminders.filter { it.atMs <= choices.changed }, choices.rang, now).ring
+        choices = choices.copy(rang = choices.rang + passed.map { it.slot.tag to it.atMs }, changed = 0)
+        val plan = ReminderPlan.of(reminders, choices.rang, now)
+        choices = choices.copy(rang = choices.rang + plan.ring.map { it.slot.tag to it.atMs })
         commit(of) {
             keep(of, storeId, choices, saved)
             (phone.shown() - plan.keep).forEach(phone::cancel)
@@ -139,7 +145,7 @@ class Reminders(
     private fun change(to: (ReminderChoices) -> ReminderChoices) {
         attempt { of, storeId ->
             // One that can't be read is never replaced; the tick below says so.
-            val choices = to(stored(storeId).addressed(storeId)).copy(handled = clock())
+            val choices = to(stored(storeId).addressed(storeId)).copy(changed = clock())
             commit(of) {
                 val written = runCatching { file(storeId).write(choices.encode()) }.isSuccess
                 stillFor(of)
@@ -198,5 +204,8 @@ class Reminders(
         const val LOOK_AGAIN_MS = 24 * 3_600_000L
         const val RETRY_MS = 15 * 60_000L
         const val CLOCK_STEP_MS = 60_000L
+
+        /** Longer than any reminder stays of use. */
+        const val REMEMBER_MS = 24 * 3_600_000L
     }
 }

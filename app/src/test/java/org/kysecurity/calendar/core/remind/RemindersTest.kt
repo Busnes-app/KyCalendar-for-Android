@@ -14,6 +14,7 @@ import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.view.EventId
 import org.kysecurity.calendar.core.view.SkeletonExpander
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -160,7 +161,7 @@ class RemindersTest {
         reminders.answer(true)
         assertEquals(at("2026-12-29T09:00") to true, phone.alarm)
         tickAt(at("2026-12-29T11:59")) // the phone was off
-        val tag = "day-${at("2026-12-29T00:00")}"
+        val tag = "day-${Instant.parse("2026-12-29T00:00:00Z").toEpochMilli()}"
         assertEquals(listOf(tag), phone.rang)
         tickAt(at("2026-12-29T12:01"))
         assertEquals(emptySet<String>(), phone.onScreen)
@@ -217,6 +218,64 @@ class RemindersTest {
         reminders.answer(true)
         tickAt(start - 10 * minute)
         assertEquals(listOf("at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `events that start together ring at each time that was chosen for one`() {
+        val start = now + 2 * hour
+        put("a", timed(start))
+        put("b", timed(start))
+        reminders.answer(true)
+        reminders.setEvent(EventId("cal", "a"), 60)
+        tickAt(start - 60 * minute)
+        assertEquals(listOf("at-$start"), phone.rang)
+        assertEquals(start - 10 * minute to true, phone.alarm)
+        repeat(2) { tickAt(start - 10 * minute + it) }
+        assertEquals(listOf("at-$start", "at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `an event that arrives late rings although another rang meanwhile`() {
+        val start = now + hour
+        put("a", timed(start + 5 * minute))
+        reminders.answer(true)
+        tickAt(start - 5 * minute)
+        assertEquals(listOf("at-${start + 5 * minute}"), phone.rang)
+        put("b", timed(start))
+        repeat(2) { tickAt(start - 4 * minute + it) }
+        assertEquals(listOf("at-${start + 5 * minute}", "at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `an event that arrives late rings although a choice changed meanwhile`() {
+        val start = now + 5 * minute
+        put("a", timed(start + minute))
+        reminders.answer(true)
+        put("b", timed(start))
+        repeat(2) { tickAt(now + minute) }
+        assertEquals(listOf("at-$start"), phone.rang)
+    }
+
+    @Test
+    fun `what rang is forgotten after a day`() {
+        val start = now + hour
+        put("a", timed(start))
+        reminders.answer(true)
+        tickAt(start - 10 * minute)
+        assertEquals(mapOf("at-$start" to start - 10 * minute), saved.rang)
+        tickAt(now + Reminders.REMEMBER_MS)
+        assertEquals(emptyMap<String, Long>(), saved.rang)
+    }
+
+    @Test
+    fun `an all-day event rings once when the person travels east`() {
+        put("a", day("2026-12-29"))
+        reminders.answer(true)
+        tickAt(at("2026-12-29T09:30"))
+        zone = ZoneId.of("Europe/Helsinki")
+        reminders.tick()
+        assertEquals(1, phone.rang.size)
+        assertEquals(phone.rang.toSet(), phone.onScreen)
     }
 
     @Test

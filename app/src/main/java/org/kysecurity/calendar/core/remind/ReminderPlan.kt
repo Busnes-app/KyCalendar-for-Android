@@ -11,8 +11,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
-/** When something starts: one notification each, however many events start then. */
+/**
+ * When something starts: one notification each, however many events start then. [startMs] of a day is
+ * its start in UTC, so that it is the same day in every time zone.
+ */
 data class Slot(val startMs: Long, val allDay: Boolean) {
     /** Names the notification. Other apps may be able to read it, so it says no more than the time. */
     val tag: String get() = (if (allDay) "day-" else "at-") + startMs
@@ -40,10 +44,11 @@ data class ReminderPlan(
         val ALL_DAY_AT: LocalTime = LocalTime.of(9, 0)
         val ALL_DAY_UNTIL: LocalTime = LocalTime.of(12, 0)
 
-        fun of(reminders: List<Reminder>, handledMs: Long, nowMs: Long): ReminderPlan {
+        /** [rang]: see [ReminderChoices.rang]. */
+        fun of(reminders: List<Reminder>, rang: Map<String, Long>, nowMs: Long): ReminderPlan {
             val due = reminders.filter { it.atMs <= nowMs && nowMs <= it.untilMs }
             return ReminderPlan(
-                ring = due.filter { it.atMs > handledMs }.sortedBy { it.atMs }.associateBy { it.slot }.values.toList(),
+                ring = due.filter { it.atMs > (rang[it.slot.tag] ?: Long.MIN_VALUE) }.sortedBy { it.atMs }.associateBy { it.slot }.values.toList(),
                 keep = due.map { it.slot.tag }.toSet(),
                 nextMs = reminders.map { it.atMs }.filter { it > nowMs && it <= nowMs + LOOK_AHEAD_MS }.minOrNull(),
             )
@@ -76,7 +81,7 @@ data class ReminderPlan(
                 if (o.get("all_day") as Boolean) {
                     val day = LocalDate.parse(o.strictString("first_date"))
                     fun at(time: LocalTime) = day.atTime(time).atZone(zone).toInstant().toEpochMilli()
-                    Reminder(Slot(day.atStartOfDay(zone).toInstant().toEpochMilli(), allDay = true), at(ALL_DAY_AT), at(ALL_DAY_UNTIL))
+                    Reminder(Slot(day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), allDay = true), at(ALL_DAY_AT), at(ALL_DAY_UNTIL))
                 } else {
                     val start = o.strictLong("start_ms")
                     Reminder(Slot(start, allDay = false), start - lead * MINUTE_MS, start + LATE_MS)

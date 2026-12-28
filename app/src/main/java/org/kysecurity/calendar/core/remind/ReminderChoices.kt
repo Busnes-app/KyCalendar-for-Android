@@ -21,8 +21,14 @@ data class ReminderChoices(
     val lead: Int? = DEFAULT_LEAD,
     /** An event's own choice, null for off. A repeating event has one for the whole series. */
     val events: Map<EventId, Int?> = emptyMap(),
-    /** Epoch milliseconds: what was due up to here has rung or was passed over, and doesn't ring again. */
-    val handled: Long = 0,
+    /**
+     * What rang lately or was passed over: the [Slot.tag] with the time its reminder was due. That one and
+     * an earlier one for the same start don't ring again. One for each start, not one time for all: a sync
+     * may bring an event whose reminder was due before another one rang.
+     */
+    val rang: Map<String, Long> = emptyMap(),
+    /** When a choice changed: the next look passes over what was due up to then. 0 when it has. */
+    val changed: Long = 0,
 ) {
     init {
         require((events.values + lead).all { it == null || it in LEADS })
@@ -39,7 +45,8 @@ data class ReminderChoices(
         .put("answered", answered)
         .put("lead", lead ?: OFF)
         .put("events", JSONArray(events.map { (e, lead) -> JSONObject().put("calendar", e.calendar).put("name", e.name).put("lead", lead ?: OFF) }))
-        .put("handled", handled)
+        .put("rang", JSONArray(rang.map { (tag, at) -> JSONObject().put("tag", tag).put("at", at) }))
+        .put("changed", changed)
         .toString().toByteArray()
 
     companion object {
@@ -57,7 +64,8 @@ data class ReminderChoices(
                 answered = o.get("answered") as? Boolean ?: throw JSONException("answered is not a boolean"),
                 lead = o.lead(),
                 events = o.objects("events").associate { EventId(it.strictString("calendar"), it.strictString("name")) to it.lead() },
-                handled = o.strictLong("handled"),
+                rang = o.objects("rang").associate { it.strictString("tag") to it.strictLong("at") },
+                changed = o.strictLong("changed"),
             )
         }
 

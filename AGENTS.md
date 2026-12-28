@@ -193,9 +193,11 @@ calendar provider.
     wakes the phone, also the daily look with nothing to ring.
   - A reminder says only when something starts, never which event or calendar. It is private on the
     lock screen, where its public version names only the channel.
+  - What rang is remembered for each start (`ReminderChoices.rang`, for a day), so a late sync still reminds. Events that
+    start together ring once for each time the person chose for them.
   - Only the account's own, never shared calendars remind, and no cancelled, declined or quarantined event.
   - `reminders.<store ID>.bin` holds the account's own address (the Go core needs it to see what the person
-    declined) and the reminder choices, by event ID. It is sealed, never backed up, never sent, and usable while the
+    declined), the reminder choices, by event ID, and the starts of what rang in the last day. It is sealed, never backed up, never sent, and usable while the
     phone is locked, after its first unlock. A sign-out and a confirmed removal both delete it, also where the floor
     stays (`AccountStoresTest`). Nothing opened goes in there.
   - Without that address nothing rings and nothing is asked: only a sign-in brings it. One that couldn't be saved is
