@@ -17,6 +17,7 @@ import org.junit.Test
 import org.kysecurity.calendar.CalendarApp
 import org.kysecurity.calendar.MainActivity
 import org.kysecurity.calendar.core.keyring.AllowedBrowser
+import kotlin.concurrent.thread
 
 /** The start of the sign-in page as Android sees it; the monitor stands in for the browser. */
 class SignInBrowserTest {
@@ -53,6 +54,28 @@ class SignInBrowserTest {
             assertEquals(1, page.hits)
             scenario.moveToState(Lifecycle.State.RESUMED)
             assertTrue(open())
+        }
+    }
+
+    /** Else a page chosen just before could open after the person has left. */
+    @Test
+    fun leavingWaitsForALaunchUnderWay() {
+        val browsers = SignInBrowser()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity(browsers::shown)
+            var leaving: Thread? = null
+            var waited = false
+            assertTrue(
+                browsers.open("https://id.example.test/authorize", browser) { activity, _, _ ->
+                    leaving = thread { browsers.left(activity) }
+                    leaving?.join(500)
+                    waited = leaving?.isAlive == true
+                    true
+                },
+            )
+            leaving?.join()
+            assertTrue(waited)
+            assertFalse(browsers.open("https://id.example.test/authorize", browser) { _, _, _ -> true })
         }
     }
 }

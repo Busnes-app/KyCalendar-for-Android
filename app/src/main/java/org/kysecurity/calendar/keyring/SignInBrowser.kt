@@ -9,20 +9,23 @@ import java.lang.ref.WeakReference
  * object, and a page opened from the screen stays in the app's own task, where the callback closes it.
  */
 class SignInBrowser {
-    @Volatile
     private var screen = WeakReference<Activity>(null)
 
     /** From `onStart`. */
+    @Synchronized
     fun shown(activity: Activity) {
         screen = WeakReference(activity)
     }
 
-    /** From `onStop`: nothing opens over another app once the person has left this one. */
+    /** From `onStop`: nothing opens over another app once the person has left this one. Waits for a
+     *  launch under way, so none starts after it. */
+    @Synchronized
     fun left(activity: Activity) {
         if (screen.get() === activity) screen = WeakReference(null)
     }
 
-    /** False when no page opened. */
+    /** False when no page opened. Never waits for the main thread, which may be in [left]. */
+    @Synchronized
     fun open(
         url: String,
         browser: AllowedBrowser,
