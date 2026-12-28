@@ -160,7 +160,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         val api = checkedApi()
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
         mutableBehind.value = false // what the account before it left says nothing about this one
-        OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys) { mutableBehind.value = !it }, store, db::close)
+        OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys) { complete ->
+            store.whileCurrent { mutableBehind.value = !complete }
+        }, store, db::close)
     }
 
     /** What Android lets the reminders do. */

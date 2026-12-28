@@ -100,13 +100,16 @@ class HttpSyncApi(
             }
         }
 
-    /** The inbox wrap travels in `params`, in the URL alphabet. Any other set of slots is not one this app can read. */
+    /**
+     * The inbox wrap travels in `params`, in the URL alphabet. Slots of other kinds are for other ways to
+     * unlock and stay unread; slots without the keyring one are not an account this app can read.
+     */
     override fun slot(): ApiResult<KeyringSlot?> =
         call("GET", ACCOUNT + "slots") { body ->
             val slots = JSONObject(body).objects("slots")
             if (slots.isEmpty()) return@call null
-            val slot = slots.singleOrNull() ?: throw JSONException("more than one slot")
-            if (slot.strictString("slot_id") != KEYRING || slot.strictString("kind") != KEYRING) throw JSONException("not a keyring slot")
+            val slot = slots.singleOrNull { it.strictString("slot_id") == KEYRING } ?: throw JSONException("not one keyring slot")
+            if (slot.strictString("kind") != KEYRING) throw JSONException("not a keyring slot")
             KeyringSlot(
                 wrapped = slot.bytes("wrapped"),
                 inboxWrap = KeyringProtocol.decodeStrictBase64UrlNoPad(slot.strictString("params"))?.takeIf { it.isNotEmpty() }

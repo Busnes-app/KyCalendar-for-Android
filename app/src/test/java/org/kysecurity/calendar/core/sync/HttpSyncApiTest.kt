@@ -206,10 +206,14 @@ class HttpSyncApiTest {
         assertArrayEquals(byteArrayOf(-5, -1), got.inboxWrap)
         assertArrayEquals(byteArrayOf(3), got.accountWrap)
         assertArrayEquals(byteArrayOf(4), got.accountWrapRecord)
+        // Another way to unlock, beside it.
+        val device = """{"slot_id":"d1","kind":"device","wrapped":"AQ==","params":"","account_wrap":"","account_wrap_record":null}"""
+        reply = Reply(200, """{"slots":[$device,$good]}""")
+        assertArrayEquals(byteArrayOf(3), (api(origin).slot() as ApiResult.Ok).value!!.accountWrap)
         reply = Reply(200, """{"slots":[]}""")
         assertEquals(ApiResult.Ok(null), api(origin).slot())
         for (bad in listOf(
-            "$good,$good", good.replace(""""kind":"keyring"""", """"kind":"passkey""""), good.replace(""""slot_id":"keyring"""", """"slot_id":"x""""),
+            "$good,$good", device, "$device,$good,$good", good.replace(""""kind":"keyring"""", """"kind":"passkey""""), good.replace(""""slot_id":"keyring"""", """"slot_id":"x""""),
             good.replace("-_8", "+/8="), good.replace("-_8", ""), good.replace("Aw==", ""), good.replace("BA==", "!"), "{}",
         )) {
             reply = Reply(200, """{"slots":[$bad]}""")
@@ -305,6 +309,9 @@ class HttpSyncApiTest {
         var reply = Reply(200, good.toString())
         val (origin, _) = serve { reply }
         assertTrue(api(origin).getObject("cal_1", "a.ics") is ApiResult.Ok)
+        // As many as the server serves: what the core doesn't open must not stop the calendar.
+        reply = Reply(200, keys(List(64) { key }.toString()).toString())
+        assertEquals(64, (api(origin).getObject("cal_1", "a.ics") as ApiResult.Ok).value.workerKeys.size)
         for (bad in listOf(
             JSONObject(good.toString()).put("name", "b.ics"), // another object (M1)
             JSONObject(good.toString()).put("etag", "$TAG1\r\nX-Evil: 1"), // not a version (M2)
@@ -326,7 +333,7 @@ class HttpSyncApiTest {
             keys("[${key.replace("\"w\"", "\"\"")}]"),
             keys("[${key.replace(":0", ":-1")}]"),
             keys("[${key.replace("AQ==", "")}]"),
-            keys(List(17) { key }.toString()),
+            keys(List(65) { key }.toString()),
         )) {
             reply = Reply(200, bad.toString())
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).getObject("cal_1", "a.ics"), bad.toString())

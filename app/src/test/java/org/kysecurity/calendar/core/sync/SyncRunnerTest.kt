@@ -218,6 +218,17 @@ class SyncRunnerTest {
     }
 
     @Test
+    fun whatAPassFoundIsNotSaidOfTheNextSession() {
+        val generation = Generation()
+        val guarded = GenerationStore(store, generation, generation.now)
+        val said = mutableListOf<String>()
+        guarded.whileCurrent { said += "before" }
+        generation.raise()
+        guarded.whileCurrent { said += "after" }
+        assertEquals(listOf("before"), said)
+    }
+
+    @Test
     fun whoOpensCalendarsHearsWhenTheKeysAreRead() {
         api.calendarList = ApiResult.Ok(listOf(calendar("cal")))
         val heard = mutableListOf<Any>()

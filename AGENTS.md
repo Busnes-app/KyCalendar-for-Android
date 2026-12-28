@@ -331,6 +331,8 @@ calendar provider.
   cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
   is never sent. An ETag here is the server's plain hex SHA-256, unquoted, and goes back in `If-Match` as
   it came. Plain loopback HTTP exists only in unit tests.
+  `RecordedServerTest` replays answers KyCalendar's own handlers gave (`kycalendar-server/sync.json`): when a
+  route or field changes, record them again from the real server, never write its answers by hand.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   hourly network-constrained WorkManager job (`UpdatedReceiver` schedules it after an app update too), an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
