@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.kysecurity.calendar.core.keyring.AllowedBrowser
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
@@ -142,6 +143,11 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
 
+    private val mutableBehind = MutableStateFlow(false)
+
+    /** The last sync of the signed-in account's calendars didn't get everything: something may be missing here. */
+    val behind: StateFlow<Boolean> = mutableBehind
+
     private val openSync: OpenSync = OpenSync(
         keeper,
         clock = SystemClock::elapsedRealtime,
@@ -153,7 +159,10 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
         val api = checkedApi()
         val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
-        OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys), store, db::close)
+        mutableBehind.value = false // what the account before it left says nothing about this one
+        OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys) { complete ->
+            store.whileCurrent { mutableBehind.value = !complete }
+        }, store, db::close)
     }
 
     /** What Android lets the reminders do. */

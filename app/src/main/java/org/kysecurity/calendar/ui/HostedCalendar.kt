@@ -53,8 +53,8 @@ private class Read(val from: State.Open, val month: YearMonth, val occurrences: 
 
 /**
  * The signed-in account's own calendars, to read. [state] says how far they are open; while [covered]
- * nothing of them is shown, and the place in them is kept. [load] reads one window of an opening, off
- * the main thread, or answers null when it can't.
+ * nothing of them is shown, and the place in them is kept. [behind]: the last sync didn't get everything.
+ * [load] reads one window of an opening, off the main thread, or answers null when it can't.
  *
  * Events are in memory only, and shown only while the opening they were read from lasts.
  *
@@ -65,6 +65,7 @@ fun HostedCalendar(
     state: State,
     covered: Boolean,
     unopenable: Boolean,
+    behind: Boolean,
     today: LocalDate,
     zone: ZoneId,
     reminders: ReminderControls,
@@ -93,7 +94,7 @@ fun HostedCalendar(
     val shown = current?.occurrences.orEmpty().takeUnless { covered }.orEmpty()
     // Without the account's address nothing can remind, so nothing about it is asked either.
     val choices = reminders.choices?.takeIf { it.address != null }
-    val notices = notices(state, covered, unopenable, unreadable = current != null && current.occurrences == null) +
+    val notices = notices(state, covered, unopenable, behind, unreadable = current != null && current.occurrences == null) +
         if (open != null && !covered && !unopenable) reminderNotices(reminders) else emptyList()
 
     // What to do once the explaining screen was agreed to.
@@ -168,7 +169,7 @@ private class Notice(val text: String, val signIn: Boolean = false)
 
 /** The most important first; empty when all is well. */
 @Composable
-private fun notices(state: State, covered: Boolean, unopenable: Boolean, unreadable: Boolean): List<Notice> {
+private fun notices(state: State, covered: Boolean, unopenable: Boolean, behind: Boolean, unreadable: Boolean): List<Notice> {
     if (covered) return listOf(Notice(stringResource(R.string.calendars_checking)))
     if (unopenable) return listOf(Notice(stringResource(R.string.store_unopenable)))
     return when (state) {
@@ -185,6 +186,7 @@ private fun notices(state: State, covered: Boolean, unopenable: Boolean, unreada
             if (Refusal.OLDER in refused) add(Notice(stringResource(R.string.calendar_older)))
             if (Refusal.NEW_KEY in refused) add(Notice(stringResource(R.string.calendar_new_key), signIn = true))
             if (Refusal.FAILED in refused || Refusal.ACCOUNT in refused) add(Notice(stringResource(R.string.calendar_failed)))
+            if (behind) add(Notice(stringResource(R.string.calendars_behind)))
             if (state.calendars.any { it.waiting }) add(Notice(stringResource(R.string.calendars_waiting)))
             if (Refusal.SHARED in refused) add(Notice(stringResource(R.string.calendar_shared)))
         }

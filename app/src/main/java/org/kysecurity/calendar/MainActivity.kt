@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
         val session by hosted.keeper.state.collectAsState()
         val signIn by hosted.signIn.state.collectAsState()
         val unopenable by hosted.storeUnopenable.collectAsState()
+        val behind by hosted.behind.collectAsState()
         val calendars by hosted.opener.state.collectAsState()
         val choices by hosted.reminders.choices.collectAsState()
         val problem by hosted.reminders.problem.collectAsState()
@@ -258,6 +259,7 @@ class MainActivity : ComponentActivity() {
                 state = calendars,
                 covered = covered,
                 unopenable = unopenable,
+                behind = behind,
                 today = day.first,
                 zone = day.second,
                 reminders = ReminderControls(

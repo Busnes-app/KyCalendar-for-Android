@@ -329,7 +329,10 @@ calendar provider.
 - **Network:** sync goes through `core/sync/HttpSyncApi` on a `DeviceTls` client: HTTPS only,
   the platform trust store plus `CertFloor`, redirects never followed, a bearer token and never a
   cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
-  is never sent. Plain loopback HTTP exists only in unit tests.
+  is never sent. An ETag here is the server's plain hex SHA-256, unquoted, and goes back in `If-Match` as
+  it came. Plain loopback HTTP exists only in unit tests.
+  `RecordedServerTest` replays answers KyCalendar's own handlers gave (`kycalendar-server/sync.json`): when a
+  route or field changes, record them again from the real server, never write its answers by hand.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   hourly network-constrained WorkManager job (`UpdatedReceiver` schedules it after an app update too), an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
@@ -337,6 +340,7 @@ calendar provider.
   signed in means that the store doesn't open: the session alone is checked (`SyncHost.checkSession`),
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
+  A pass that didn't get everything is said on the calendar screen (`HostedAccount.behind`).
   Each pass starts with a session check (`SessionKeeper.checked`). The staging build's runner leaves every
   row unverified: `CalendarOpener` checks each one when it opens it, and again when any part of it that the
   core is given has changed, whatever its ETag says.
