@@ -50,8 +50,11 @@ internal fun JSONArray.strings(): List<String> =
 
 /** The one form of an object's worker keys: how the server sends them and how the store keeps them. */
 object WorkerKeyJson {
-    /** The most worker keys one object may carry, as in the web client. */
-    const val MAX = 16
+    /**
+     * The most the server serves: one for each of an object's parts. The Go core opens fewer, but that is
+     * for it to refuse: refused here, one such object would stop its whole calendar.
+     */
+    const val MAX = 64
 
     fun parse(keys: JSONArray): List<WorkerKey> {
         if (keys.length() > MAX) throw JSONException("too many worker keys")

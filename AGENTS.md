@@ -91,6 +91,8 @@ calendar provider.
     the released one. `checkExportedComponents<Variant>` fails if any other build changes its package name,
     if a provider authority does not start with it, or if the callback App
     Link names any other host.
+  - The sign-in page opens from the started `MainActivity` (`keyring/SignInBrowser.kt`), never from the
+    application object: Android refuses that (`SignInBrowserTest`, instrumented).
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
 - **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
   - The app never deletes an account. `AccountScreen` links a hosted account to its page at the issuer
@@ -327,7 +329,10 @@ calendar provider.
 - **Network:** sync goes through `core/sync/HttpSyncApi` on a `DeviceTls` client: HTTPS only,
   the platform trust store plus `CertFloor`, redirects never followed, a bearer token and never a
   cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
-  is never sent. Plain loopback HTTP exists only in unit tests.
+  is never sent. An ETag here is the server's plain hex SHA-256, unquoted, and goes back in `If-Match` as
+  it came. Plain loopback HTTP exists only in unit tests.
+  `RecordedServerTest` replays answers KyCalendar's own handlers gave (`kycalendar-server/sync.json`): when a
+  route or field changes, record them again from the real server, never write its answers by hand.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   hourly network-constrained WorkManager job (`UpdatedReceiver` schedules it after an app update too), an expedited job per wake (`syncNow`), and a 60 s loop
   while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
@@ -335,6 +340,7 @@ calendar provider.
   signed in means that the store doesn't open: the session alone is checked (`SyncHost.checkSession`),
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
+  A pass that didn't get everything is said on the calendar screen (`HostedAccount.behind`).
   Each pass starts with a session check (`SessionKeeper.checked`). The staging build's runner leaves every
   row unverified: `CalendarOpener` checks each one when it opens it, and again when any part of it that the
   core is given has changed, whatever its ETag says.
@@ -373,8 +379,9 @@ calendar provider.
 - **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
   commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
   gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never
-  depend on a prebuilt AAR. `checkGoCorePin` fails when the checkout, the gitlink and the built AAR's
-  commit stamp disagree or the checkout has local changes.
+  depend on a prebuilt AAR. The script links with 16 KB segments, which phones with 16 KB memory
+  pages and Google Play need, and fails on any other size. `checkGoCorePin` fails when the checkout,
+  the gitlink and the built AAR's commit stamp disagree or the checkout has local changes.
 - **Event editor:** `ui/EventEditorScreen` edits an `EventDraft` (`core/view`), whose `toFields()`
   is the Go core's `calendar.EventFields` JSON and whose `problems()` mirror
   `calendar.ParseEventInput` so the form never offers what the core refuses; the Go core checks
@@ -405,6 +412,9 @@ calendar provider.
     checkExportedComponentsKrotriPlayRelease checkExportedComponentsKyFdroidRelease \
     checkExportedComponentsKrotriPlayStaging :app:assembleRelease
   ```
+- `screenshots.yml` runs `scripts/capture-screenshots.sh` when either file changes, or by hand. It takes
+  the store listing's phone pictures from Try demo; the chosen ones are in
+  `store/play/en-US/images/phoneScreenshots/`.
 - `checkGoCorePin` (CI, unit-test job) and the release job's check that every release APK carries
   `lib/arm64-v8a/libgojni.so` and no other ABI.
 - `app/lint.xml` documents every suppressed lint check.

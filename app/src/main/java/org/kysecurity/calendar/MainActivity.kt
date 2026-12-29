@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         day = LocalDate.now() to ZoneId.systemDefault()
+        (application as? CalendarApp)?.signInBrowser?.shown(this)
         val keeper = (application as? CalendarApp)?.hosted?.keeper ?: return
         covering?.cancel()
         covered = keeper.state.value == SessionState.Loading || keeper.isCheckDue()
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
     /** No calendar key stays open, also when the phone locks or turns: the next screen opens them again. */
     override fun onStop() {
         super.onStop()
+        (application as? CalendarApp)?.signInBrowser?.left(this)
         (application as? CalendarApp)?.hosted?.opener?.close()
     }
 
@@ -204,6 +206,7 @@ class MainActivity : ComponentActivity() {
         val session by hosted.keeper.state.collectAsState()
         val signIn by hosted.signIn.state.collectAsState()
         val unopenable by hosted.storeUnopenable.collectAsState()
+        val behind by hosted.behind.collectAsState()
         val calendars by hosted.opener.state.collectAsState()
         val choices by hosted.reminders.choices.collectAsState()
         val problem by hosted.reminders.problem.collectAsState()
@@ -256,6 +259,7 @@ class MainActivity : ComponentActivity() {
                 state = calendars,
                 covered = covered,
                 unopenable = unopenable,
+                behind = behind,
                 today = day.first,
                 zone = day.second,
                 reminders = ReminderControls(

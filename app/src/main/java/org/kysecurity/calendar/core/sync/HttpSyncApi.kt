@@ -100,13 +100,16 @@ class HttpSyncApi(
             }
         }
 
-    /** The inbox wrap travels in `params`, in the URL alphabet. Any other set of slots is not one this app can read. */
+    /**
+     * The inbox wrap travels in `params`, in the URL alphabet. Slots of other kinds are for other ways to
+     * unlock and stay unread; slots without the keyring one are not an account this app can read.
+     */
     override fun slot(): ApiResult<KeyringSlot?> =
         call("GET", ACCOUNT + "slots") { body ->
             val slots = JSONObject(body).objects("slots")
             if (slots.isEmpty()) return@call null
-            val slot = slots.singleOrNull() ?: throw JSONException("more than one slot")
-            if (slot.strictString("slot_id") != KEYRING || slot.strictString("kind") != KEYRING) throw JSONException("not a keyring slot")
+            val slot = slots.singleOrNull { it.strictString("slot_id") == KEYRING } ?: throw JSONException("not one keyring slot")
+            if (slot.strictString("kind") != KEYRING) throw JSONException("not a keyring slot")
             KeyringSlot(
                 wrapped = slot.bytes("wrapped"),
                 inboxWrap = KeyringProtocol.decodeStrictBase64UrlNoPad(slot.strictString("params"))?.takeIf { it.isNotEmpty() }
@@ -261,8 +264,11 @@ class HttpSyncApi(
         private val ACCOUNT = listOf("accounts", "me")
         private val JSON = "application/json".toMediaType()
 
-        /** A strong or weak entity tag of visible ASCII (RFC 9110 §8.8.3), safe to send back in If-Match. */
-        private val ETAG = Regex("""(W/)?"[\x21\x23-\x7E]*"""")
+        /**
+         * An object's version, as the server writes it: a SHA-256 in lower-case hex, without the quotation
+         * marks of an HTTP entity tag. The server compares `If-Match` as text, so it goes back as it came.
+         */
+        private val ETAG = Regex("[0-9a-f]{64}")
 
         /** A path segment the server may name: never empty, `.`, `..` or containing `/`. */
         fun isName(s: String): Boolean = s.isNotEmpty() && s != "." && s != ".." && '/' !in s
@@ -272,7 +278,7 @@ class HttpSyncApi(
         }
 
         private fun JSONObject.etag(): String =
-            strictString("etag").takeIf { ETAG.matches(it) } ?: throw JSONException("etag is not an entity tag")
+            strictString("etag").takeIf { ETAG.matches(it) } ?: throw JSONException("etag is not a version of the server's")
 
         private fun JSONObject.sameName(requested: String): String =
             strictString("name").takeIf { it == requested } ?: throw JSONException("a different object")

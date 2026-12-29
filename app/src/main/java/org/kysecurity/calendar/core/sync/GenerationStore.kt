@@ -14,6 +14,14 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
 
     private fun <T> commit(write: () -> T): T = generation.commit(mine, write)
 
+    /** Runs [say] unless the session has ended: what this work found out says nothing about the next one. */
+    fun whileCurrent(say: () -> Unit) {
+        try {
+            commit(say)
+        } catch (_: EndedException) {
+        }
+    }
+
     override fun putCalendars(calendars: List<ServerCalendar>) = commit { store.putCalendars(calendars) }
     override fun putWraps(wraps: List<CalendarWrap>) = commit { store.putWraps(wraps) }
     override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) = commit { store.appendChain(kind, calendar, records) }

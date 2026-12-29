@@ -54,6 +54,7 @@
     <string name="calendars_sign_in_again">This phone can\'t open the keys of your calendars. Sign in again to get them. Nothing was deleted.</string>
     <string name="calendars_account_changed">%1$s Your calendars stay closed, and nothing was deleted.</string>
     <string name="calendars_failed">Your calendars couldn\'t be opened just now. This phone tries again with the next sync.</string>
+    <string name="calendars_behind">The last sync didn\'t get everything, so events may be missing here. This phone tries again by itself.</string>
     <string name="calendar_new_key">A calendar has a new key. Sign in again to open it.</string>
     <string name="calendar_shared">Shared calendars can\'t be shown on this phone yet.</string>
     <string name="calendar_older">The server shows an older state of a calendar than this phone has seen, so that calendar stays closed.</string>
