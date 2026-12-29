@@ -62,7 +62,7 @@ class TaskEditorScreenTest {
         compose.onNodeWithTag("task-save").assertIsNotEnabled()
         compose.onNodeWithTag("task-title").performTextInput("Send the report")
         compose.onNodeWithTag("task-done").performClick()
-        compose.onNodeWithTag("priority-HIGH").performClick()
+        compose.onNodeWithTag("priority-HIGH").scrollIntoView().performClick()
         compose.onNodeWithTag("task-save").assertIsEnabled().performClick()
         assertEquals(Triple("Send the report", true, TaskPriority.HIGH), saved?.let { Triple(it.title, it.done, it.priority) })
         assertEquals(LocalDate.of(2026, 12, 21), saved?.dueDate)
@@ -101,7 +101,7 @@ class TaskEditorScreenTest {
         }
         compose.onNodeWithTag("task-title").performTextReplacement("Send the report")
         compose.onNodeWithTag("task-done").performClick()
-        compose.onNodeWithTag("priority-LOW").performClick()
+        compose.onNodeWithTag("priority-LOW").scrollIntoView().performClick()
         restore.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("task-title").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, androidx.compose.ui.text.AnnotatedString("Send the report")))
         compose.onNodeWithTag("task-done").assertIsOn()
