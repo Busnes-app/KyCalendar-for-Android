@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.view.DraftProblem
+import org.kysecurity.calendar.core.view.EditScope
 import org.kysecurity.calendar.core.view.EventDraft
 import org.kysecurity.calendar.core.view.RepeatPreset
 import java.time.Instant
@@ -70,38 +71,66 @@ import java.time.temporal.WeekFields
 private enum class Picker { START_DATE, START_TIME, END_DATE, END_TIME, ZONE }
 
 /**
- * The event editor (design §1.1): title, all-day, start and end, time zone, repeat presets,
- * location and notes. It produces an [EventDraft]; the Go core builds the event from its fields.
- * [canSave] is false until this phone can seal and sign (enrollment, C-2/A-3), and the form says so.
+ * The event editor for a new event (design §1.1), as Try demo shows it. [canSave] is false until this phone
+ * can seal and sign, and the form says so.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft) -> Unit, onCancel: () -> Unit) {
     // Saved across configuration changes (rotation, font scale, locale), so nothing typed is lost.
     var draft by rememberSaveable(stateSaver = EventDraftSaver) { mutableStateOf(initial) }
+    EventEditorForm(
+        draft, onDraft = { draft = it }, heading = stringResource(R.string.editor_new_event),
+        saveReason = if (canSave) null else stringResource(R.string.editor_save_after_setup),
+        onSave = { onSave(draft) }, onCancel = onCancel,
+    )
+}
+
+/**
+ * Title, all-day, start and end, time zone, repeat presets, location and notes. It keeps nothing itself: every
+ * change goes to [onDraft]. The Go core builds the event from the draft's fields.
+ *
+ * [stored] is the event being edited, null for a new one, and [scope] which of its dates the edit is about; one
+ * date has no repeat of its own. [enabled] is false while a save has no clear answer. [saveReason] says why Save is
+ * off. [top] stands above the fields.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun EventEditorForm(
+    draft: EventDraft,
+    onDraft: (EventDraft) -> Unit,
+    heading: String,
+    saveReason: String?,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+    stored: EventDraft? = null,
+    scope: EditScope = EditScope.ALL,
+    enabled: Boolean = true,
+    top: @Composable () -> Unit = {},
+) {
     var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
     val locale = LocalConfiguration.current.locales[0]
     val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
     val dateFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val timeFormat = remember(locale, use24Hour) { DateTimeFormatter.ofPattern(if (use24Hour) "HH:mm" else "h:mm a", locale) }
-    val problems = draft.problems()
+    // One set by a calendar with other limits blocks nothing while it stays as it is.
+    val problems = if (draft == stored) emptySet() else draft.problems()
     // System Back leaves the editor the way Cancel does, instead of finishing the activity.
-    BackHandler(onBack = onCancel)
+    BackHandler { if (enabled) onCancel() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.editor_cancel)) }
-                Text(stringResource(R.string.editor_new_event), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = onCancel, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.editor_cancel)) }
+                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Button(
-                    onClick = { onSave(draft) },
-                    enabled = canSave && problems.isEmpty(),
+                    onClick = onSave,
+                    enabled = enabled && saveReason == null && problems.isEmpty(),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("editor-save"),
                 ) { Text(stringResource(R.string.editor_save)) }
             }
-            if (!canSave) {
+            if (saveReason != null) {
                 Text(
-                    stringResource(R.string.editor_save_after_setup),
+                    saveReason,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp).testTag("editor-save-reason"),
@@ -112,8 +141,9 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                top()
                 OutlinedTextField(
-                    value = draft.title, onValueChange = { draft = draft.copy(title = it) },
+                    value = draft.title, onValueChange = { onDraft(draft.copy(title = it)) }, enabled = enabled,
                     label = { Text(stringResource(R.string.editor_title)) }, singleLine = true,
                     isError = DraftProblem.TITLE_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth().testTag("editor-title"),
@@ -122,21 +152,21 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(value = draft.allDay, role = Role.Switch, onValueChange = { draft = draft.copy(allDay = it) })
+                        .toggleable(value = draft.allDay, enabled = enabled, role = Role.Switch, onValueChange = { onDraft(draft.copy(allDay = it)) })
                         .testTag("editor-all-day"),
                 ) {
                     Text(stringResource(R.string.editor_all_day), modifier = Modifier.weight(1f))
-                    Switch(checked = draft.allDay, onCheckedChange = null)
+                    Switch(checked = draft.allDay, onCheckedChange = null, enabled = enabled)
                 }
                 WhenRow(
                     stringResource(R.string.editor_starts), draft.startDate.format(dateFormat),
                     if (draft.allDay) null else draft.startTime.format(timeFormat),
-                    { picker = Picker.START_DATE }, { picker = Picker.START_TIME }, "editor-start",
+                    { picker = Picker.START_DATE }, { picker = Picker.START_TIME }, "editor-start", enabled,
                 )
                 WhenRow(
                     stringResource(R.string.editor_ends), draft.endDate.format(dateFormat),
                     if (draft.allDay) null else draft.endTime.format(timeFormat),
-                    { picker = Picker.END_DATE }, { picker = Picker.END_TIME }, "editor-end",
+                    { picker = Picker.END_DATE }, { picker = Picker.END_TIME }, "editor-end", enabled,
                 )
                 if (DraftProblem.ENDS_BEFORE_START in problems) {
                     Text(
@@ -148,51 +178,19 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                 }
                 if (!draft.allDay) {
                     OutlinedButton(
-                        onClick = { picker = Picker.ZONE },
+                        onClick = { picker = Picker.ZONE }, enabled = enabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("editor-zone"),
                     ) { Text(stringResource(R.string.editor_zone, draft.zone.id)) }
                 }
-                Text(stringResource(R.string.editor_repeat), style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RepeatPreset.entries.forEach { p ->
-                        FilterChip(
-                            selected = draft.repeat == p,
-                            onClick = {
-                                val days = if (p == RepeatPreset.WEEKLY && draft.weekdays.isEmpty()) setOf(draft.startDate.dayOfWeek) else draft.weekdays
-                                draft = draft.copy(repeat = p, weekdays = days)
-                            },
-                            label = { Text(stringResource(repeatLabel(p))) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("repeat-${p.name}"),
-                        )
-                    }
-                }
-                if (draft.repeat == RepeatPreset.WEEKLY) {
-                    val first = WeekFields.of(locale).firstDayOfWeek
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        (0L until 7L).map { first.plus(it) }.forEach { d ->
-                            val on = d in draft.weekdays
-                            FilterChip(
-                                selected = on,
-                                onClick = { draft = draft.copy(weekdays = if (on) draft.weekdays - d else draft.weekdays + d) },
-                                label = { Text(d.getDisplayName(TextStyle.SHORT, locale)) },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                                    .semantics { contentDescription = d.getDisplayName(TextStyle.FULL, locale) }
-                                    .testTag("weekday-${d.name}"),
-                            )
-                        }
-                    }
-                    if (DraftProblem.NO_WEEKDAY in problems) {
-                        Text(stringResource(R.string.editor_pick_a_weekday), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                if (scope == EditScope.ALL) RepeatFields(draft, onDraft, stored, enabled)
                 OutlinedTextField(
-                    value = draft.location, onValueChange = { draft = draft.copy(location = it) },
+                    value = draft.location, onValueChange = { onDraft(draft.copy(location = it)) }, enabled = enabled,
                     label = { Text(stringResource(R.string.editor_location)) }, singleLine = true,
                     isError = DraftProblem.LOCATION_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = draft.notes, onValueChange = { draft = draft.copy(notes = it) },
+                    value = draft.notes, onValueChange = { onDraft(draft.copy(notes = it)) }, enabled = enabled,
                     label = { Text(stringResource(R.string.editor_notes)) }, minLines = 3,
                     isError = DraftProblem.NOTES_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth(),
@@ -215,7 +213,7 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                         state.selectedDateMillis?.let { ms ->
                             val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                             // Moving the start keeps the length; the end never moves on its own.
-                            draft = if (start) draft.withStartDate(d) else draft.copy(endDate = d)
+                            onDraft(if (start) draft.withStartDate(d) else draft.copy(endDate = d))
                         }
                         picker = null
                     }) { Text(stringResource(R.string.editor_ok)) }
@@ -232,7 +230,7 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                 confirmButton = {
                     TextButton(onClick = {
                         val chosen = LocalTime.of(state.hour, state.minute)
-                        draft = if (start) draft.withStartTime(chosen) else draft.copy(endTime = chosen)
+                        onDraft(if (start) draft.withStartTime(chosen) else draft.copy(endTime = chosen))
                         picker = null
                     }) { Text(stringResource(R.string.editor_ok)) }
                 },
@@ -240,7 +238,7 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
                 text = { TimePicker(state = state) },
             )
         }
-        Picker.ZONE -> ZonePicker(draft.zone, onPick = { draft = draft.copy(zone = it); picker = null }, onDismiss = { picker = null })
+        Picker.ZONE -> ZonePicker(draft.zone, onPick = { onDraft(draft.copy(zone = it)); picker = null }, onDismiss = { picker = null })
         null -> Unit
     }
 }
@@ -248,7 +246,9 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
 /** Keeps the event's length when its start date moves. */
 internal fun EventDraft.withStartDate(d: LocalDate): EventDraft {
     val days = java.time.temporal.ChronoUnit.DAYS.between(startDate, endDate)
-    return copy(startDate = d, endDate = d.plusDays(days))
+    // The one weekday of a weekly event is the day it starts on, and goes with it.
+    val moved = if (weekdays == setOf(startDate.dayOfWeek)) setOf(d.dayOfWeek) else weekdays
+    return copy(startDate = d, endDate = d.plusDays(days), weekdays = moved)
 }
 
 /** Keeps the event's length when its start time moves, carrying into the next day if needed. */
@@ -258,25 +258,70 @@ internal fun EventDraft.withStartTime(t: LocalTime): EventDraft {
     return copy(startTime = t, endDate = end.toLocalDate(), endTime = end.toLocalTime())
 }
 
+/** The presets, and the weekdays of a weekly event. A rule that no preset says stays, and nothing is offered in its place. */
+@Composable
+private fun RepeatFields(draft: EventDraft, onDraft: (EventDraft) -> Unit, stored: EventDraft?, enabled: Boolean) {
+    Text(stringResource(R.string.editor_repeat), style = MaterialTheme.typography.labelLarge)
+    if (draft.repeat == RepeatPreset.CUSTOM) {
+        Text(stringResource(R.string.editor_repeat_kept), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("repeat-kept"))
+        return
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (RepeatPreset.entries - RepeatPreset.CUSTOM).forEach { p ->
+            FilterChip(
+                selected = draft.repeat == p,
+                onClick = {
+                    val days = if (p == RepeatPreset.WEEKLY && draft.weekdays.isEmpty()) setOf(draft.startDate.dayOfWeek) else draft.weekdays
+                    onDraft(draft.copy(repeat = p, weekdays = if (p == draft.repeat) draft.weekdays else days))
+                },
+                enabled = enabled,
+                label = { Text(stringResource(repeatLabel(p))) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("repeat-${p.name}"),
+            )
+        }
+    }
+    if (draft.repeat == RepeatPreset.WEEKLY) {
+        val locale = LocalConfiguration.current.locales[0]
+        val first = WeekFields.of(locale).firstDayOfWeek
+        val fixed = draft.fixedDay(stored)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            (0L until 7L).map { first.plus(it) }.forEach { d ->
+                val on = d in draft.weekdays || d == fixed
+                FilterChip(
+                    selected = on,
+                    onClick = { onDraft(draft.copy(weekdays = if (on) draft.weekdays - d else draft.weekdays + d)) },
+                    // An event always repeats on the day it starts.
+                    enabled = enabled && d != fixed,
+                    label = { Text(d.getDisplayName(TextStyle.SHORT, locale)) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                        .semantics { contentDescription = d.getDisplayName(TextStyle.FULL, locale) }
+                        .testTag("weekday-${d.name}"),
+                )
+            }
+        }
+    }
+}
+
 private fun repeatLabel(p: RepeatPreset) = when (p) {
     RepeatPreset.NONE -> R.string.repeat_none
     RepeatPreset.DAILY -> R.string.repeat_daily
     RepeatPreset.WEEKLY -> R.string.repeat_weekly
     RepeatPreset.MONTHLY -> R.string.repeat_monthly
     RepeatPreset.YEARLY -> R.string.repeat_yearly
+    RepeatPreset.CUSTOM -> R.string.editor_repeat_kept
 }
 
 @Composable
-private fun WhenRow(label: String, date: String, time: String?, onDate: () -> Unit, onTime: () -> Unit, tag: String) {
+private fun WhenRow(label: String, date: String, time: String?, onDate: () -> Unit, onTime: () -> Unit, tag: String, enabled: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, modifier = Modifier.weight(1f))
         OutlinedButton(
-            onClick = onDate,
+            onClick = onDate, enabled = enabled,
             modifier = Modifier.heightIn(min = 48.dp).testTag("$tag-date").semantics { stateDescription = date },
         ) { Text(date) }
         if (time != null) {
             OutlinedButton(
-                onClick = onTime,
+                onClick = onTime, enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("$tag-time").semantics { stateDescription = time },
             ) { Text(time) }
         }

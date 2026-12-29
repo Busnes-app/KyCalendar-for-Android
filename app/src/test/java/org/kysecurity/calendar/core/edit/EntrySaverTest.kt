@@ -12,12 +12,17 @@ import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.SyncApi
 import org.kysecurity.calendar.core.sync.Written
 
+/** Version tags as the server makes them. */
+internal val V1 = "1".repeat(64)
+internal val V2 = "2".repeat(64)
+internal val V3 = "3".repeat(64)
+
 class EntrySaverTest {
     private val mine = "mine".toByteArray()
     private val missing = ApiResult.Failed(404, "not_found")
     private val new = Attempt("cal", "e.ics", null, "{}".toByteArray(), mine, "t0")
-    private val change = Attempt("cal", "e.ics", "\"1\"", "{}".toByteArray(), mine, "t0")
-    private val deletion = Attempt("cal", "e.ics", "\"1\"", null, null, "t0")
+    private val change = Attempt("cal", "e.ics", V1, "{}".toByteArray(), mine, "t0")
+    private val deletion = Attempt("cal", "e.ics", V1, null, null, "t0")
 
     private fun there(etag: String, sealed: String) =
         ApiResult.Ok(ServerObject("cal", "e.ics", etag, 1, "", sealed.toByteArray(), uid = "e", component = "VEVENT", workerKeys = emptyList()))
@@ -35,7 +40,7 @@ class EntrySaverTest {
         override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
             sent++
             return when (write) {
-                is ApiResult.Ok -> ApiResult.Ok(Written("\"2\"", 2))
+                is ApiResult.Ok -> ApiResult.Ok(Written(V2, 2))
                 is ApiResult.Failed -> write
                 is ApiResult.Unreachable -> write
             }
@@ -53,16 +58,16 @@ class EntrySaverTest {
 
     @Test fun `a lost answer is looked up and never sent again by itself`() {
         for (lost in listOf(ApiResult.Unreachable, ApiResult.Failed(503, null), ApiResult.Failed(200, "bad_response"), ApiResult.Failed(412, "conflict"))) {
-            assertEquals(Outcome.Done, send(new, Server(lost, there("\"2\"", "mine"))))
-            assertEquals(Outcome.Done, send(change, Server(lost, there("\"2\"", "mine"))))
-            assertEquals(Outcome.NotSaved, send(change, Server(lost, there("\"1\"", "old"))))
-            assertEquals(Outcome.NotSaved, send(deletion, Server(lost, there("\"1\"", "old"))))
+            assertEquals(Outcome.Done, send(new, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.Done, send(change, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.NotSaved, send(change, Server(lost, there(V1, "old"))))
+            assertEquals(Outcome.NotSaved, send(deletion, Server(lost, there(V1, "old"))))
             assertEquals(Outcome.Unknown, send(change, Server(lost)))
         }
     }
 
     @Test fun `another version is a conflict for a save and for a deletion`() {
-        val theirs = there("\"3\"", "theirs")
+        val theirs = there(V3, "theirs")
         for (a in listOf(new, change, deletion)) assertEquals(Outcome.Conflict(theirs.value), send(a, Server(ApiResult.Failed(412, "conflict"), theirs)))
     }
 
@@ -118,15 +123,15 @@ class EntrySaverTest {
     @Test fun `a refusal says nothing about an earlier try without an answer`() {
         val again = change.unanswered()
         for (no in listOf(ApiResult.Failed(409, "rotate_required"), ApiResult.Failed(429, null))) {
-            assertEquals(Outcome.Done, send(again, Server(no, there("\"2\"", "mine"))))
+            assertEquals(Outcome.Done, send(again, Server(no, there(V2, "mine"))))
             assertEquals(Outcome.Unknown, send(again, Server(no)))
         }
-        assertEquals(Outcome.KeysChanged, send(again, Server(ApiResult.Failed(409, "rotate_required"), there("\"1\"", "old"))))
+        assertEquals(Outcome.KeysChanged, send(again, Server(ApiResult.Failed(409, "rotate_required"), there(V1, "old"))))
     }
 
     @Test fun `an attempt is a whole save or a deletion of a named version`() {
         assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", null, null, null, "t0") }
-        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", "\"1\"", mine, null, "t0") }
+        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", V1, mine, null, "t0") }
         assertTrue(deletion.deletion && !new.deletion)
     }
 }

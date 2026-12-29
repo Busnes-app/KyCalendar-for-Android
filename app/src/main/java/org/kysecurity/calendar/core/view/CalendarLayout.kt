@@ -27,6 +27,8 @@ data class Occurrence(
     val details: EventDetails? = null,
     /** The stored event it comes from; null for a demo event. */
     val event: EventId? = null,
+    /** Which of a repeating event's dates it is, as the Go core names it; empty for an event that doesn't repeat. */
+    val recurrenceId: String = "",
 ) {
     sealed interface When
 

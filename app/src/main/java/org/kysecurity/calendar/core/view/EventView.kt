@@ -1,6 +1,5 @@
 package org.kysecurity.calendar.core.view
 
-import org.json.JSONException
 import org.json.JSONObject
 
 /** Who an event is from, when it isn't all the calendar holder's own. */
@@ -73,13 +72,5 @@ class EventView private constructor(
         }
 
         private fun JSONObject.text(cancelled: Boolean) = Text(string("title"), string("location"), string("notes"), cancelled)
-
-        private fun JSONObject.string(key: String, missing: String? = null): String =
-            if (missing != null && !has(key)) missing else get(key) as? String ?: throw JSONException("$key is not a string")
-
-        private fun JSONObject.bool(key: String): Boolean = get(key) as? Boolean ?: throw JSONException("$key is not a boolean")
-
-        /** Present only when true. */
-        private fun JSONObject.flag(key: String): Boolean = has(key) && bool(key)
     }
 }

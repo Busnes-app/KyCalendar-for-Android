@@ -47,6 +47,7 @@ class SyncedOccurrencesTest {
         put("b.ics", allDay, verified = false)
         val got = occurrences()
         assertEquals(listOf("cal_w/a.ics/u1/20261221T090000Z", "cal_w/b.ics/u2/"), got.map { it.key }.sorted())
+        assertEquals(setOf("20261221T090000Z", ""), got.map { it.recurrenceId }.toSet())
         assertEquals(listOf("a.ics", "b.ics"), got.map { it.title }.sorted())
         assertTrue(got.all { it.calendar == "Work" && it.details == EventDetails("l", "n") })
         assertEquals(Occurrence.AllDay(LocalDate.of(2026, 12, 25), LocalDate.of(2026, 12, 27)), got.single { it.allDay }.time)
