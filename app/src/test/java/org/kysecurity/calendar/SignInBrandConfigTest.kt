@@ -17,6 +17,7 @@ class SignInBrandConfigTest {
                 assertEquals("https://$cell", BuildConfig.HOSTED_ORIGIN)
                 assertEquals(if (BuildConfig.IS_STAGING) "https://id.staging.krotri.app" else "https://id.krotri.app", BuildConfig.HOSTED_ISSUER)
                 assertTrue(SignInConfig.hosted(BuildConfig.HOSTED_ORIGIN), "Krotri offers sign-in and shows no server entry")
+                assertEquals(cell, SignInConfig.callbackHost(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING))
                 assertEquals("Krotri Calendar", BuildConfig.BRAND_NAME)
                 assertEquals("Krotri Account", BuildConfig.ACCOUNT_BRAND_NAME)
                 assertEquals("Krotri, built on Ky Technologies.", BuildConfig.OPERATOR_LINE.replace(' ', ' '))
@@ -27,6 +28,7 @@ class SignInBrandConfigTest {
             "ky" -> {
                 assertEquals("", BuildConfig.HOSTED_ORIGIN)
                 assertFalse(SignInConfig.hosted(BuildConfig.HOSTED_ORIGIN), "Ky offers no sign-in until it can ask for the server")
+                assertEquals("", SignInConfig.callbackHost(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING), "Ky accepts no sign-in return")
                 assertEquals("KyCalendar", BuildConfig.BRAND_NAME)
                 assertEquals("KyIdentity", BuildConfig.ACCOUNT_BRAND_NAME)
                 assertEquals("Built on Ky Technologies.", BuildConfig.OPERATOR_LINE.replace(' ', ' '))

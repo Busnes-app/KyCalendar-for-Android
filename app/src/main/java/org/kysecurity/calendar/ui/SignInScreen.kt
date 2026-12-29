@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
+import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 
 /**
  * The signed-out screen. The sign-in button shows only where [onSignIn] is given: every Krotri
@@ -125,4 +126,8 @@ private fun Leftovers(onRemoveAll: () -> Unit) {
 object SignInConfig {
     /** A build with a compiled-in origin is hosted: it offers sign-in there, and no server address entry. */
     fun hosted(origin: String): Boolean = origin.isNotEmpty()
+
+    /** The host a sign-in may return to; empty, so no return is accepted, in a build without hosted sign-in. */
+    fun callbackHost(origin: String, staging: Boolean): String =
+        if (hosted(origin)) KeyringOriginPolicy.callbackHost(staging).orEmpty() else ""
 }

@@ -2,7 +2,6 @@ package org.kysecurity.calendar
 
 import android.app.Application
 import androidx.annotation.VisibleForTesting
-import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
 import org.kysecurity.calendar.core.keyring.PendingFlows
 import org.kysecurity.calendar.core.keyring.PendingNativeFlow
@@ -15,7 +14,7 @@ import org.kysecurity.calendar.ui.SignInConfig
 class CalendarApp : Application(), SyncHost {
     /** The native sign-in coordinator; its pending seed survives process death in Keystore. */
     val signIn: NativeSignIn by lazy {
-        NativeSignIn(pending = pending, callbackHost = KeyringOriginPolicy.callbackHost(BuildConfig.IS_STAGING).orEmpty())
+        NativeSignIn(pending = pending, callbackHost = SignInConfig.callbackHost(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING))
     }
 
     private val pending: PendingFlows by lazy {

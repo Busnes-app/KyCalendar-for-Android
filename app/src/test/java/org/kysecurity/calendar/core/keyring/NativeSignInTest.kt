@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.ui.SignInConfig
 
 class NativeSignInTest {
     private class FakeFlows(var flow: PendingNativeFlow?) : PendingFlows {
@@ -31,10 +32,11 @@ class NativeSignInTest {
         val flows = FakeFlows(flow())
         val signIn = NativeSignIn(flows, host) { 1_000 }
         val state = "s".repeat(43)
-        // Forged: another state, another host, another path, a custom scheme.
+        // Forged: another state, another host, another port, another path, a custom scheme.
         for (uri in listOf(
             "https://$host/auth/android/callback?code=c&state=${"x".repeat(43)}",
             "https://evil.example/auth/android/callback?code=c&state=$state",
+            "https://$host:8443/auth/android/callback?code=c&state=$state",
             "https://$host/other?code=c&state=$state",
             "kycalendar://auth/android/callback?code=c&state=$state",
             null,
@@ -56,6 +58,19 @@ class NativeSignInTest {
         assertTrue(got.flow.seed.all { it == 7.toByte() }, "the held flow lost its seed")
         assertNull(signIn.takeCallback(), "a callback was handed out twice")
         assertFalse(signIn.deliverCallback(callback), "a replay after the hand-off was accepted")
+    }
+
+    @Test
+    fun aBuildWithoutHostedSignInAcceptsNoCallback() {
+        val flows = FakeFlows(flow())
+        val signIn = NativeSignIn(flows, SignInConfig.callbackHost(origin = "", staging = false)) { 1_000 }
+        val state = "s".repeat(43)
+        for (uri in listOf("https://$host/auth/android/callback?code=c&state=$state", "https:///auth/android/callback?code=c&state=$state")) {
+            assertFalse(signIn.deliverCallback(uri), "accepted $uri")
+        }
+        assertEquals(0, flows.cleared)
+        assertEquals(host, SignInConfig.callbackHost(origin = "https://$host", staging = false))
+        assertEquals("calendar.staging.krotri.app", SignInConfig.callbackHost(origin = "https://calendar.staging.krotri.app", staging = true))
     }
 
     @Test
