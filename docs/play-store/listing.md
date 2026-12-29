@@ -1,4 +1,4 @@
-# Google Play Store Listing — Krotri Calendar (Preview / Demo Build)
+# Google Play Store Listing — Krotri Calendar
 
 - **App name:** Krotri Calendar
 - **Package ID:** `org.kysecurity.calendar`
@@ -10,15 +10,17 @@
 
 ## Short description (<= 80 chars)
 
-Private calendar preview with offline demo views and hardened local design.
+See your end-to-end encrypted Krotri calendars on your phone, with reminders.
 
 ## Full description
 
-Krotri Calendar is the native Android client for Krotri calendars and tasks, currently available as an offline preview build while account sign-in and end-to-end encrypted sync finish rollout.
+Krotri Calendar shows your end-to-end encrypted Krotri calendars on your phone. Sign in with your Krotri Account, or tap Try demo to look around without an account.
 
-What works in this build:
-- Offline Try demo mode with Month, Week, Work week (Monday to Friday), Day, and Agenda views over sample events and tasks kept strictly in memory (nothing is sent over the network or written to disk).
-- Event and task editor screens with recurrence, all-day, time zone, and priority controls (saving is disabled until phone enrollment and encrypted sync land in a follow-up update).
-- Hardened privacy defaults: recents thumbnails disabled on every screen, cloud backup disabled, cleartext traffic disabled, and zero Google Play Services, ads, or analytics SDKs.
+- Month, Week, Work week (Monday to Friday), Day and Agenda views of the events in your own calendars. They are decrypted on your phone.
+- Reminders worked out on your phone. They show only a time, never a title, place or note.
+- Try demo: sample events and tasks kept in memory. Nothing is sent or saved.
+- No ads, no analytics and no Google Play Services. Recents thumbnails, cloud backup and unencrypted connections are off.
 
-> **Release gate note:** Update this listing copy (and `fastlane/metadata/android/en-US/`) once native sign-in (`C-1`), device enrollment (`C-2`/`A-3`), saving, and encrypted sync are enabled before submitting to Production.
+This version shows events only. Creating and changing events, tasks and shared calendars come in later versions.
+
+> Keep this text and `fastlane/metadata/android/en-US/` the same. Update both when saving, tasks or shared calendars work for a signed-in account.

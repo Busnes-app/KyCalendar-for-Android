@@ -53,8 +53,6 @@ interface UnlockedAccount : AutoCloseable {
  * session it saved meanwhile is ended again.
  */
 class HostedSignIn(
-    /** False in every build but staging: nothing starts, and no callback is acted on. */
-    private val enabled: Boolean,
     private val origin: String,
     private val issuer: String,
     private val clientId: String,
@@ -155,7 +153,6 @@ class HostedSignIn(
 
     /** Finishes the sign-in if its callback has arrived; true when there was one. */
     fun resume(): Boolean {
-        if (!enabled) return false
         var found = false
         once {
             val callback = callbacks.takeCallback() ?: return@once
@@ -234,7 +231,7 @@ class HostedSignIn(
     }
 
     private fun once(step: () -> Unit) {
-        if (!enabled || !running.tryLock()) return
+        if (!running.tryLock()) return
         val saved: HostedSession?
         try {
             step()

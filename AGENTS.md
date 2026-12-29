@@ -53,8 +53,8 @@ calendar provider.
   placeholder icon in `app/src/main/res/`, "Built on Ky Technologies."; its server address entry comes with its sign-in.
   Refresh both JSONs from ky-ui `origin/main` with `scripts/brand.mjs` (command in
   `app/build.gradle.kts`).
-- **Signed-out screen:** brand name, sign-in (staging build only, `SignInConfig.offered`; every other
-  build says it comes later and shows no button), offline
+- **Signed-out screen:** brand name, sign-in (Krotri builds, `SignInConfig.hosted`; a Ky build says it
+  comes later and shows no button), offline
   **Try demo** (`core/DemoCalendar.kt`: in memory only, no network, disk or Keystore) and the shared
   `ui/LegalFooter.kt` (EULA on Krotri only, privacy policy, operator line). The `KR-` store-review
   code arrives with native sign-in.
@@ -94,7 +94,7 @@ calendar provider.
   - The sign-in page opens from the started `MainActivity` (`keyring/SignInBrowser.kt`), never from the
     application object: Android refuses that (`SignInBrowserTest`, instrumented).
   - The lock screen shows progress, with no sign-in action, while `KeyringUiState.inProgress`.
-- **Hosted session (`core/session/`, staging build only):** `HostedAccount` wires these to Android.
+- **Hosted session (`core/session/`, Krotri builds only):** `HostedAccount` wires these to Android.
   - The app never deletes an account. `AccountScreen` links a hosted account to its page at the issuer
     (`KeyringOriginPolicy.accountPageFor`); no other server has that link.
   - `HostedSignIn` keeps a session only after start, callback, exchange, binding claim and opening
@@ -341,7 +341,7 @@ calendar provider.
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
   A pass that didn't get everything is said on the calendar screen (`HostedAccount.behind`).
-  Each pass starts with a session check (`SessionKeeper.checked`). The staging build's runner leaves every
+  Each pass starts with a session check (`SessionKeeper.checked`). The runner leaves every
   row unverified: `CalendarOpener` checks each one when it opens it, and again when any part of it that the
   core is given has changed, whatever its ETag says.
 - **Calendar views:** month, week, work week, day and agenda (`ui/CalendarScreen` `CalendarView`, in

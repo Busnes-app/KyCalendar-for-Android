@@ -197,8 +197,8 @@ class HostedSignInTest {
     private val keeper = newKeeper()
     private val keys = Keys()
     private val callbacks = NativeSignIn(flows, "calendar.staging.krotri.app") { now }
-    private fun signIn(enabled: Boolean = true) =
-        HostedSignIn(enabled, ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, keys, { it.name }) { now }
+    private fun signIn() =
+        HostedSignIn(ORIGIN, ISSUER, "kycalendar", auth, flows, callbacks, keeper, phone, keys, { it.name }) { now }
     private val signIn = signIn()
 
     /** Stands in for opening the account: the tests of that are [org.kysecurity.calendar.core.open.AccountUnlockTest]. */
@@ -613,15 +613,6 @@ class HostedSignInTest {
         assertFalse(callbacks.deliverCallback(callback))
         assertFalse(signIn.resume())
         assertEquals(listOf("start"), paths())
-    }
-
-    @Test
-    fun `a build without sign-in does nothing`() {
-        val off = signIn(enabled = false)
-        off.begin()
-        assertEquals(KeyringUiState.Idle, off.state.value)
-        assertFalse(off.resume())
-        assertTrue(cell.seen.isEmpty())
     }
 
     @Test

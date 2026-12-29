@@ -30,8 +30,8 @@ class CalendarApp : Application(), SyncHost {
     /** The screen the sign-in page opens from. */
     val signInBrowser = SignInBrowser()
 
-    /** Hosted sign-in, in the staging build only; every other build has the demo alone. */
-    val hosted: HostedAccount? by lazy { if (SignInConfig.offered(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)) HostedAccount(this, pending, signIn, signInBrowser) else null }
+    /** Hosted sign-in, in Krotri builds; a Ky build has the demo alone until it can ask for its server. */
+    val hosted: HostedAccount? by lazy { if (SignInConfig.hosted(BuildConfig.HOSTED_ORIGIN)) HostedAccount(this, pending, signIn, signInBrowser) else null }
 
     override fun syncRunner(): SyncRunner? = hosted?.syncRunner()
     override fun signedIn(): Boolean = hosted?.signedIn() == true
@@ -43,7 +43,7 @@ class CalendarApp : Application(), SyncHost {
     }
     override fun replanReminders() = tickReminders()
 
-    /** Replaced only by the device test: no build with a hosted account runs there. */
+    /** Replaced only by the device test: nobody is signed in there. */
     @VisibleForTesting
     @Volatile
     internal var tickReminders: () -> Unit = { hosted?.reminders?.tick() }

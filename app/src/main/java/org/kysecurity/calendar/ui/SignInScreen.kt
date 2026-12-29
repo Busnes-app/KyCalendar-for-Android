@@ -30,8 +30,8 @@ import androidx.compose.ui.unit.dp
 import org.kysecurity.calendar.R
 
 /**
- * The signed-out screen. The sign-in button shows only where [onSignIn] is given: the staging
- * build ([SignInConfig.offered]). Every other build says that sign-in comes later. [revoked] says
+ * The signed-out screen. The sign-in button shows only where [onSignIn] is given: every Krotri
+ * build ([SignInConfig.hosted]). A Ky build says that sign-in comes later. [revoked] says
  * why the person is signed out, and [untold] that the server may still accept the ended sign-in.
  * [onRemoveAll] is given while calendars are left that no sign-in owns; it runs only once the person has
  * confirmed. Try demo always works offline.
@@ -123,9 +123,6 @@ private fun Leftovers(onRemoveAll: () -> Unit) {
 
 /** Pure sign-in rules, tested on the JVM. */
 object SignInConfig {
-    /** A build with a compiled-in origin is hosted: no server address entry. */
+    /** A build with a compiled-in origin is hosted: it offers sign-in there, and no server address entry. */
     fun hosted(origin: String): Boolean = origin.isNotEmpty()
-
-    /** Whether this build offers sign-in: staging only, until a release can show calendars. */
-    fun offered(origin: String, staging: Boolean): Boolean = staging && hosted(origin)
 }
