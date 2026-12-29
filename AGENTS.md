@@ -375,8 +375,9 @@ calendar provider.
 - **Go core:** `gocore/KyCalendar` (a submodule; its gitlink is the one record of the KyCalendar
   commit) is built into `calendarcore.aar` by `buildGoCore` (`scripts/build-gocore.sh`: gomobile and
   gobind from that source's `go.mod`, `GOTOOLCHAIN=local`, the NDK in `gocore/NDK_VERSION`). Never
-  depend on a prebuilt AAR. `checkGoCorePin` fails when the checkout, the gitlink and the built AAR's
-  commit stamp disagree or the checkout has local changes.
+  depend on a prebuilt AAR. The script links with 16 KB segments, which phones with 16 KB memory
+  pages and Google Play need, and fails on any other size. `checkGoCorePin` fails when the checkout,
+  the gitlink and the built AAR's commit stamp disagree or the checkout has local changes.
 - **Event editor:** `ui/EventEditorScreen` edits an `EventDraft` (`core/view`), whose `toFields()`
   is the Go core's `calendar.EventFields` JSON and whose `problems()` mirror
   `calendar.ParseEventInput` so the form never offers what the core refuses; the Go core checks
