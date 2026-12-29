@@ -54,6 +54,11 @@ class StoredEvent private constructor(
     /** [time] is null where the core couldn't read it, and [zone] empty where the times name none. */
     private class Text(val title: String, val location: String, val notes: String, val time: Occurrence.When?, val zone: String)
 
+    val title get() = series.title
+    val location get() = series.location
+    val notes get() = series.notes
+    val repeats get() = repeat != RepeatPreset.NONE
+
     /** What an edit from the occurrence [recurrenceId] can be about; the first one is offered first. */
     fun scopes(recurrenceId: String): List<EditScope> = when {
         recurrenceId.isEmpty() -> listOf(EditScope.ALL)

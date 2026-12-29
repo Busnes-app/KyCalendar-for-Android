@@ -116,17 +116,6 @@ class EditSessionTest {
         assertEquals(listOf<String?>(newer.etag), sealedOver)
     }
 
-    @Test fun `leaving a conflict for the text keeps asking`() {
-        val old = server.put("e.ics", "old")
-        val theirs = server.put("e.ics", "theirs")
-        val s = session(old)
-        s.save(text)
-        s.back()
-        assertEquals(Step.Editing(), s.step.value)
-        s.save(text)
-        assertEquals(Step.Conflict(theirs), s.step.value)
-    }
-
     @Test fun `a lost answer never makes a second entry`() {
         server.losesAnswer = true
         val s = session()

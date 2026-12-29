@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -33,12 +34,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.open.Refusal
 import org.kysecurity.calendar.core.remind.Reminders
 import org.kysecurity.calendar.core.view.EventOrigin
 import org.kysecurity.calendar.core.view.Occurrence
+import org.kysecurity.calendar.core.view.StoredEvent
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -58,6 +62,9 @@ private class Read(val from: State.Open, val month: YearMonth, val occurrences: 
  *
  * Events are in memory only, and shown only while the opening they were read from lasts.
  *
+ * [editing] is null while this phone can't save: then nothing here offers to change anything. What is being changed
+ * stays in memory while the calendars are covered or closed, and shows again with them.
+ *
  * Whoever turns [reminders] on sees first what they do, and only then Android's question.
  */
 @Composable
@@ -73,12 +80,19 @@ fun HostedCalendar(
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: (() -> Unit)?,
+    editing: Editing? = null,
 ) {
     val holder = rememberSaveableStateHolder()
     var account by rememberSaveable { mutableStateOf(false) }
     var month by remember { mutableStateOf<YearMonth?>(null) }
     var read by remember { mutableStateOf<Read?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+
+    val io = rememberCoroutineScope()
+    fun start(work: QuickWork) { io.launch(Dispatchers.IO) { work.session.save(work.edit) } }
+    // Above every way out of here, so that no other page drops what was typed.
+    val desk = remember { mutableStateOf<Work?>(null) }
+    var tasks by rememberSaveable { mutableStateOf(false) }
 
     val open = state as? State.Open
     LaunchedEffect(open, month, zone) {
@@ -137,10 +151,35 @@ fun HostedCalendar(
         )
         return
     }
+    if (editing != null && open != null && !covered) {
+        // Never another account's text.
+        val work = desk.value?.takeIf { it.account == open.safetyNumber }
+        if (work != null) WorkHost(work, editing) { desk.value = null }
+        if (work is EventWork || work is TaskWork) return
+        if (tasks) {
+            HostedTasks(editing, open.safetyNumber, today, zone, busy = work != null, onWork = { desk.value = it; if (it is QuickWork) start(it) }, onBack = { tasks = false })
+            return
+        }
+    }
+    fun begin(day: LocalDate, event: Boolean) {
+        val place = editing?.places?.firstOrNull() ?: return
+        val account = open?.safetyNumber ?: return
+        val session = editing.session(place.id, null)
+        desk.value = if (event) {
+            EventWork(account, session, place.id, null, "", null, zone, newDraft(day, zone))
+        } else {
+            TaskWork(account, session, place.id, null, newTaskDraft(day, zone))
+        }
+    }
+    val canAdd = editing != null && open != null && !covered && editing.places.isNotEmpty()
     holder.SaveableStateProvider("calendar") {
         CalendarScreen(
             shown, today, zone,
-            header = { HostedHeader(notices, onAccount = { account = true }, onSignIn = onSignIn) },
+            header = {
+                HostedHeader(notices, onAccount = { account = true }, onSignIn = onSignIn, onTasks = if (canAdd) ({ tasks = true }) else null)
+            },
+            onNewEvent = if (canAdd) ({ begin(it, event = true) }) else null,
+            onNewTask = if (canAdd) ({ begin(it, event = false) }) else null,
             onAnchor = { month = YearMonth.from(it) },
             emptyText = stringResource(
                 if (current?.occurrences != null && current.month == month && !covered) R.string.agenda_empty else R.string.calendars_empty_closed,
@@ -158,6 +197,21 @@ fun HostedCalendar(
                     EventReminder(event, it.allDay, reminders, choices) { lead ->
                         if (lead == null) reminders.onEvent(event, null) else turnOn { reminders.onEvent(event, lead) }
                     }
+                }
+            },
+            actions = {
+                val event = it.event
+                if (editing != null && open != null && event != null) {
+                    EntryActions(editing, event, it.recurrenceId, onEdit = { opened, entry ->
+                        selected = null
+                        desk.value = EventWork(
+                            open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, entry as StoredEvent,
+                            it.recurrenceId, it.time, zone, null,
+                        )
+                    }, onDelete = { opened, edit ->
+                        selected = null
+                        desk.value = QuickWork(open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, edit).also { w -> start(w) }
+                    })
                 }
             },
         ) { selected = null }
@@ -205,10 +259,13 @@ private fun reminderNotices(reminders: ReminderControls): List<Notice> = buildLi
 
 /** The brand, the first notice and the way to the account page, which has them all in full. */
 @Composable
-private fun HostedHeader(notices: List<Notice>, onAccount: () -> Unit, onSignIn: () -> Unit) {
+private fun HostedHeader(notices: List<Notice>, onAccount: () -> Unit, onSignIn: () -> Unit, onTasks: (() -> Unit)?) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.brand_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (onTasks != null) {
+                TextButton(onClick = onTasks, modifier = Modifier.heightIn(min = 48.dp).testTag("open-tasks")) { Text(stringResource(R.string.tasks_title)) }
+            }
             TextButton(onClick = onAccount, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.action_account)) }
         }
         notices.firstOrNull()?.let {
@@ -230,9 +287,9 @@ private fun HostedHeader(notices: List<Notice>, onAccount: () -> Unit, onSignIn:
 /** Leaves room for the calendar at large text. */
 private const val NOTICE_LINES = 5
 
-/** One event, to read. Its texts are plain text: nothing in them is a link. */
+/** One event, to read; [actions] change it. Its texts are plain text: nothing in them is a link. */
 @Composable
-private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, reminder: @Composable () -> Unit, onClose: () -> Unit) {
+private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, reminder: @Composable () -> Unit, actions: @Composable () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val details = o.details
     AlertDialog(
@@ -250,6 +307,7 @@ private fun EventDetailsDialog(o: Occurrence, zone: ZoneId, reminder: @Composabl
                 details?.origin?.let { originTexts(it) }?.forEach {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                actions()
             }
         },
         modifier = Modifier.testTag("event-details"),
@@ -277,7 +335,7 @@ private fun originTexts(origin: EventOrigin): List<String> = buildList {
 }
 
 /** The platform's date and time range in [zone]; an all-day event's dates are the same everywhere. */
-private fun whenText(context: Context, time: Occurrence.When, zone: ZoneId): String {
+internal fun whenText(context: Context, time: Occurrence.When, zone: ZoneId): String {
     val date = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR
     val out = Formatter(StringBuilder(), Locale.getDefault())
     fun noon(d: LocalDate) = d.atTime(12, 0).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()

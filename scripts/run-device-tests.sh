@@ -8,7 +8,10 @@ classes="
   org.kysecurity.calendar.remind.ReminderDeviceTest
   org.kysecurity.calendar.storage.AccountStoresTest
   org.kysecurity.calendar.storage.RoomLocalStoreTest
+  org.kysecurity.calendar.ui.EventEditorScreenTest
   org.kysecurity.calendar.ui.HostedCalendarTest
+  org.kysecurity.calendar.ui.HostedEditingTest
+  org.kysecurity.calendar.ui.TaskEditorScreenTest
 "
 
 # shellcheck source=scripts/adb-limit.sh

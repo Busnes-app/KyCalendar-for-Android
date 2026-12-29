@@ -107,9 +107,6 @@ class EditSession(
         run(edit)
     }
 
-    /** Back to the text, with the other version left as it is. */
-    fun back() = once({ it is Step.Conflict }) { Step.Editing() }
-
     private fun once(from: (Step) -> Boolean, work: (Step) -> Step) {
         if (!busy.compareAndSet(false, true)) return
         try {

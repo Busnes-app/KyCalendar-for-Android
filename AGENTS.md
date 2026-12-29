@@ -357,7 +357,7 @@ calendar provider.
   window and read strictly (`OccurrenceJson`); a row is shown only once
   it opened with its calendar's key in this process, quarantined rows never, and one bad object never hides the rest.
   `ui/HostedCalendar` shows them, and nothing of them while covered or closed; it keeps the place. An event
-  opens to a read-only dialog of plain text, with the web's sentences about where it comes from.
+  opens to a dialog of plain text, with the web's sentences about where it comes from.
 - **Readability (360 dp phone, font scales 1.0–2.0):**
   - Titles are the platform's localized date ranges (`DateUtils.formatDateRange`: "Dec 21 – 25",
     the year only outside this year by `CalendarLayout.titleNeedsYear`; TalkBack hears the whole
@@ -386,7 +386,17 @@ calendar provider.
   is the Go core's `calendar.EventFields` JSON and whose `problems()` mirror
   `calendar.ParseEventInput` so the form never offers what the core refuses; the Go core checks
   again and builds the event. All-day end dates are inclusive in the form, exclusive for the core.
-  Save stays disabled, with the reason shown, until the phone is enrolled and can seal and sign.
+  In Try demo Save stays disabled, with the reason shown.
+- **Changing hosted entries (`ui/HostedEditing`, `ui/TaskListScreen`, `core/edit`):** `HostedCalendar` offers it only
+  when it is given an `Editing`. `MainActivity` gives none until this phone can seal and sign, so no build shows it.
+  - `StoredEntry` reads the core's JSON of an opened entry. `EditLock` is why one can't be changed here: a shared or
+    subscribed calendar, guests, a booking, a room, text of somebody else, or one that can't be read.
+  - What the form can't show stays as it is: `RepeatPreset.CUSTOM` offers no preset, and a task sends only what was changed.
+  - `EditSession` reads the entry from the server before every save or deletion, and seals only over the version the
+    person saw. A lost answer is looked up, never sent blindly again. Every failure keeps the text; `Step` and `Problem`
+    say what happened, and only the person chooses between two versions.
+  - The text is in memory only, tied to the account's safety number: it outlasts the cover and a locked phone, not the
+    app's process or a recreated activity. It is never in saved state, logs or files.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
