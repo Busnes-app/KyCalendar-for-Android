@@ -59,4 +59,23 @@ class TaskDraftTest {
         assertEquals(setOf(TaskProblem.CONTROL_CHARACTERS), ok.copy(notes = "bell\u0007").problems())
         assertEquals(setOf(TaskProblem.YEAR_OUT_OF_RANGE), ok.copy(dueDate = LocalDate.of(9001, 1, 1)).problems())
     }
+
+    @Test
+    fun anEditSendsOnlyWhatChanged() {
+        val stored = TaskDraft(title = "Pay", notes = "n", dueDate = day, dueTime = LocalTime.NOON, zone = london, priority = TaskPriority.HIGH)
+        assertEquals(null, stored.toPatch(stored))
+        assertEquals(null, stored.copy(title = "Pay ").toPatch(stored), "the core trims it")
+        assertEquals("""{"status":"COMPLETED"}""", stored.copy(done = true).toPatch(stored))
+        assertEquals("""{"due":""}""", stored.copy(dueDate = null, dueTime = null).toPatch(stored))
+        assertEquals("""{"due":"2026-12-21"}""", stored.copy(dueTime = null).toPatch(stored))
+        assertEquals(setOf("title", "notes", "priority", "due", "zone"),
+            JSONObject(TaskDraft(title = "Buy", dueDate = day, dueTime = LocalTime.MIDNIGHT, zone = london).toPatch(stored)!!).keys().asSequence().toSet())
+    }
+
+    @Test
+    fun whatIsNotSentIsNoProblem() {
+        val stored = TaskDraft(title = "", notes = "bell\u0007", dueDate = LocalDate.of(1800, 1, 1), zone = london)
+        assertTrue(stored.copy(done = true).problems(stored).isEmpty())
+        assertEquals(setOf(TaskProblem.CONTROL_CHARACTERS), stored.copy(notes = "\u0007").problems(stored))
+    }
 }

@@ -64,37 +64,55 @@ import java.time.format.FormatStyle
 /** Which picker the task editor has open, if any. */
 private enum class TaskPicker { DUE_DATE, DUE_TIME }
 
-/**
- * The task editor (design §1.1): title, done, due date with an optional time, priority and notes.
- * It produces a [TaskDraft]; the Go core builds the task from its fields. Like the event editor,
- * [canSave] is false until this phone can seal and sign, and the form says so.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** The task editor for a new task (design §1.1), as Try demo shows it. Like the event editor, it says why it can't save. */
 @Composable
 fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -> Unit, onCancel: () -> Unit) {
     var draft by rememberSaveable(stateSaver = TaskDraftSaver) { mutableStateOf(initial) }
+    TaskEditorForm(
+        draft, onDraft = { draft = it }, problems = draft.problems(), heading = stringResource(R.string.task_editor_new),
+        saveReason = if (canSave) null else stringResource(R.string.editor_save_after_setup),
+        onSave = { onSave(draft) }, onCancel = onCancel,
+    )
+}
+
+/**
+ * Title, done, due date with an optional time, priority and notes. It keeps nothing itself: every change goes to
+ * [onDraft]. The Go core builds the task from the draft's fields. The rest is as in [EventEditorForm].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TaskEditorForm(
+    draft: TaskDraft,
+    onDraft: (TaskDraft) -> Unit,
+    problems: Set<TaskProblem>,
+    heading: String,
+    saveReason: String?,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+    enabled: Boolean = true,
+    top: @Composable () -> Unit = {},
+) {
     var picker by rememberSaveable { mutableStateOf<TaskPicker?>(null) }
     val locale = LocalConfiguration.current.locales[0]
     val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
     val dateFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val timeFormat = remember(locale, use24Hour) { DateTimeFormatter.ofPattern(if (use24Hour) "HH:mm" else "h:mm a", locale) }
-    val problems = draft.problems()
-    BackHandler(onBack = onCancel)
+    BackHandler { if (enabled) onCancel() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.editor_cancel)) }
-                Text(stringResource(R.string.task_editor_new), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = onCancel, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.editor_cancel)) }
+                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Button(
-                    onClick = { onSave(draft) },
-                    enabled = canSave && problems.isEmpty(),
+                    onClick = onSave,
+                    enabled = enabled && saveReason == null && problems.isEmpty(),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("task-save"),
                 ) { Text(stringResource(R.string.editor_save)) }
             }
-            if (!canSave) {
+            if (saveReason != null) {
                 Text(
-                    stringResource(R.string.editor_save_after_setup),
+                    saveReason,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp).testTag("task-save-reason"),
@@ -105,8 +123,9 @@ fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                top()
                 OutlinedTextField(
-                    value = draft.title, onValueChange = { draft = draft.copy(title = it) },
+                    value = draft.title, onValueChange = { onDraft(draft.copy(title = it)) }, enabled = enabled,
                     label = { Text(stringResource(R.string.editor_title)) }, singleLine = true,
                     isError = TaskProblem.TITLE_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth().testTag("task-title"),
@@ -115,46 +134,52 @@ fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(value = draft.done, role = Role.Checkbox, onValueChange = { draft = draft.copy(done = it) })
+                        .toggleable(value = draft.done, enabled = enabled, role = Role.Checkbox, onValueChange = { onDraft(draft.copy(done = it)) })
                         .testTag("task-done"),
                 ) {
-                    Checkbox(checked = draft.done, onCheckedChange = null)
+                    Checkbox(checked = draft.done, onCheckedChange = null, enabled = enabled)
                     Text(stringResource(R.string.task_done), modifier = Modifier.padding(start = 12.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.task_due), modifier = Modifier.weight(1f))
                     val date = draft.dueDate?.format(dateFormat) ?: stringResource(R.string.task_no_due_date)
                     OutlinedButton(
-                        onClick = { picker = TaskPicker.DUE_DATE },
+                        onClick = { picker = TaskPicker.DUE_DATE }, enabled = enabled,
                         modifier = Modifier.heightIn(min = 48.dp).testTag("task-due-date").semantics { stateDescription = date },
                     ) { Text(date) }
                     if (draft.dueDate != null) {
                         val time = draft.dueTime?.format(timeFormat) ?: stringResource(R.string.task_add_time)
                         OutlinedButton(
-                            onClick = { picker = TaskPicker.DUE_TIME },
+                            onClick = { picker = TaskPicker.DUE_TIME }, enabled = enabled,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("task-due-time").semantics { stateDescription = time },
                         ) { Text(time) }
                     }
                 }
                 if (draft.dueDate != null) {
                     TextButton(
-                        onClick = { draft = draft.copy(dueDate = null, dueTime = null) },
+                        onClick = { onDraft(draft.copy(dueDate = null, dueTime = null)) }, enabled = enabled,
                         modifier = Modifier.heightIn(min = 48.dp).testTag("task-clear-due"),
                     ) { Text(stringResource(R.string.task_clear_due)) }
+                }
+                if (TaskProblem.REPEAT_NEEDS_DATE in problems) {
+                    Text(
+                        stringResource(R.string.task_repeat_needs_date), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("task-error-date"),
+                    )
                 }
                 Text(stringResource(R.string.task_priority), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TaskPriority.entries.forEach { p ->
                         FilterChip(
                             selected = draft.priority == p,
-                            onClick = { draft = draft.copy(priority = p) },
+                            onClick = { onDraft(draft.copy(priority = p)) }, enabled = enabled,
                             label = { Text(stringResource(priorityLabel(p))) },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("priority-${p.name}"),
                         )
                     }
                 }
                 OutlinedTextField(
-                    value = draft.notes, onValueChange = { draft = draft.copy(notes = it) },
+                    value = draft.notes, onValueChange = { onDraft(draft.copy(notes = it)) }, enabled = enabled,
                     label = { Text(stringResource(R.string.editor_notes)) }, minLines = 3,
                     isError = TaskProblem.NOTES_TOO_LONG in problems,
                     modifier = Modifier.fillMaxWidth().testTag("task-notes"),
@@ -175,7 +200,7 @@ fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -
                 onDismissRequest = { picker = null },
                 confirmButton = {
                     TextButton(onClick = {
-                        state.selectedDateMillis?.let { ms -> draft = draft.copy(dueDate = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()) }
+                        state.selectedDateMillis?.let { ms -> onDraft(draft.copy(dueDate = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate())) }
                         picker = null
                     }) { Text(stringResource(R.string.editor_ok)) }
                 },
@@ -189,7 +214,7 @@ fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -
                 onDismissRequest = { picker = null },
                 confirmButton = {
                     TextButton(onClick = {
-                        draft = draft.copy(dueTime = LocalTime.of(state.hour, state.minute))
+                        onDraft(draft.copy(dueTime = LocalTime.of(state.hour, state.minute)))
                         picker = null
                     }) { Text(stringResource(R.string.editor_ok)) }
                 },

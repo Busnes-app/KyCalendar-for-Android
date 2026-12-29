@@ -71,7 +71,7 @@ object OccurrenceJson {
             } else {
                 Occurrence.Timed(Instant.ofEpochMilli(o.long("start_ms")), Instant.ofEpochMilli(o.long("end_ms")))
             }
-            text(rid)?.let { (title, details) -> Occurrence("${event.calendar}/${event.name}/${o.string("uid")}/$rid", title, calendar, time, details, event) }
+            text(rid)?.let { (title, details) -> Occurrence("${event.calendar}/${event.name}/${o.string("uid")}/$rid", title, calendar, time, details, event, rid) }
         }
     }
 

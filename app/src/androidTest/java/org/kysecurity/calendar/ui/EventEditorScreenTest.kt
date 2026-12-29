@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -70,18 +71,17 @@ class EventEditorScreenTest {
     }
 
     @Test
-    fun weeklyNeedsADayAndAllDayHidesTimes() {
+    fun weeklyKeepsTheStartsDayAndAllDayHidesTimes() {
         show(canSave = true)
-        compose.onNodeWithTag("repeat-WEEKLY").performClick()
-        // The start's own weekday is picked for you; unpicking it blocks saving.
-        compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").assertIsDisplayed().performClick()
-        compose.onNodeWithTag("editor-save").assertIsNotEnabled()
-        compose.onNodeWithTag("weekday-${DayOfWeek.FRIDAY.name}").performClick()
+        compose.onNodeWithTag("repeat-WEEKLY").scrollIntoView().performClick()
+        // The start's own weekday is always one of them: the core counts from it.
+        compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").scrollIntoView().assertIsSelected().assertIsNotEnabled()
+        compose.onNodeWithTag("weekday-${DayOfWeek.FRIDAY.name}").scrollIntoView().performClick().assertIsSelected()
         compose.onNodeWithTag("editor-save").assertIsEnabled()
 
-        compose.onNodeWithTag("editor-start-time").assertIsDisplayed()
-        compose.onNodeWithTag("editor-zone").assertIsDisplayed()
-        compose.onNodeWithTag("editor-all-day").performClick()
+        compose.onNodeWithTag("editor-start-time").scrollIntoView().assertIsDisplayed()
+        compose.onNodeWithTag("editor-zone").scrollIntoView().assertIsDisplayed()
+        compose.onNodeWithTag("editor-all-day").scrollIntoView().performClick()
         compose.onNodeWithTag("editor-start-time").assertDoesNotExist()
         compose.onNodeWithTag("editor-zone").assertDoesNotExist()
     }
@@ -102,10 +102,10 @@ class EventEditorScreenTest {
             }
         }
         compose.onNodeWithTag("editor-title").performTextInput("Standup")
-        compose.onNodeWithTag("repeat-WEEKLY").performClick()
+        compose.onNodeWithTag("repeat-WEEKLY").scrollIntoView().performClick()
         restorer.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("editor-title").assert(hasText("Standup"))
-        compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").assertIsDisplayed()
+        compose.onNodeWithTag("weekday-${DayOfWeek.MONDAY.name}").scrollIntoView().assertIsDisplayed()
     }
 
     @Test
