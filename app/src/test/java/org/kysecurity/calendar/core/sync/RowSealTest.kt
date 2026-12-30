@@ -13,6 +13,7 @@ import org.kysecurity.calendar.storage.OutboxRow
 import org.kysecurity.calendar.storage.QuarantineRow
 import org.kysecurity.calendar.storage.RoomLocalStore
 import org.kysecurity.calendar.storage.SyncStateRow
+import org.kysecurity.calendar.storage.WrapRow
 import java.lang.reflect.Proxy
 
 /** What the local store keeps readable about an event: nothing but its calendar, ETag and size. */
@@ -76,6 +77,7 @@ class RowSealTest {
     private val quarantined = mutableListOf<QuarantineRow>()
     private val queued = mutableListOf<OutboxRow>()
     private var state: SyncStateRow? = SyncStateRow("cal", "t1")
+    private var wraps = emptyList<WrapRow>()
     private val reads = mutableListOf<String>()
     private val dao = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(CalendarDao::class.java)) { _, m, a ->
         reads += m.name
@@ -85,7 +87,7 @@ class RowSealTest {
             "setToken" -> { state = state!!.copy(token = a[1] as String); Unit }
             "newestKey" -> state?.newestKey?.takeIf { a[0] == "cal" }
             "setNewestKey" -> { state = state?.copy(newestKey = a[1] as Long); Unit }
-            "wraps" -> emptyList<Any>()
+            "wraps" -> wraps
             "restoring" -> if (a[0] == "cal" && state?.restoring == true) 1 else 0
             "setRestoring" -> { if (a[0] == "cal") state = state?.copy(restoring = a[1] as Boolean); Unit }
             "markUnlisted" -> {
@@ -145,6 +147,31 @@ class RowSealTest {
         val before = org.json.JSONObject(String(seal.open(row.details, place))).apply { remove("late") }
         objects[0] = row.copy(details = seal.seal(before.toString().toByteArray(), place))
         assertEquals(emptyList<Int>(), store.get("cal", "a")!!.obj.late)
+    }
+
+    @Test
+    fun `an entry of a version 4 store stays in sight, and what is added later under a replaced key is late`() {
+        store.putServed(obj("a").copy(sealed = byteArrayOf(0x11)))
+        val row = objects.single()
+        val place = listOf("objects", "cal", row.nameId, row.etag)
+        val before = org.json.JSONObject(String(seal.open(row.details, place))).apply { remove("late") }
+        objects[0] = row.copy(details = seal.seal(before.toString().toByteArray(), place), verified = true)
+        wraps = listOf(1L, 2L).map { WrapRow("cal", it, byteArrayOf(1), byteArrayOf(2), former = false, listed = true) }
+        val engine = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { false }, lateBytes)
+        fun late() = store.get("cal", "a")!!.obj.late
+
+        // As a first reading of the same version would find it, before and after a pull that has nothing new.
+        val first = lateBytes.of(byteArrayOf(0x11), byteArrayOf(), emptyList(), 0)
+        assertEquals(first, late())
+        assertTrue(engine.pull("cal"))
+        assertEquals(first, late())
+        assertTrue(objects.single().verified && api.fetched.isEmpty())
+        assertEquals(2L, store.newestKey("cal"))
+
+        api.objects["a"] = obj("a").copy(etag = "e2", sealed = byteArrayOf(0x11, 0x12))
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t2", false))
+        assertTrue(engine.pull("cal"))
+        assertEquals(listOf(1), late())
     }
 
     @Test

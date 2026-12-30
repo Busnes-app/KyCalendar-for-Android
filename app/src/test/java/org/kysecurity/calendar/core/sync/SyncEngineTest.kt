@@ -9,6 +9,11 @@ import org.junit.jupiter.api.Test
 /** A check that found every part under the newest key. */
 val nothingLate = LateParts { _, _, _, _ -> emptyList() }
 
+/** The core's rule for parts of one byte each, with the key's version in its upper half: late is what is new under a replaced key. */
+val lateBytes = LateParts { sealed, before, late, newest ->
+    sealed.indices.filter { i -> before.indexOf(sealed[i]).let { was -> if (was >= 0) was in late else sealed[i] / 16 < newest } }
+}
+
 /** An in-memory [LocalStore]: the contract the Room store implements. */
 class MemoryStore : LocalStore {
     val tokens = mutableMapOf<String, String>()
@@ -609,6 +614,34 @@ class SyncEngineTest {
         assertEquals(2L, store.newestKey("cal"))
         assertTrue(e.pull("cal"))
         assertEquals(4L, store.newestKey("cal"))
+    }
+
+    @Test
+    fun aKeyLearnedAfterAReadingLeavesWhatWasThereEditable() {
+        val e = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, lateBytes)
+        fun key(version: Long) = CalendarWrap("cal", version, byteArrayOf(1), byteArrayOf(2), former = false)
+        fun pull(vararg names: String) {
+            api.pages += ApiResult.Ok(ChangesPage(names.map { Change(1, it, false) }, "t", false))
+            assertTrue(e.pull("cal"))
+        }
+        fun late(name: String) = store.get("cal", name)!!.obj.late
+        store.setSyncToken("cal", "t0")
+        store.putWraps(listOf(key(1)))
+        api.objects["a"] = api.obj("a", "a1").copy(sealed = byteArrayOf(0x11))
+        pull("a")
+
+        // The key is replaced. An entry made just before that comes with the first reading that knows of it.
+        store.putWraps(listOf(key(1), key(2)))
+        api.objects["b"] = api.obj("b", "b1").copy(sealed = byteArrayOf(0x11))
+        pull("b")
+        pull()
+        assertEquals(2L, store.newestKey("cal"))
+        assertEquals(listOf(emptyList<Int>(), emptyList()), listOf(late("a"), late("b")))
+
+        // Only what is new from then on is late under the key before.
+        api.objects["a"] = api.obj("a", "a2").copy(sealed = byteArrayOf(0x11, 0x12, 0x23))
+        pull("a")
+        assertEquals(listOf(1), late("a"))
     }
 
     @Test

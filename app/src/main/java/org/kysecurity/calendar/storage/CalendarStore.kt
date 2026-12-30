@@ -427,7 +427,8 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         ServerObject(
             calendar, d.getString("name"), etag, partsVersion, d.getString("skeleton"), sealed,
             d.getString("uid"), d.getString("component"), WorkerKeyJson.parse(JSONArray(d.getString("worker_keys"))),
-            // Rows from before this was kept count as a first reading, which calls nothing late.
+            // A row without the field counts as a first reading: with nothing to compare with, that calls nothing late.
+            // Reading the same version again would answer the same. A check that failed is kept as null, not left out.
             late = if (d.has("late")) d.optJSONArray("late")?.let { all -> (0 until all.length()).map(all::getInt) } else emptyList(),
         )
     } catch (_: GeneralSecurityException) {

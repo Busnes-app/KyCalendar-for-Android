@@ -71,7 +71,9 @@ class SyncEngine(
      * promising more changes: behind a token it already gave, or for [MAX_PAGES] pages.
      */
     fun pull(calendar: String): Boolean {
-        // What is new after this whole reading was added when this key was known to be there.
+        // What is new after this whole reading was added when this key was known to be there. What this reading
+        // brings may be from before the key, so it is still compared with the one known at the last reading, and
+        // a stored row isn't compared again: it would only be compared with itself.
         val newest = store.wraps(calendar).filter { !it.former }.maxOfOrNull { it.version } ?: 0
         if (store.syncToken(calendar) == null && !startOver(calendar)) return false
         if (!restore(calendar)) return false
