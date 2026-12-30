@@ -207,6 +207,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             syncRunner()?.run(wait = true)
             reminders.tick()
         },
+        replan = reminders::tick,
         soon = { work -> soon.launch { runCatching(work) } },
         nowMs = System::currentTimeMillis,
     )

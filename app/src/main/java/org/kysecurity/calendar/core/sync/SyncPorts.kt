@@ -122,6 +122,13 @@ interface LocalStore {
     fun delete(calendar: String, name: String)
 
     /**
+     * After a write of this phone's own: stores [now] like [putServed], or deletes the row when it is null, but only
+     * while the row's version is still [was] (null: no row), in one step. A row stored meanwhile may be newer, and no
+     * feed would name it again.
+     */
+    fun replace(calendar: String, name: String, was: String?, now: ServerObject?)
+
+    /**
      * Opens every row of the calendar, once for each time the store is opened: later calls do nothing.
      * A damaged row doesn't open. This, [get] and the lists leave it out and start [restoring].
      */

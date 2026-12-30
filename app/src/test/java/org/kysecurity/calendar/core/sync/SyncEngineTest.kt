@@ -64,6 +64,10 @@ class MemoryStore : LocalStore {
     override fun delete(calendar: String, name: String) {
         rows.remove(calendar to name)
     }
+    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?) {
+        if (rows[calendar to name]?.obj?.etag != was) return
+        if (now == null) delete(calendar, name) else putServed(now)
+    }
     /** Names whose row doesn't open; writing or deleting the row mends it. */
     val broken = mutableSetOf<Pair<String, String>>()
     /** The calendars whose rows were looked through since the app started. */

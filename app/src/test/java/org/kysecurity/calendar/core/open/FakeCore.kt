@@ -30,6 +30,9 @@ class FakeCore : CalendarCore {
 
     /** What was sealed, in words. */
     val sealed = mutableListOf<String>()
+
+    /** The bytes that come out instead of those words. */
+    var sealedAs: ByteArray? = null
     val writeRefusals = mutableMapOf<String, String>()
     var refusesWriter = false
 
@@ -93,7 +96,7 @@ class FakeCore : CalendarCore {
             override fun name() = names[id] ?: "Calendar $id"
             override fun openObject(served: ByteArray) = this@FakeCore.openObject(JSONObject(String(served))).toByteArray()
             override fun writeRefusal() = writeRefusals[id].orEmpty()
-            private fun seal(what: String) = SealedParts("{}", what.toByteArray()).also { sealed += what }
+            private fun seal(what: String) = SealedParts("{}", sealedAs ?: what.toByteArray()).also { sealed += what }
             override fun sealNew(component: String, uid: String, fields: ByteArray, nowMs: Long) = seal("new $component $uid ${String(fields)}")
             override fun sealEdit(component: String, served: ByteArray, edit: ByteArray, zone: String, nowMs: Long) =
                 seal("edit $component ${JSONObject(String(served)).getJSONArray("late")} ${String(edit)}")

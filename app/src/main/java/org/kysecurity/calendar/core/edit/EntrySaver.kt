@@ -3,6 +3,7 @@ package org.kysecurity.calendar.core.edit
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.core.sync.Written
 
 /**
  * One save or deletion of one entry, as it is sent. It is kept until its outcome is known, and
@@ -34,8 +35,8 @@ class Attempt(
 }
 
 sealed interface Outcome {
-    /** The server has it. */
-    data object Done : Outcome
+    /** The server has it, as [version]; null once it is deleted. */
+    data class Done(val version: Written?) : Outcome
 
     /** The server doesn't have it. The same attempt may be sent again, when the person asks. */
     data object NotSaved : Outcome
@@ -74,7 +75,7 @@ class EntrySaver(private val api: SyncApi) {
             api.deleteObject(attempt.calendar, attempt.name, attempt.base, attempt.baseParts)
         }
         val no = when (answer) {
-            is ApiResult.Ok -> return Outcome.Done
+            is ApiResult.Ok -> return Outcome.Done(answer.value as? Written)
             is ApiResult.Unreachable -> return look(attempt)
             is ApiResult.Failed -> answer
         }
@@ -89,7 +90,7 @@ class EntrySaver(private val api: SyncApi) {
     /** What the server has now. Changes nothing. */
     fun look(attempt: Attempt): Outcome = when (val there = api.getObject(attempt.calendar, attempt.name)) {
         is ApiResult.Ok -> when {
-            attempt.sealed != null && there.value.sealed.contentEquals(attempt.sealed) -> Outcome.Done
+            attempt.sealed != null && there.value.sealed.contentEquals(attempt.sealed) -> Outcome.Done(Written(there.value.etag, there.value.partsVersion))
             attempt.base != null && there.value.etag == attempt.base -> Outcome.NotSaved
             else -> Outcome.Conflict(there.value)
         }
@@ -127,7 +128,7 @@ class EntrySaver(private val api: SyncApi) {
         }
     }
 
-    private fun gone(attempt: Attempt) = if (attempt.deletion) Outcome.Done else Outcome.DeletedElsewhere
+    private fun gone(attempt: Attempt) = if (attempt.deletion) Outcome.Done(null) else Outcome.DeletedElsewhere
 
     /** Only the server's own word: a proxy's 404 says nothing about an entry. */
     private fun ApiResult.Failed.notFound() = status == 404 && code == NOT_FOUND

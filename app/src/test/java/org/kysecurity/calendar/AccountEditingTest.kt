@@ -61,13 +61,15 @@ class AccountEditingTest {
     private var signs = true
     private var late: List<Int>? = emptyList()
     private var syncs = 0
+    /** The stored titles each time the reminders were planned. */
+    private val planned = mutableListOf<Map<String, String>>()
     private var names = 0
     private val later = mutableListOf<() -> Unit>()
 
     /** Another one is the app started again. */
     private fun app() = AccountEditing(
         { opener.state.value as? CalendarOpener.State.Open }, { shown }, { shown?.session?.storeId }, { rows }, { server }, LateParts { _, _, _, _ -> late },
-        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, generation), { syncs++ }, { later += it }, { 7 },
+        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, generation), { syncs++ }, { planned += titles() }, { later += it }, { 7 },
     )
     private val editing = app()
     private fun AccountEditing.show() = show(opener.state.value as? CalendarOpener.State.Open, "Unnamed", zone)
@@ -99,6 +101,8 @@ class AccountEditingTest {
     }
     private fun store(name: String, json: String, component: String = "VEVENT") =
         server.put(name, json).copy(component = component, late = emptyList()).also(rows::putServed)
+
+    private fun titles() = rows.rows.values.associate { it.obj.name to String(it.obj.sealed).let { json -> if (json.startsWith("{")) JSONObject(json).getString("title") else json } }
 
     private fun newEvent(on: AccountEditing = editing, title: String = "Dentist") =
         EventWork("12345 67890", on.session("cal", null, "VEVENT"), "cal", null, "", null, zone, newDraft(day, zone)).also { it.draft = it.draft.copy(title = title) }
@@ -280,5 +284,63 @@ class AccountEditingTest {
         work.session.save(work.edit())
         assertEquals(Step.Editing(Problem.NOT_SEALED), work.session.step.value)
         assertTrue(server.sent.isEmpty())
+    }
+
+    private val write = org.kysecurity.calendar.core.edit.Edit.Write("""{"title":"x"}""", EditScope.ALL)
+
+    @Test
+    fun `what was saved or deleted is stored here at once, also when the connection goes right after`() {
+        core.sealedAs = event("Doctor").toByteArray()
+        for (lost in listOf(false, true)) {
+            planned.clear()
+            val base = store("a", event("Dentist"))
+            editing.show()
+            server.losesAnswer = lost
+            editing.session("cal", base).save(write)
+            assertEquals(listOf(mapOf("a" to "Doctor")), planned)
+            val row = rows.get("cal", "a")!!
+            assertEquals(server.entries["a"]!!.etag to server.entries["a"]!!.partsVersion, row.obj.etag to row.obj.partsVersion)
+            assertEquals(listOf(base.uid, "VEVENT", emptyList<Int>()), listOf(row.obj.uid, row.obj.component, row.obj.late))
+            assertFalse(row.verified)
+
+            editing.session("cal", row.obj).save(org.kysecurity.calendar.core.edit.Edit.Delete)
+            assertEquals(emptyMap<String, String>(), planned.last())
+            server.losesAnswer = false
+        }
+        val new = editing.session("cal", null, "VEVENT")
+        new.save(write.copy(scope = null))
+        assertEquals("new1", rows.get("cal", "new1.ics")!!.obj.uid)
+        assertEquals(mapOf("new1.ics" to "Doctor"), planned.last())
+    }
+
+    @Test
+    fun `a save that didn't work changes nothing here, and one that can't be checked isn't opened`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        server.losesRequest = true
+        val s = editing.session("cal", base)
+        s.save(write)
+        assertEquals(Step.Editing(Problem.NOT_SAVED), s.step.value)
+        assertTrue(planned.isEmpty())
+        assertEquals(base.etag, rows.get("cal", "a")!!.obj.etag)
+        server.losesRequest = false
+        server.answered = { late = null }
+        s.save(write)
+        assertEquals(Step.Saved, s.step.value)
+        // Not known whether something came late: stored, and not opened before the next pass checked it.
+        assertNull(rows.get("cal", "a")!!.obj.late)
+    }
+
+    @Test
+    fun `a newer version that came with a pass meanwhile stays`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        server.answered = { store("a", event("From the web")) }
+        editing.session("cal", base).save(write)
+        assertEquals(mapOf("a" to "From the web"), planned.last())
+        val now = rows.get("cal", "a")!!.obj
+        server.answered = { store("a", event("Again")) }
+        editing.session("cal", now).save(org.kysecurity.calendar.core.edit.Edit.Delete)
+        assertEquals(mapOf("a" to "Again"), planned.last())
     }
 }

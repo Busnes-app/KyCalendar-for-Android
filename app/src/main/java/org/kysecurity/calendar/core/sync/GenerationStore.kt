@@ -33,6 +33,7 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
     override fun restored(calendar: String) = commit { store.restored(calendar) }
     override fun putServed(obj: ServerObject) = commit { store.putServed(obj) }
     override fun delete(calendar: String, name: String) = commit { store.delete(calendar, name) }
+    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?) = commit { store.replace(calendar, name, was, now) }
     override fun markVerified(calendar: String, name: String, etag: String) = commit { store.markVerified(calendar, name, etag) }
     override fun quarantine(obj: ServerObject) = commit { store.quarantine(obj) }
     override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =

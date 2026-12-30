@@ -133,6 +133,20 @@ internal sealed class Work(val account: String, session: EditSession, place: Str
     var place by mutableStateOf(place)
         private set
 
+    /** From the tap that sends it until that is over. */
+    var sending by mutableStateOf(false)
+        private set
+
+    /** Whether it can be changed, as of now and not as of what is on screen: what is sent is what was there at the tap. */
+    val open get() = !sending && session.step.value is Step.Editing
+
+    /** Does [change] to the text, unless it is being sent. */
+    fun type(change: () -> Unit) { if (open) change() }
+
+    /** On the main thread, at the tap. False when an earlier one is still under way; else [sent] has to follow. */
+    fun send(): Boolean = !sending.also { sending = true }
+    fun sent() { sending = false }
+
     /** To another calendar, for an entry that was never sent. */
     fun move(to: String, by: EditSession) {
         place = to
@@ -205,7 +219,11 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
     var leaving by remember(work) { mutableStateOf(false) }
     // Kept before the first request, so that no text goes with an app that ends meanwhile. Looking something up
     // goes on without; nothing is sent unless the session's own keep succeeds.
-    fun run(what: EditSession.() -> Unit) { io.launch(Dispatchers.IO) { editing.keep(work); work.session.what() } }
+    // The text can't change from the tap on, and each caller takes it at the tap.
+    fun run(what: EditSession.() -> Unit) {
+        if (!work.send()) return
+        io.launch(Dispatchers.IO) { editing.keep(work); work.session.what() }.invokeOnCompletion { work.sent() }
+    }
     SideEffect { work.session.keep = { editing.keep(work) } }
 
     LaunchedEffect(work, work.session) {
@@ -233,10 +251,15 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
     val edit = work.edit()
     val changed = work.changed
     val leave = { if (changed) leaving = true else onDone() }
-    // An unchanged entry isn't written again.
-    val same = work is EventWork && work.entry != null && !changed && step == Step.Editing()
-    val save = { if (edit == null || same) onDone() else run { save(edit) } }
-    val typing = step is Step.Editing
+    val save = {
+        if (work.open) {
+            val now = work.edit()
+            // An unchanged entry isn't written again.
+            val same = work is EventWork && work.entry != null && !work.changed && work.session.step.value == Step.Editing()
+            if (now == null || same) onDone() else run { save(now) }
+        }
+    }
+    val typing = step is Step.Editing && !work.sending
     val context = LocalContext.current
     val text = (work as? EventWork)?.draft?.let { copyText(it.title, it.location, it.notes) }
         ?: (work as? TaskWork)?.draft?.let { copyText(it.title, it.notes) }
@@ -252,22 +275,22 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
         }
         if (onCopy != null && (lock != null || (step as? Step.Editing)?.problem != null)) DialogButton(R.string.editor_copy, "editor-copy", onClick = onCopy)
     }
-    val move = { to: String -> work.move(to, editing.session(to, null, if (work is TaskWork) WorkDraft.TASK else WorkDraft.EVENT)) }
+    val move = { to: String -> work.type { work.move(to, editing.session(to, null, if (work is TaskWork) WorkDraft.TASK else WorkDraft.EVENT)) } }
 
     when (work) {
         is EventWork -> EventEditorForm(
-            work.draft, onDraft = { work.draft = it },
+            work.draft, onDraft = { work.type { work.draft = it } },
             heading = stringResource(if (work.entry == null) R.string.editor_new_event else R.string.editor_edit_event),
             saveReason = lock?.let { stringResource(lockText(it)) },
             onSave = save, onCancel = leave, stored = work.stored, scope = work.scope, enabled = typing,
             top = {
                 top()
-                if (work.entry == null) Places(editing, work.place, canMove(step)) { move(it) }
+                if (work.entry == null) Places(editing, work.place, typing && canMove(step)) { move(it) }
                 if (work.scopes.size > 1) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         work.scopes.forEach { s ->
                             FilterChip(
-                                selected = work.scope == s, onClick = { work.about(s) }, enabled = typing,
+                                selected = work.scope == s, onClick = { work.type { work.about(s) } }, enabled = typing,
                                 label = { Text(stringResource(if (s == EditScope.THIS) R.string.editor_scope_this else R.string.editor_scope_all)) },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("scope-${s.name}"),
                             )
@@ -284,14 +307,14 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
             },
         )
         is TaskWork -> TaskEditorForm(
-            work.draft, onDraft = { work.draft = it },
+            work.draft, onDraft = { work.type { work.draft = it } },
             problems = work.task?.problems(work.draft) ?: work.draft.problems(),
             heading = stringResource(if (work.task == null) R.string.task_editor_new else R.string.editor_edit_task),
             saveReason = lock?.let { stringResource(lockText(it)) },
             onSave = save, onCancel = leave, enabled = typing,
             top = {
                 top()
-                if (work.task == null) Places(editing, work.place, canMove(step)) { move(it) }
+                if (work.task == null) Places(editing, work.place, typing && canMove(step)) { move(it) }
                 work.task?.let { TaskNotes(it) }
             },
         )
@@ -306,7 +329,7 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
         onCheck = { io.launch(Dispatchers.IO) { work.session.check() } },
         onSaveOver = {
             val other = theirs?.entry
-            val over = if (work is TaskWork && other is StoredTask) work.over(other) else edit
+            val over = if (work is TaskWork && other is StoredTask) work.over(other) else work.edit()
             if (over == null) onDone() else run { saveOver(over) }
         },
         onSaveAsNew = {

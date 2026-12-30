@@ -132,12 +132,15 @@ class HostedEditingTest {
     private var keeps by mutableStateOf(true)
     private val kept = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    @Volatile private var hold: java.util.concurrent.CountDownLatch? = null
+
     private val editing = object : Editing {
         override val signInAgain get() = signsIn
         override var work by mutableStateOf<Work?>(null)
         override var keeping by mutableStateOf(true)
         override fun begin(work: Work) = (this.work == null).also { if (it) this.work = work }
         override fun keep(work: Work): Boolean {
+            hold?.await()
             val text = (work as? EventWork)?.draft?.title ?: (work as? TaskWork)?.draft?.title
             if (keeps && text != null) kept += text
             keeping = keeps
@@ -243,6 +246,23 @@ class HostedEditingTest {
         tap("editor-save")
         waitGone("editor-title")
         assertEquals(listOf("PUT cal a"), server.sent.toList())
+    }
+
+    @Test
+    fun theTextCantChangeFromTheTapOnSave() {
+        server.put("a", event("Dentist"))
+        show()
+        type("Doctor")
+        hold = java.util.concurrent.CountDownLatch(1)
+        node("editor-save").performClick()
+        // Nothing was sent yet: the session is still at its start.
+        node("editor-title").assertIsNotEnabled()
+        node("editor-save").assertIsNotEnabled()
+        assertEquals(emptyList<String>(), server.sent.toList())
+        hold!!.countDown()
+        waitGone("editor-title")
+        assertEquals("Doctor", server.title("a"))
+        assertEquals(1, server.sent.size)
     }
 
     @Test

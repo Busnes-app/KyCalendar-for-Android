@@ -407,6 +407,9 @@ calendar provider.
   - `EditSession` reads the entry from the server before every save or deletion, and seals only over the version the
     person saw. A lost answer is looked up, never sent blindly again. Every failure keeps the text; `Step` and `Problem`
     say what happened, and only the person chooses between two versions.
+  - From the tap on Save until its outcome the form is locked (`Work.sending`), and what is sent is the text at the tap.
+  - A save or deletion that worked is stored here at once (`LocalCopy`, `LocalStore.replace`) and the reminders are planned
+    from it, before the editor closes and without a request. A row a pass stored meanwhile isn't replaced.
   - One `Work` at a time (`begin`, `end`). Its text, and a save under way with its exact bytes, is kept in
     `calendar_draft.<store ID>.bin` (`DraftKeeper`, `ui/WorkDraft`), sealed under a key that works only while the phone
     is unlocked: every second while typing, when the screen goes, and before anything is sent. What can't be kept isn't

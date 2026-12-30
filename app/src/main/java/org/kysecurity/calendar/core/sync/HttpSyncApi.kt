@@ -319,6 +319,9 @@ class HttpSyncApi(
 
         /** The PUT body for an object: what the outbox stores and [putObject] sends. [partsVersion] is the
          * version it changes, 0 for a new object. */
+        /** The skeleton in a [putBody]. */
+        fun skeletonOf(body: ByteArray): String = JSONObject(String(body)).strictString("skeleton")
+
         fun putBody(skeleton: String, sealed: ByteArray, partsVersion: Long): ByteArray =
             JSONObject().put("skeleton", skeleton).put("sealed", Base64.getEncoder().encodeToString(sealed)).put(EXPECT_PARTS, partsVersion)
                 .toString().toByteArray(Charsets.UTF_8)

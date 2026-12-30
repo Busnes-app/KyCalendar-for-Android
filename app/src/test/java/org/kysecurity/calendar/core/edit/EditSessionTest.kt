@@ -26,6 +26,9 @@ internal class EntryServer : SyncApi by FakeApi() {
     var offline = false
     var dropsAtWrite = false
     var calendarGone = false
+
+    /** Runs once a write worked, before its answer arrives. */
+    var answered: () -> Unit = {}
     private var version = 1
 
     /** What a request's body holds as the entry. */
@@ -51,6 +54,7 @@ internal class EntryServer : SyncApi by FakeApi() {
         if (calendarGone) return ApiResult.Failed(404, "not_found")
         if (entries[name]?.etag != ifMatch) return ApiResult.Failed(412, "conflict")
         val done = act()
+        answered()
         return if (losesAnswer) ApiResult.Unreachable else ApiResult.Ok(done)
     }
 

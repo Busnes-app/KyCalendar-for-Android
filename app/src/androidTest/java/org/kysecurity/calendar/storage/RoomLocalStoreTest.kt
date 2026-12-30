@@ -127,6 +127,21 @@ class RoomLocalStoreTest {
     }
 
     @Test
+    fun aWriteOfThisPhonesOwnReplacesOnlyTheVersionItWasMadeFrom() {
+        val (one, two, three) = listOf("1", "2", "3").map { it.repeat(64) }
+        store.replace("cal", "a", null, obj("a", one))
+        assertEquals(one, store.get("cal", "a")!!.obj.etag)
+        store.replace("cal", "a", null, obj("a", three))
+        store.replace("cal", "a", two, null)
+        assertEquals(one, store.get("cal", "a")!!.obj.etag)
+        store.markVerified("cal", "a", one)
+        store.replace("cal", "a", one, obj("a", two))
+        assertEquals(two to false, store.get("cal", "a")!!.let { it.obj.etag to it.verified })
+        store.replace("cal", "a", two, null)
+        assertNull(store.get("cal", "a"))
+    }
+
+    @Test
     fun theOutboxKeepsItsOrder() {
         val a = store.enqueue("cal", "a", OutboxOp.Kind.PUT, null, byteArrayOf(1))
         val b = store.enqueue("cal", "b", OutboxOp.Kind.DELETE, "e", null)

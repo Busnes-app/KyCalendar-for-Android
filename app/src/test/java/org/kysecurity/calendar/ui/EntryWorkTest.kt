@@ -92,4 +92,18 @@ class EntryWorkTest {
         val w = TaskWork("me", session, "cal", null, TaskDraft("Pay", zone = zone))
         assertEquals("NEEDS-ACTION", JSONObject(w.edit()!!.fields).getString("status"))
     }
+
+    @Test fun `what is being sent can't be changed or sent twice from the tap on`() {
+        val w = event()
+        w.type { w.draft = w.draft.copy(title = "Doctor") }
+        assertTrue(w.send())
+        assertFalse(w.open)
+        w.type { w.draft = w.draft.copy(title = "too late") }
+        assertEquals("Doctor", w.draft.title)
+        assertFalse(w.send(), "a second tap sent it again")
+        w.sent()
+        w.type { w.draft = w.draft.copy(title = "Doctor 2") }
+        assertEquals("Doctor 2", w.draft.title)
+        assertTrue(w.send())
+    }
 }

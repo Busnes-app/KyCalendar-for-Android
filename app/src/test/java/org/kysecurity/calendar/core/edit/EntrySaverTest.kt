@@ -53,13 +53,14 @@ class EntrySaverTest {
     private fun send(attempt: Attempt, server: Server): Outcome = EntrySaver(server).send(attempt).also { assertEquals(1, server.sent) }
 
     @Test fun `an accepted write is done`() {
-        for (a in listOf(new, change, deletion)) assertEquals(Outcome.Done, send(a, Server(ApiResult.Ok(Unit))))
+        for (a in listOf(new, change)) assertEquals(Outcome.Done(Written(V2, 2)), send(a, Server(ApiResult.Ok(Unit))))
+        assertEquals(Outcome.Done(null), send(deletion, Server(ApiResult.Ok(Unit))))
     }
 
     @Test fun `a lost answer is looked up and never sent again by itself`() {
         for (lost in listOf(ApiResult.Unreachable, ApiResult.Failed(503, null), ApiResult.Failed(200, "bad_response"), ApiResult.Failed(412, "conflict"))) {
-            assertEquals(Outcome.Done, send(new, Server(lost, there(V2, "mine"))))
-            assertEquals(Outcome.Done, send(change, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(new, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(change, Server(lost, there(V2, "mine"))))
             assertEquals(Outcome.NotSaved, send(change, Server(lost, there(V1, "old"))))
             assertEquals(Outcome.NotSaved, send(deletion, Server(lost, there(V1, "old"))))
             assertEquals(Outcome.Unknown, send(change, Server(lost)))
@@ -74,7 +75,7 @@ class EntrySaverTest {
     @Test fun `a missing entry was deleted elsewhere, and that is what a deletion wanted`() {
         assertEquals(Outcome.DeletedElsewhere, send(change, Server(ApiResult.Failed(412, "conflict"), missing) { page() }))
         assertEquals(Outcome.DeletedElsewhere, send(change, Server(ApiResult.Unreachable, missing) { ApiResult.Failed(410, "sync_token_expired") }))
-        assertEquals(Outcome.Done, send(deletion, Server(missing, missing) { page() }))
+        assertEquals(Outcome.Done(null), send(deletion, Server(missing, missing) { page() }))
     }
 
     @Test fun `a new entry that never arrived differs from one saved and then deleted`() {
@@ -123,7 +124,7 @@ class EntrySaverTest {
     @Test fun `a refusal says nothing about an earlier try without an answer`() {
         val again = change.unanswered()
         for (no in listOf(ApiResult.Failed(409, "rotate_required"), ApiResult.Failed(429, null))) {
-            assertEquals(Outcome.Done, send(again, Server(no, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(again, Server(no, there(V2, "mine"))))
             assertEquals(Outcome.Unknown, send(again, Server(no)))
         }
         assertEquals(Outcome.KeysChanged, send(again, Server(ApiResult.Failed(409, "rotate_required"), there(V1, "old"))))

@@ -6,6 +6,7 @@ import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.core.sync.Written
 import org.kysecurity.calendar.core.view.EditLock
 import org.kysecurity.calendar.core.view.EditScope
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,6 +63,15 @@ fun ServerCalendar?.editLock(): EditLock? = when {
 }
 
 /**
+ * Brings what is stored here up to a write that worked, without asking the server again. [before] is called right
+ * before a request, and what it returns only when the write turned out to have worked: the attempt, the version it
+ * was made from, and the one it made ([Outcome.Done.version]). Neither may throw.
+ */
+fun interface LocalCopy {
+    fun before(name: String): (Attempt, ServerObject?, Written?) -> Unit
+}
+
+/**
  * One entry being edited, from opening it until it is saved or left. Its calls block, so they run off the
  * main thread, and only one runs at a time: another one meanwhile does nothing. Nothing is sent
  * without the person asking for it, and an entry read here is sealed over only in the version they saw.
@@ -76,6 +86,7 @@ class EditSession(
     private val newName: () -> String,
     /** The name a new entry already had, when this goes on from [kept]. */
     name: String? = null,
+    private val copy: LocalCopy = LocalCopy { { _, _, _ -> } },
 ) {
     data class Sent(val edit: Edit, val attempt: Attempt)
 
@@ -112,7 +123,7 @@ class EditSession(
     fun save(edit: Edit) = once({ it is Step.Editing }) { run(edit) }
 
     /** Asks the server again what became of the last try. Sends nothing. */
-    fun check() = once({ it == Step.Unknown }) { sent?.let { settle(it, saver.look(it.attempt)) } ?: Step.Editing() }
+    fun check() = once({ it == Step.Unknown }) { sent?.let { settle(it, saver::look) } ?: Step.Editing() }
 
     /** Puts [edit] over the version of the conflict, and only over that one. */
     fun saveOver(edit: Edit) = once({ it is Step.Conflict }) { step ->
@@ -170,7 +181,7 @@ class EditSession(
         val probe = if (edit is Edit.Write) Attempt(calendar, name, opened.etag, opened.partsVersion, NONE, NONE, token) else Attempt(calendar, name, opened.etag, opened.partsVersion, null, null, token)
         return when (val outcome = saver.look(probe)) {
             Outcome.Unknown, Outcome.NotSaved -> Step.Editing(Problem.NOT_SAVED)
-            else -> settle(Sent(edit, probe), outcome)
+            else -> settle(Sent(edit, probe)) { outcome }
         }
     }
 
@@ -181,13 +192,18 @@ class EditSession(
             sent = before
             return Step.Editing(Problem.NOT_KEPT)
         }
-        return settle(next, saver.send(next.attempt))
+        return settle(next, saver::send)
     }
 
-    private fun settle(from: Sent, outcome: Outcome): Step {
+    private fun settle(from: Sent, ask: (Attempt) -> Outcome): Step {
+        val worked = copy.before(from.attempt.name)
+        val outcome = ask(from.attempt)
         sent = from.takeIf { outcome == Outcome.Unknown || outcome == Outcome.NotSaved }
         return when (outcome) {
-            Outcome.Done -> Step.Saved
+            is Outcome.Done -> {
+                worked(from.attempt, base, outcome.version)
+                Step.Saved
+            }
             Outcome.NotSaved -> Step.Editing(Problem.NOT_SAVED)
             Outcome.Unknown -> Step.Unknown
             Outcome.CannotTell -> Step.CannotTell

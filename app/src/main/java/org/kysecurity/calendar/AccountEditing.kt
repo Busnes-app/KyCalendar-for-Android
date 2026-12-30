@@ -5,9 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.kysecurity.calendar.core.edit.DraftKeeper
 import org.kysecurity.calendar.core.edit.EditSession
+import org.kysecurity.calendar.core.edit.LocalCopy
 import org.kysecurity.calendar.core.edit.SealedWrite
 import org.kysecurity.calendar.core.edit.Sealer
 import org.kysecurity.calendar.core.edit.Step
+import org.kysecurity.calendar.core.open.CalendarOpener
 import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.session.SignedIn
 import org.kysecurity.calendar.core.sync.HttpSyncApi
@@ -48,6 +50,8 @@ internal class AccountEditing(
     private val drafts: DraftKeeper,
     /** Reads everything from the server once and plans the reminders again. */
     private val sync: () -> Unit,
+    /** Plans the reminders again from what is stored. Doesn't throw. */
+    private val replan: () -> Unit,
     /** Runs off the main thread, whether or not a screen is still there. */
     private val soon: (() -> Unit) -> Unit,
     private val nowMs: () -> Long,
@@ -141,7 +145,28 @@ internal class AccountEditing(
     override fun session(calendar: String, base: ServerObject?, component: String): EditSession = make(calendar, base, component, null)
 
     private fun make(calendar: String, base: ServerObject?, component: String, name: String?) =
-        EditSession(api(), sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name)
+        EditSession(api(), sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name, copy(calendar, component))
+
+    /**
+     * A write that worked is stored here at once, so that the reminders follow it also when the connection goes right
+     * after. The next pass reads it again like any other. A failure here is none of the write's: that pass brings it.
+     */
+    private fun copy(calendar: String, component: String) = LocalCopy { name ->
+        val store = quiet { store() }
+        val row = runCatching { store?.get(calendar, name)?.obj?.etag }
+        ({ attempt, base, version ->
+            quiet {
+                val was = row.getOrThrow()
+                val now = attempt.sealed?.let { sealed ->
+                    val uid = base?.uid ?: name.removeSuffix(CalendarOpener.NAME_END)
+                    val written = version!!
+                    store!!.checked(ServerObject(calendar, name, written.etag, written.partsVersion, HttpSyncApi.skeletonOf(attempt.body!!), sealed, uid, component, base?.workerKeys.orEmpty()), late)
+                }
+                if (now == null || now.etag != was) store!!.replace(calendar, name, was, now)
+                replan()
+            }
+        })
+    }
 
     private fun sealer(component: String) = Sealer { edit, calendar, name, current ->
         val open = opened() ?: error("closed")
