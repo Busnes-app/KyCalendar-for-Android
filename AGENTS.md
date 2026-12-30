@@ -421,6 +421,9 @@ calendar provider.
     never offers the text again. A text belongs to the account and sign-in it was begun in (`DraftKeeper.Home`), also
     while access is paused; it isn't looked up again.
   - A try that worked stays with its session, so that text kept late is still known as saved.
+  - Once an ending has begun (`Generation`), a text of that sign-in leaves memory and the screen, kept or not, also while
+    it is being sent (`AccountEditing.forget`, and `show` for whatever is left), and nothing is begun or brought back for
+    it. A session's requests take a token only while its own sign-in stands, so none ever goes out as another account.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 

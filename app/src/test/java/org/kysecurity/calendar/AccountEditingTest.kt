@@ -22,12 +22,22 @@ import org.kysecurity.calendar.core.open.MemoryRecordFile
 import org.kysecurity.calendar.core.open.SealedRecord
 import org.kysecurity.calendar.core.session.Generation
 import org.kysecurity.calendar.core.session.HostedSession
+import org.kysecurity.calendar.core.session.MemoryFile
 import org.kysecurity.calendar.core.session.MemoryMark
+import org.kysecurity.calendar.core.session.PhoneTime
+import org.kysecurity.calendar.core.session.SessionKeeper
+import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.core.session.SignedIn
+import org.kysecurity.calendar.core.session.localData
+import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.CalendarWrap
+import org.kysecurity.calendar.core.sync.GenerationStore
+import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.LateParts
 import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.ServerCalendar
+import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.core.sync.TokenSource
 import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.view.EditLock
 import org.kysecurity.calendar.core.view.EditScope
@@ -51,16 +61,39 @@ class AccountEditingTest {
     private val rows = MemoryStore()
     private val session = HostedSession("https://c", "t1", "acc-1", "org", "user")
     private var shown: SignedIn? = SignedIn(session, "s1")
+    private var signedIn: () -> SignedIn? = { shown }
+    private var token: () -> String? = { "t1" }
     private val zone = ZoneId.systemDefault()
     private val day = LocalDate.of(2026, 12, 27)
-    private val opener = CalendarOpener(core, FakePhone(), accounts::of, { shown }, generation, Any()) { rows }
+    private val opener = CalendarOpener(core, FakePhone(), accounts::of, { signedIn() }, generation, Any()) { rows }
     private val server = EntryServer().apply {
         sealedIn = { String(Base64.getDecoder().decode(JSONObject(it).getString("sealed"))) }
     }
     private val draft = MemoryRecordFile()
     private val over = MemoryMark()
+    private val otherDraft = MemoryRecordFile()
+    private val otherOver = MemoryMark()
     private val keys = MemoryKeys()
     private var signs = true
+    private var onSigns: () -> Unit = {}
+
+    /** The token each request went with. */
+    private val bearers = mutableListOf<String>()
+
+    /** Runs once an entry was read, before the answer arrives. */
+    private var read: () -> Unit = {}
+
+    /** [server] behind a token, as `HttpSyncApi` is: without one nothing is sent. */
+    private inner class Asked(private val token: TokenSource) : SyncApi by server {
+        private fun <T> with(ask: () -> ApiResult<T>): ApiResult<T> {
+            bearers += token.token() ?: return ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT)
+            return ask()
+        }
+        override fun getObject(calendar: String, name: String) = with { server.getObject(calendar, name).also { read() } }
+        override fun changes(calendar: String, syncToken: String?) = with { server.changes(calendar, syncToken) }
+        override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray) = with { server.putObject(calendar, name, ifMatch, body) }
+        override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?) = with { server.deleteObject(calendar, name, ifMatch, partsVersion) }
+    }
     private var late: List<Int>? = emptyList()
     private var syncs = 0
     /** The stored titles each time the reminders were planned. */
@@ -70,8 +103,9 @@ class AccountEditingTest {
 
     /** Another one is the app started again. */
     private fun app() = AccountEditing(
-        { opener.state.value as? CalendarOpener.State.Open }, { shown }, { rows }, { server }, LateParts { _, _, _, _ -> late },
-        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, { over }, generation), { syncs++ }, { planned += titles() }, { later += it }, { 7 },
+        { opener.state.value as? CalendarOpener.State.Open }, { signedIn() }, { GenerationStore(rows, generation, generation.now) }, ::Asked, { token() }, LateParts { _, _, _, _ -> late },
+        { "new${++names}.ics" }, { onSigns(); signs },
+        DraftKeeper({ SealedRecord("draft.$it.", if (it == session.storeId) draft else otherDraft, keys) }, { if (it == session.storeId) over else otherOver }, generation), { syncs++ }, { planned += titles() }, { later += it }, { 7 },
     )
     private val editing = app()
     private fun AccountEditing.show() = show(opener.state.value as? CalendarOpener.State.Open, "Unnamed", zone)
@@ -354,22 +388,127 @@ class AccountEditingTest {
         assertEquals("Doctor", (app().apply { show() }.work as EventWork).draft.title)
     }
 
-    @Test
-    fun `what one account has open doesn't get in the way of the next one`() {
-        editing.show()
-        val work = newEvent()
-        editing.begin(work)
-        shown = SignedIn(HostedSession("https://c", "t2", "acc-2", "org", "other"), "s1")
-        accounts.of(shown!!.session.storeId).apply {
-            raise("state 1".toByteArray(), ByteArray(0))
-            store("s1", "12345 67890", "keys of [cal]".toByteArray())
-        }
+    private var hours = 1L
+
+    /** The real one. Its endings tell [editing] nothing: that alone must not leave the text to the next account. */
+    private val keeper by lazy {
+        SessionKeeper(
+            "https://c", MemoryFile(), MemoryMark(), MemoryMark(), MemoryMark(), MemoryMark(),
+            data = localData { if (it == session.storeId) draft.bytes = null },
+            logout = { true }, generation = generation,
+        ) { PhoneTime(hours * 3_600_000, hours * 3_600_000, 1) }
+    }
+    private val other = HostedSession("https://c", "t2", "acc-2", "org", "other")
+
+    private fun signIn(who: HostedSession) {
+        signedIn = keeper::shown
+        token = { keeper.current()?.token }
+        keeper.signedIn(who, keep = {
+            accounts.of(who.storeId).apply {
+                raise("state 1".toByteArray(), ByteArray(0))
+                store(it, "12345 67890", "keys of [cal]".toByteArray())
+            }
+        })
         opener.close()
         opener.want()
         opener.refresh()
         editing.show()
         assertTrue(editing.ready)
-        assertTrue(editing.work !== work && draft.bytes != null)
+    }
+
+    private fun begun(): EventWork {
+        signIn(session)
+        return newEvent().also {
+            assertTrue(editing.begin(it) && editing.keep(it))
+            it.session.keep = { editing.keep(it) }
+        }
+    }
+
+    private fun nothingLeft(work: EventWork) {
+        assertNull(editing.work, "the next account got the text")
+        editing.keep(work)
+        assertNull(otherDraft.bytes)
+        assertTrue(editing.begin(newEvent(title = "Mine")), "the next account can't write")
+    }
+
+    @Test
+    fun `what is open at a sign-out isn't open for the next account`() {
+        val work = begun()
+        keeper.signOut()
+        signIn(other)
+        nothingLeft(work)
+        assertNull(draft.bytes)
+    }
+
+    @Test
+    fun `what is open when a sign-in is undone isn't open for the next account, and comes back to its own`() {
+        val work = begun()
+        keeper.undo(session)
+        signIn(other)
+        nothingLeft(work)
+        keeper.signOut()
+        signIn(session)
+        assertEquals("Dentist", (editing.work as EventWork).draft.title)
+    }
+
+    /** [ends] while the save of a text is [under way][at]: at the read before it, or once the server has it. */
+    private fun endsWhileSending(atRead: Boolean, ends: () -> Unit) {
+        val work = begun()
+        val next = {
+            read = {}
+            server.answered = {}
+            ends()
+            signIn(other)
+        }
+        if (atRead) read = next else server.answered = next
+        assertTrue(work.send())
+        work.session.save(work.edit())
+        assertEquals(if (atRead) 0 else 1, server.sent.size)
+        assertEquals(setOf("t1"), bearers.toSet(), "it was sent as another account")
+        assertTrue(rows.rows.isEmpty() && planned.none { it.isNotEmpty() }, "it was stored for another account")
+        nothingLeft(work)
+        work.sent()
+        assertTrue(editing.work !== work)
+    }
+
+    @Test
+    fun `a save under way at a sign-out sends nothing more and leaves nothing to the next account`() = endsWhileSending(atRead = true) { keeper.signOut() }
+
+    @Test
+    fun `a save under way when a sign-in is undone sends nothing more and leaves nothing to the next account`() = endsWhileSending(atRead = true) { keeper.undo(session) }
+
+    @Test
+    fun `an answer that comes after a sign-out leaves nothing to the next account`() = endsWhileSending(atRead = false) { keeper.signOut() }
+
+    @Test
+    fun `an answer that comes after a sign-in was undone leaves nothing to the next account`() = endsWhileSending(atRead = false) { keeper.undo(session) }
+
+    @Test
+    fun `nothing is begun or brought back for a sign-in that has ended`() {
+        begun()
+        val next = app()
+        onSigns = { onSigns = {}; keeper.undo(session) }
+        next.show()
+        assertNull(next.work)
+        assertFalse(next.ready)
+        assertNotNull(draft.bytes)
+        keeper.signOut()
+        signIn(other)
+        keeper.undo(other)
+        assertFalse(editing.begin(newEvent()))
+    }
+
+    @Test
+    fun `the same account signing in again after a pause goes on with its text`() {
+        val work = begun()
+        hours += 25
+        keeper.load()
+        assertTrue(keeper.state.value is SessionState.Paused)
+        signIn(HostedSession("https://c", "t3", "acc-1", "org", "user"))
+        assertTrue(editing.work === work)
+        work.session.save(work.edit())
+        assertEquals(Step.Saved, work.session.step.value)
+        assertEquals(setOf("t3"), bearers.toSet())
     }
 
     @Test

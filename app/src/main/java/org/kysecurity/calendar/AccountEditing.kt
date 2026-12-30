@@ -17,6 +17,7 @@ import org.kysecurity.calendar.core.sync.LateParts
 import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.SyncApi
+import org.kysecurity.calendar.core.sync.TokenSource
 import org.kysecurity.calendar.core.sync.checked
 import org.kysecurity.calendar.core.view.EditLock
 import org.kysecurity.calendar.core.view.EventId
@@ -40,7 +41,8 @@ internal class AccountEditing(
     private val opened: () -> State.Open?,
     private val shown: () -> SignedIn?,
     private val store: () -> LocalStore?,
-    private val api: () -> SyncApi,
+    private val api: (TokenSource) -> SyncApi,
+    private val token: TokenSource,
     private val late: LateParts,
     private val newName: () -> String,
     /** Whether this sign-in has a key to sign changes with. */
@@ -86,7 +88,7 @@ internal class AccountEditing(
                 view = null
                 return
             }
-            leaveOther(home)
+            leaveEnded()
             val signs = signs(signedIn)
             val readable = open.calendars.filter { it.refusal == null }
             val locks = open.calendars.associate { it.id to (open.lock(it.id) ?: EditLock.SIGN_IN.takeUnless { signs }) }
@@ -103,7 +105,7 @@ internal class AccountEditing(
             val left = if (current == null) restore(open, home, zone) else null
             view = View(home, open, zone, readable.filter { locks[it.id] == null }.map { Place(it.id, it.name ?: unnamed) }, locks, tasks, readable.isNotEmpty() && !signs)
             // Closed meanwhile: nothing that was read stays.
-            if (opened() !== open) view = null
+            if (opened() !== open || !drafts.stands(home)) view = null
             left
         }
         // What became of a save whose answer never came. Sends nothing.
@@ -113,25 +115,22 @@ internal class AccountEditing(
     /** At once, as the screen goes. What is being written stays. */
     fun hide() { view = null }
 
-    /** The account is gone from this phone, and with it its text. */
+    /** The sign-in has ended, and with it what is open here, also while it is being sent. Called after the ending began. */
     fun forget() {
         hide()
         synchronized(desk) { current = null }
     }
 
-    /** Another account is signed in: what is open of the one before waits for it on the disk. */
-    private fun leaveOther(home: DraftKeeper.Home) {
-        val other = synchronized(desk) { current?.takeIf { this.home?.storeId != home.storeId && !it.sending } } ?: return
-        if (keep(other)) synchronized(desk) { if (current === other) current = null }
-    }
+    /** Nothing of a sign-in that has ended is open in the next one, whether or not it could be kept. */
+    private fun leaveEnded() = synchronized(desk) { if (home?.let(drafts::stands) == false) current = null }
 
     private fun restore(open: State.Open, home: DraftKeeper.Home, zone: ZoneId): Work? {
         val bytes = drafts.read(home) ?: return null
         val work = runCatching {
-            WorkDraft.decode(bytes, open.safetyNumber, { open.entry(it, zone) }) { calendar, base, component, name -> make(calendar, base, component, name) }
+            WorkDraft.decode(bytes, open.safetyNumber, { open.entry(it, zone) }) { calendar, base, component, name -> make(home, calendar, base, component, name) }
         }.getOrNull() ?: return null
         synchronized(desk) {
-            if (current != null) return null
+            if (current != null || !drafts.stands(home)) return null
             current = work
             this.home = home
         }
@@ -153,10 +152,11 @@ internal class AccountEditing(
     /** The store may be closed under it, by a sign-in that ends. */
     private fun <T> quiet(read: () -> T?): T? = runCatching(read).getOrNull()
 
-    override fun session(calendar: String, base: ServerObject?, component: String): EditSession = make(calendar, base, component, null)
+    override fun session(calendar: String, base: ServerObject?, component: String): EditSession = make(view?.home, calendar, base, component, null)
 
-    private fun make(calendar: String, base: ServerObject?, component: String, name: String?) =
-        EditSession(api(), sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name, copy(calendar, component))
+    /** Its requests go only with a token of the sign-in of [home]: the token is read first, so one of a later sign-in is never sent. */
+    private fun make(home: DraftKeeper.Home?, calendar: String, base: ServerObject?, component: String, name: String?) =
+        EditSession(api { token.token()?.takeIf { home != null && drafts.stands(home) } }, sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name, copy(calendar, component))
 
     /**
      * A write that worked is stored here at once, so that the reminders follow it also when the connection goes right
@@ -188,7 +188,7 @@ internal class AccountEditing(
 
     override fun begin(work: Work): Boolean = synchronized(desk) {
         if (current != null) return false
-        home = view?.home ?: return false
+        home = view?.home?.takeIf(drafts::stands) ?: return false
         current = work
         keeping = true
         true

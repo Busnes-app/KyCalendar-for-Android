@@ -36,6 +36,9 @@ class DraftKeeper(
     /** [storeId] is asked after the generation is read: a sign-out in between leaves a home nothing is written to. */
     fun home(storeId: () -> String?): Home? = generation.now.let { of -> storeId()?.let { Home(it, of) } }
 
+    /** Whether no ending has begun since the sign-in of [home]. A pause isn't one. */
+    fun stands(home: Home) = generation.now == home.of
+
     fun next(home: Home) = Turn(numbers.incrementAndGet(), home)
 
     /** False when it couldn't be kept. */

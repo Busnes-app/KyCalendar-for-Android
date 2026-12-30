@@ -34,6 +34,7 @@ import org.kysecurity.calendar.core.sync.OpenSync
 import org.kysecurity.calendar.core.sync.ProofSource
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.core.sync.TokenSource
 import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.core.view.CalendarRef
@@ -92,7 +93,10 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
                 if (keeper.current()?.storeId.let { it == null || it == storeId }) editing.forget()
                 openSync.whileClosed { stores.delete(storeId, keepFloor) }
             }
-            override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
+            override fun dropKeys(storeId: String?) {
+                editing.forget()
+                stores.dropCalendarKeys(storeId)
+            }
             override fun any() = stores.any()
             override fun wipeAll() {
                 opener.close()
@@ -154,7 +158,9 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
 
     private val proofs = WriterProofs(GoCalendarCore, keeper::shown, stores::writer, System::currentTimeMillis)
 
-    private fun checkedApi() = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, proofs))
+    private val token = TokenSource { keeper.current()?.token }
+
+    private fun checkedApi(token: TokenSource = this.token) = keeper.checked(HttpSyncApi(origin, client, token, proofs))
 
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
@@ -199,7 +205,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** What the person changes in [opener]'s calendars. */
     internal val editing = AccountEditing(
         opened = { opener.state.value as? CalendarOpener.State.Open },
-        shown = keeper::shown, store = openSync::store, api = ::checkedApi,
+        shown = keeper::shown, store = openSync::store, api = ::checkedApi, token = token,
         late = GoCalendarCore, newName = GoCalendarCore::newName,
         signs = { stores.writer(it.session.storeId).has(it.id) },
         drafts = DraftKeeper(stores::draft, stores::draftOver, keeper.generation),
