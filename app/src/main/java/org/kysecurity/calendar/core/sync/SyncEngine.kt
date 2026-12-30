@@ -13,7 +13,7 @@ package org.kysecurity.calendar.core.sync
  *   rows ([pullKeys]). A row that fails with its keys present goes to quarantine and is never shown
  *   or sent back. A row whose key version isn't here ([Verdict.KeyMissing]) stays unverified and
  *   hidden, and every later pass checks it again.
- * - **Push** runs only while unlocked (every write needs the device proof): the outbox replays in
+ * - **Push** runs only while unlocked (every write needs a proof signed by the phone): the outbox replays in
  *   order with `If-Match`. A `412` rebases the change on the server's copy once that copy verifies
  *   (a quarantined or unverifiable copy stops the push and keeps the edit); a
  *   `409 reset_in_progress` holds the whole outbox, in order, until the reset resolves (§4.4).

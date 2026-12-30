@@ -203,8 +203,9 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
     val step by work.session.step.collectAsState()
     var theirs by remember(work) { mutableStateOf<OpenedEntry?>(null) }
     var leaving by remember(work) { mutableStateOf(false) }
-    // Kept before the first request, so that no text goes with an app that ends meanwhile.
-    fun run(what: EditSession.() -> Unit) { io.launch(Dispatchers.IO) { if (editing.keep(work)) work.session.what() } }
+    // Kept before the first request, so that no text goes with an app that ends meanwhile. Looking something up
+    // goes on without; nothing is sent unless the session's own keep succeeds.
+    fun run(what: EditSession.() -> Unit) { io.launch(Dispatchers.IO) { editing.keep(work); work.session.what() } }
     SideEffect { work.session.keep = { editing.keep(work) } }
 
     LaunchedEffect(work, work.session) {

@@ -186,6 +186,18 @@ calendar provider.
   - Only the account's own, unarchived, never shared calendars open (`ServerCalendar.own`); the Go core
     decides, and its fixed words are `Refusal`. A sign-in hands it the account's calendars without a wrap too, so
     that the floor holds their records. A refusal closes that calendar alone, except `account`.
+- **Signing key (`core/open/PhoneWriter`, `storage/KeystoreSigningKeys`):** each sign-in makes a P-256 key in the
+  Keystore, which can't be read out and signs only while the phone is unlocked. The Go core vouches for it at that
+  moment (`AccountUnlock`), and the server takes changes to the person's own, never shared calendars by it.
+  - `calendar_writer.<store ID>.bin` names the key and its sign-in; it holds no secret. `WriterProofs` signs only for
+    the sign-in the key was made in.
+  - Whatever goes wrong with it, the sign-in goes on and the calendars are for reading: `EditLock.SIGN_IN`. A key
+    the server clearly refused is deleted; with no clear answer it stays, and a refused save tells.
+  - A sign-out and a confirmed removal delete the key, its file and the kept text (`AccountStoresTest`).
+- **Late parts (`LocalStore.checked`, `LateParts`):** a part added to an entry under a key that was already replaced is
+  told by comparing with the last reading, so every version the server gives goes through `checked` before it is
+  stored, opened or sealed over. `ServerObject.late` null means not checked: never opened and never "nothing late".
+  `newestKey` moves only after a whole reading.
 - **Reminders (`core/remind/`, `remind/`, `ui/ReminderControls.kt`):** Android notifications worked out on
   the phone, with no push and no server. Only in builds with hosted sign-in.
   - `Reminders.tick()` works out everything again from the store: what rings, what stays on screen, and the one
@@ -328,15 +340,15 @@ calendar provider.
   Maven directly; never add a blanket `trust`. Never regenerate in CI.
 - **Network:** sync goes through `core/sync/HttpSyncApi` on a `DeviceTls` client: HTTPS only,
   the platform trust store plus `CertFloor`, redirects never followed, a bearer token and never a
-  cookie. A write without a device proof (`X-Ky-Device-Proof`) or, for a delete, without an ETag
-  is never sent. An ETag here is the server's plain hex SHA-256, unquoted, and goes back in `If-Match` as
+  cookie. A write without a proof (`X-Ky-Phone-Writer-Proof`, a new one for every request) or without
+  naming exactly one version (an ETag, or that there is none yet) is never sent. An ETag here is the server's plain hex SHA-256, unquoted, and goes back in `If-Match` as
   it came. Plain loopback HTTP exists only in unit tests.
   `RecordedServerTest` replays answers KyCalendar's own handlers gave (`kycalendar-server/sync.json`): when a
   route or field changes, record them again from the real server, never write its answers by hand.
 - **Background sync:** `sync/SyncScheduling` runs one shared `SyncRunner` from three triggers: a
   hourly network-constrained WorkManager job (`UpdatedReceiver` schedules it after an app update too), an expedited job per wake (`syncNow`), and a 60 s loop
-  while `MainActivity` is started. A pass pulls and verifies only; it never pushes until device
-  enrollment exists. The Application provides the runner (`SyncHost`). None while
+  while `MainActivity` is started. A pass pulls and verifies only; it never pushes. After a change was
+  saved, a pass that waits for a running one reads everything again and plans the reminders. The Application provides the runner (`SyncHost`). None while
   signed in means that the store doesn't open: the session alone is checked (`SyncHost.checkSession`),
   the schedule stays armed, the worker retries within
   `MAX_ATTEMPTS`, and the loop tries at each interval. Signed out, nothing runs.
@@ -388,15 +400,20 @@ calendar provider.
   again and builds the event. All-day end dates are inclusive in the form, exclusive for the core.
   In Try demo Save stays disabled, with the reason shown.
 - **Changing hosted entries (`ui/HostedEditing`, `ui/TaskListScreen`, `core/edit`):** `HostedCalendar` offers it only
-  when it is given an `Editing`. `MainActivity` gives none until this phone can seal and sign, so no build shows it.
+  when it is given an `Editing`. `AccountEditing` is the real one; builds without hosted sign-in have none.
   - `StoredEntry` reads the core's JSON of an opened entry. `EditLock` is why one can't be changed here: a shared or
     subscribed calendar, guests, a booking, a room, text of somebody else, or one that can't be read.
   - What the form can't show stays as it is: `RepeatPreset.CUSTOM` offers no preset, and a task sends only what was changed.
   - `EditSession` reads the entry from the server before every save or deletion, and seals only over the version the
     person saw. A lost answer is looked up, never sent blindly again. Every failure keeps the text; `Step` and `Problem`
     say what happened, and only the person chooses between two versions.
-  - The text is in memory only, tied to the account's safety number: it outlasts the cover and a locked phone, not the
-    app's process or a recreated activity. It is never in saved state, logs or files.
+  - One `Work` at a time (`begin`, `end`). Its text, and a save under way with its exact bytes, is kept in
+    `calendar_draft.<store ID>.bin` (`DraftKeeper`, `ui/WorkDraft`), sealed under a key that works only while the phone
+    is unlocked: every second while typing, when the screen goes, and before anything is sent. What can't be kept isn't
+    sent. It is never in saved state or logs.
+  - After the app's process ended, the editor opens with that text. A save cut short is looked up, not sent again.
+  - `DraftKeeper.Turn` is taken when a write or deletion is asked for: the newest decides, and a deletion that failed
+    never offers the text again.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 
