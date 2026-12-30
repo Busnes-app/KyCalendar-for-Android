@@ -130,6 +130,7 @@ class HostedEditingTest {
     private var signsIn by mutableStateOf(false)
     private var signIns = 0
     private var keeps by mutableStateOf(true)
+    private var ends = true
     private val kept = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Volatile private var hold: java.util.concurrent.CountDownLatch? = null
@@ -148,6 +149,7 @@ class HostedEditingTest {
         }
         override fun keepSoon(work: Work) { keep(work) }
         override fun end(work: Work) {
+            if (!ends) return work.run { leave(); stay() }
             this.work = null
             kept.clear()
         }
@@ -376,6 +378,12 @@ class HostedEditingTest {
         compose.onNodeWithText(text(R.string.editor_cancel)).performClick()
         tap("stay")
         node("editor-title").assertTextContains("Doctor")
+        ends = false
+        compose.onNodeWithText(text(R.string.editor_cancel)).performClick()
+        tap("discard")
+        node("editor-not-discarded").assertTextContains(text(R.string.problem_not_discarded))
+        node("editor-title").assertTextContains("Doctor")
+        ends = true
         compose.onNodeWithText(text(R.string.editor_cancel)).performClick()
         tap("discard")
         waitGone("editor-title")

@@ -184,8 +184,8 @@ internal class AccountEditing(
 
     override fun keep(work: Work): Boolean {
         val turn = synchronized(desk) {
-            // Left already: its text has ended.
-            if (work !== current || work is QuickWork) return true
+            // Left already, or about to be: its text has ended.
+            if (work !== current || work.ending || work is QuickWork) return true
             drafts.next()
         }
         val storeId = account()
@@ -198,12 +198,24 @@ internal class AccountEditing(
 
     override fun end(work: Work) {
         val turn = synchronized(desk) {
-            if (work !== current) return
-            current = null
-            if (work is QuickWork) return
+            if (work !== current || work.ending) return
+            if (work is QuickWork) {
+                current = null
+                return
+            }
+            work.leave()
             drafts.next().also(drafts::end)
         }
-        soon { account()?.let { drafts.clear(it, turn) } }
+        soon {
+            // Without an account its text went with it.
+            val gone = runCatching { account()?.let { drafts.clear(it, turn) } ?: true }.getOrDefault(false)
+            synchronized(desk) {
+                if (work === current) {
+                    // What was saved is known by what was sent, should it come back; a text given up isn't.
+                    if (gone || work.session.step.value == Step.Saved) current = null else work.stay()
+                }
+            }
+        }
     }
 
     override fun refresh() = soon(sync)

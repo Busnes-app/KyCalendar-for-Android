@@ -100,7 +100,7 @@ internal interface Editing {
     /** Whether the last [keep] could. */
     val keeping: Boolean
 
-    /** Saved or given up: its text goes. */
+    /** Saved or given up: [work] goes once its text is off this phone. A text given up stays, [Work.stuck], when that fails. */
     fun end(work: Work)
 
     /** The server may have something newer than the lists here. */
@@ -137,15 +137,36 @@ internal sealed class Work(val account: String, session: EditSession, place: Str
     var sending by mutableStateOf(false)
         private set
 
+    /** Given up or saved: from then until its text is off this phone. */
+    var ending by mutableStateOf(false)
+        private set
+
+    /** Its text couldn't be taken off this phone, so it is still here. */
+    var stuck by mutableStateOf(false)
+        private set
+
     /** Whether it can be changed, as of now and not as of what is on screen: what is sent is what was there at the tap. */
-    val open get() = !sending && session.step.value is Step.Editing
+    val open get() = !sending && !ending && session.step.value is Step.Editing
 
     /** Does [change] to the text, unless it is being sent. */
     fun type(change: () -> Unit) { if (open) change() }
 
     /** On the main thread, at the tap. False when an earlier one is still under way; else [sent] has to follow. */
-    fun send(): Boolean = !sending.also { sending = true }
+    fun send(): Boolean {
+        if (sending || ending) return false
+        sending = true
+        return true
+    }
     fun sent() { sending = false }
+
+    fun leave() {
+        ending = true
+        stuck = false
+    }
+    fun stay() {
+        ending = false
+        stuck = true
+    }
 
     /** To another calendar, for an entry that was never sent. */
     fun move(to: String, by: EditSession) {
@@ -259,7 +280,7 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
             if (now == null || same) onDone() else run { save(now) }
         }
     }
-    val typing = step is Step.Editing && !work.sending
+    val typing = step is Step.Editing && !work.sending && !work.ending
     val context = LocalContext.current
     val text = (work as? EventWork)?.draft?.let { copyText(it.title, it.location, it.notes) }
         ?: (work as? TaskWork)?.draft?.let { copyText(it.title, it.notes) }
@@ -269,6 +290,9 @@ internal fun WorkHost(work: Work, editing: Editing, onSignIn: () -> Unit) {
         StepText(step)
         if (!editing.keeping) {
             Text(stringResource(R.string.problem_not_kept), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("editor-not-kept"))
+        }
+        if (work.stuck) {
+            Text(stringResource(R.string.problem_not_discarded), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("editor-not-discarded"))
         }
         if (lock == EditLock.SIGN_IN || (step as? Step.Editing)?.problem == Problem.SESSION) {
             DialogButton(R.string.action_sign_in_again, "editor-sign-in", onClick = onSignIn)

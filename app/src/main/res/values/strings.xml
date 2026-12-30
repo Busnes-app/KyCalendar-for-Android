@@ -232,6 +232,7 @@
     <string name="problem_refused">The server didn\'t take this. Nothing was saved. You can copy your text.</string>
     <string name="problem_not_sealed">This phone couldn\'t encrypt this. Nothing was sent. Your text is kept.</string>
     <string name="problem_not_kept">This phone can\'t keep your text safe right now, so it isn\'t sent. Try again, or copy it.</string>
+    <string name="problem_not_discarded">This phone couldn\'t remove your text, so it is still here. Try again.</string>
     <string name="lock_key_due">This calendar can only be viewed until its encryption key is replaced.</string>
     <string name="lock_sign_in">Sign in again to make changes.</string>
     <string name="unknown_save">We don\'t know yet whether this was saved.</string>

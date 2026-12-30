@@ -415,6 +415,8 @@ calendar provider.
     is unlocked: every second while typing, when the screen goes, and before anything is sent. What can't be kept isn't
     sent. It is never in saved state or logs.
   - After the app's process ended, the editor opens with that text. A save cut short is looked up, not sent again.
+  - An editor closes once its text is off the disk (`Work.ending`), so that a text given up can't come back with the
+    app. When it can't be removed, the editor stays with the text and says so (`Work.stuck`); after a save it closes anyway.
   - `DraftKeeper.Turn` is taken when a write or deletion is asked for: the newest decides, and a deletion that failed
     never offers the text again.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR

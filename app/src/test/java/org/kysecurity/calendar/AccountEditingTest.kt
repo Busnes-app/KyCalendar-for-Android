@@ -148,10 +148,10 @@ class AccountEditingTest {
         assertTrue(core.sealed.single().startsWith("new VEVENT new1 {"), core.sealed.single())
         assertEquals(listOf("new1.ics"), server.entries.keys.toList())
         editing.end(work)
-        assertNull(editing.work)
-        // The app ends before the file is gone, or a late write comes: nothing of it is offered again.
+        // A late write comes before the file is gone: nothing of it is offered again.
         editing.keep(work)
         later.removeFirst()()
+        assertNull(editing.work)
         assertNull(draft.bytes)
         editing.refresh()
         later.removeFirst()()
@@ -269,6 +269,50 @@ class AccountEditingTest {
         draft.bytes = null
         editing.keep(work)
         assertNull(draft.bytes)
+    }
+
+    @Test
+    fun `a text given up is on screen until it is off the phone, and stays when it can't go`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        editing.keep(work)
+        editing.end(work)
+        assertEquals(work, editing.work, "it looked gone while the app could still bring it back")
+        assertFalse(work.open || work.send())
+        editing.end(work)
+        keys.deleteFails = { true }
+        later.single()()
+        later.clear()
+        assertEquals(work, editing.work)
+        assertTrue(work.stuck && work.open)
+        keys.deleteFails = { false }
+        // It is there like before, also for the next start.
+        work.draft = work.draft.copy(title = "Doctor")
+        assertTrue(editing.keep(work))
+        assertEquals("Doctor", (app().apply { show() }.work as EventWork).draft.title)
+        editing.end(work)
+        assertFalse(work.stuck)
+        later.removeFirst()()
+        assertNull(editing.work)
+        assertNull(app().apply { show() }.work)
+    }
+
+    @Test
+    fun `what was saved leaves the screen also when its text can't go, and isn't offered again`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        work.session.keep = { editing.keep(work) }
+        work.session.save(work.edit())
+        assertEquals(Step.Saved, work.session.step.value)
+        keys.deleteFails = { true }
+        editing.end(work)
+        later.removeFirst()()
+        assertNull(editing.work)
+        val back = app().apply { show() }.work!!
+        assertEquals(Step.Saved, back.session.step.value)
+        assertEquals(1, server.sent.size)
     }
 
     @Test
