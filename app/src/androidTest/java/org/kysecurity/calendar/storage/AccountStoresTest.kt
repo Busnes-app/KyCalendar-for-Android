@@ -97,6 +97,28 @@ class AccountStoresTest {
     }
 
     @Test
+    fun theSigningKeyAndTheTextGoAtASignOutAndAtAConfirmedRemoval() {
+        for (keepFloor in listOf(false, true)) {
+            for (id in listOf("aa", "bb")) {
+                stores.writer(id).run { keep(make(), "sign-in $id") }
+                stores.draft(id).write("text $id".toByteArray())
+            }
+            // A sign-in cut short, with a key that no file names.
+            stores.writer("aa").make()
+            assertEquals(2, aliases("calendar_writer.aa").size)
+            assertTrue("they count as something left", stores.any())
+            stores.delete("aa", keepFloor)
+            assertEquals(emptyList<String>(), aliases("calendar_writer.aa") + aliases("calendar_draft.aa"))
+            assertEquals(emptyList<String>(), context.noBackupFilesDir.list()!!.filter { "aa" in it })
+            assertTrue(stores.writer("bb").has("sign-in bb"))
+            assertEquals("text bb", String(stores.draft("bb").read()!!))
+        }
+        stores.deleteAll()
+        assertEquals(emptyList<String>(), aliases("calendar_writer") + aliases("calendar_draft"))
+        assertFalse(stores.any())
+    }
+
+    @Test
     fun droppingTheKeysLeavesEveryFloor() {
         keep("aa")
         keep("bb")

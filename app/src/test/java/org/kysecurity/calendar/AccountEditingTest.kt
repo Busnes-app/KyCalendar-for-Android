@@ -165,6 +165,10 @@ class AccountEditingTest {
         s.save(org.kysecurity.calendar.core.edit.Edit.Write("""{"title":"x"}""", EditScope.ALL))
         assertEquals(Step.Editing(Problem.NOT_SEALED), s.step.value)
         assertTrue(server.sent.isEmpty())
+        late = listOf(1)
+        s.save(org.kysecurity.calendar.core.edit.Edit.Write("""{"title":"x"}""", EditScope.ALL))
+        assertEquals(Step.Saved, s.step.value)
+        assertTrue(core.sealed.single().startsWith("edit VEVENT [1] "), core.sealed.single())
     }
 
     @Test

@@ -26,7 +26,9 @@ import org.kysecurity.calendar.R
 import org.kysecurity.calendar.core.edit.Edit
 import org.kysecurity.calendar.core.edit.EditSession
 import org.kysecurity.calendar.core.edit.SealedWrite
+import org.kysecurity.calendar.core.edit.Problem
 import org.kysecurity.calendar.core.edit.Sealer
+import org.kysecurity.calendar.core.edit.Step
 import org.kysecurity.calendar.core.open.CalendarOpener
 import org.kysecurity.calendar.core.open.CalendarOpener.State
 import org.kysecurity.calendar.core.open.KeptAccount
@@ -125,13 +127,33 @@ class HostedEditingTest {
     private var names = 0
     private var covered by mutableStateOf(false)
 
+    private var signsIn by mutableStateOf(false)
+    private var signIns = 0
+    private var keeps by mutableStateOf(true)
+    private val kept = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     private val editing = object : Editing {
+        override val signInAgain get() = signsIn
+        override var work by mutableStateOf<Work?>(null)
+        override var keeping by mutableStateOf(true)
+        override fun begin(work: Work) = (this.work == null).also { if (it) this.work = work }
+        override fun keep(work: Work): Boolean {
+            val text = (work as? EventWork)?.draft?.title ?: (work as? TaskWork)?.draft?.title
+            if (keeps && text != null) kept += text
+            keeping = keeps
+            return keeps
+        }
+        override fun keepSoon(work: Work) { keep(work) }
+        override fun end(work: Work) {
+            this.work = null
+            kept.clear()
+        }
         override val places = listOf(Place("cal", "Home"), Place("work", "Work"))
         override val tasks get() = taskList
         override fun lock(calendar: String) = locked
         override suspend fun entry(id: EventId) = local[id.name]?.let { open(it) }
         override suspend fun open(served: ServerObject) = OpenedEntry(served, StoredEntry.parse(served.component, String(served.sealed)))
-        override fun session(calendar: String, base: ServerObject?) = EditSession(server, sealer, calendar, base, { server.token }, { "new${++names}" })
+        override fun session(calendar: String, base: ServerObject?, component: String) = EditSession(server, sealer, calendar, base, { server.token }, { "new${++names}" })
         override fun refresh() {
             refreshes++
             sync()
@@ -166,7 +188,7 @@ class HostedEditingTest {
 
     private val row = "agenda-$today/cal/a"
 
-    private fun show(repeats: Boolean = false, with: Editing? = editing) {
+    private fun show(repeats: Boolean = false, with: Editing? = editing, startsInEditor: Boolean = false) {
         sync()
         val shown = Occurrence(
             "cal/a", "Dentist", "Home", Occurrence.AllDay(today, today.plusDays(1)),
@@ -178,10 +200,11 @@ class HostedEditingTest {
                 HostedCalendar(
                     open, covered, unopenable = false, behind = false, today, ZoneOffset.UTC,
                     reminders = ReminderControls(ReminderChoices("me@example.com", answered = true), null, true, true, {}, {}, { _, _ -> }, {}, {}, {}),
-                    load = { _, _, _ -> listOf(shown) }, onSignIn = {}, onSignOut = {}, onDeleteAccount = null, editing = with,
+                    load = { _, _, _ -> listOf(shown) }, onSignIn = { signIns++ }, onSignOut = {}, onDeleteAccount = null, editing = with,
                 )
             }
         }
+        if (startsInEditor) return wait("editor-title")
         node("view-AGENDA").scrollIntoView().performClick()
         wait(row)
     }
@@ -349,6 +372,53 @@ class HostedEditingTest {
         node("editor-save-reason").assertTextContains(text(R.string.lock_shared))
         node("editor-copy").assertExists()
         node("editor-title").assertTextContains("Doctor")
+    }
+
+    @Test
+    fun whatIsTypedIsKeptBeforeAnythingIsSent() {
+        server.put("a", event("Dentist"))
+        show()
+        type("Doctor")
+        compose.waitUntil(5_000) { "Doctor" in kept }
+        keeps = false
+        node("editor-title").performTextReplacement("Doctor at nine")
+        wait("editor-not-kept")
+        node("editor-save").performClick()
+        compose.waitUntil(5_000) { editing.work?.session?.step?.value == Step.Editing(Problem.NOT_KEPT) }
+        assertEquals(emptyList<String>(), server.sent.toList())
+        keeps = true
+        node("editor-save").performClick()
+        waitGone("editor-title")
+        assertEquals("Doctor at nine", server.title("a"))
+        assertEquals(emptyList<String>(), kept.toList())
+    }
+
+    @Test
+    fun aTextLeftUnfinishedIsInTheEditorAgain() {
+        server.put("a", event("Dentist"))
+        val zone = java.time.ZoneId.of("UTC")
+        val left = EventWork("12345", editing.session("cal", null, "VEVENT"), "cal", null, "", null, zone, newDraft(today, zone), restored = true)
+        left.draft = left.draft.copy(title = "Half a ti")
+        editing.begin(left)
+        sync()
+        show(startsInEditor = true)
+        node("editor-title").assertTextContains("Half a ti")
+        node("editor-save").performClick()
+        waitGone("editor-title")
+        assertEquals("Half a ti", server.title("new1"))
+    }
+
+    @Test
+    fun aSignInWithoutAKeyOffersANewOne() {
+        server.put("a", event("Dentist"))
+        signsIn = true
+        locked = EditLock.SIGN_IN
+        show()
+        node("notice").assertTextContains(text(R.string.lock_sign_in))
+        tap(row)
+        wait("entry-lock")
+        node("entry-lock").assertTextContains(text(R.string.lock_sign_in))
+        node("entry-edit").assertDoesNotExist()
     }
 
     @Test

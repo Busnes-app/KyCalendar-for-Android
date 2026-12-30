@@ -129,10 +129,22 @@ class RowSealTest {
         val got = store.get("cal", "MARK-a")!!.obj
         assertEquals(listOf("MARK-a", "e1", "MARK-skeleton", "MARK-uid", "MARK-VEVENT", "MARK-worker"), listOf(got.name, got.etag, got.skeleton, got.uid, got.component, got.workerKeys.single().id))
         assertEquals(2L to 3L, got.partsVersion to got.workerKeys.single().keyVersion)
+        assertEquals(listOf(4), got.late)
         assertTrue(store.isQuarantined("cal", "MARK-b", "e1"))
         val (put, delete) = store.outbox()
         assertEquals(listOf("MARK-c", OutboxOp.Kind.PUT, "MARK-e", "MARK-body"), listOf(put.name, put.kind, put.ifMatch, put.body!!.decodeToString()))
         assertEquals(listOf("MARK-d", OutboxOp.Kind.DELETE, null, null), listOf(delete.name, delete.kind, delete.ifMatch, delete.body))
+    }
+
+    @Test
+    fun `an entry not checked stays that, and one stored before there was a check counts as a first reading`() {
+        store.putServed(obj("a").copy(late = null))
+        assertEquals(null, store.get("cal", "a")!!.obj.late)
+        val row = objects.single()
+        val place = listOf("objects", "cal", row.nameId, row.etag)
+        val before = org.json.JSONObject(String(seal.open(row.details, place))).apply { remove("late") }
+        objects[0] = row.copy(details = seal.seal(before.toString().toByteArray(), place))
+        assertEquals(emptyList<Int>(), store.get("cal", "a")!!.obj.late)
     }
 
     @Test

@@ -258,8 +258,12 @@ class AccountUnlockTest {
         for ((what, set) in mapOf<String, () -> Unit>(
             "the server refuses it" to { answers += no },
             "the core can't use it" to { core.refusesWriter = true },
-            "the phone can't sign" to { core.refusesWriter = false; signing.locked = true },
+            "the phone can't sign" to { signing.locked = true },
         )) {
+            signing.locked = false
+            core.refusesWriter = false
+            signInBound("earlier")
+            assertTrue(writer.has("earlier"))
             set()
             signInBound(what)
             assertEquals("keys of [cal]", String(accounts.of(store).open(what)!!.secret), what)

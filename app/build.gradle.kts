@@ -402,6 +402,9 @@ androidComponents.onVariants { variant ->
     tasks.named("check") { dependsOn(gate) }
 }
 
+// The upgrade test builds an older version's database from its schema.
+android.sourceSets["androidTest"].assets.directories.add("$projectDir/schemas")
+
 ksp {
     // Schemas are committed so each migration can be reviewed and tested.
     arg("room.schemaLocation", "$projectDir/schemas")
