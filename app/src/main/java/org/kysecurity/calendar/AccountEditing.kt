@@ -39,8 +39,6 @@ import java.time.ZoneId
 internal class AccountEditing(
     private val opened: () -> State.Open?,
     private val shown: () -> SignedIn?,
-    /** The account the text belongs to, also while its sign-in is paused. */
-    private val account: () -> String?,
     private val store: () -> LocalStore?,
     private val api: () -> SyncApi,
     private val late: LateParts,
@@ -56,7 +54,7 @@ internal class AccountEditing(
     private val soon: (() -> Unit) -> Unit,
     private val nowMs: () -> Long,
 ) : Editing {
-    private class View(val open: State.Open, val zone: ZoneId, val places: List<Place>, val locks: Map<String, EditLock?>, val tasks: Map<EventId, Pair<String, TaskItem?>>, val signIn: Boolean)
+    private class View(val home: DraftKeeper.Home, val open: State.Open, val zone: ZoneId, val places: List<Place>, val locks: Map<String, EditLock?>, val tasks: Map<EventId, Pair<String, TaskItem?>>, val signIn: Boolean)
 
     private val showing = Any()
     private var view by mutableStateOf<View?>(null)
@@ -64,6 +62,9 @@ internal class AccountEditing(
     /** Guards what [work] is, and with it the order of what is written about it. */
     private val desk = Any()
     private var current by mutableStateOf<Work?>(null)
+
+    /** Whose [current] is. It stays when the sign-in pauses. */
+    private var home: DraftKeeper.Home? = null
     override var keeping by mutableStateOf(true)
         private set
 
@@ -77,12 +78,15 @@ internal class AccountEditing(
     /** Off the main thread. */
     fun show(open: State.Open?, unnamed: String, zone: ZoneId) {
         val left = synchronized(showing) {
-            val signedIn = shown()
+            var found: SignedIn? = null
+            val home = drafts.home { shown().also { found = it }?.session?.storeId }
+            val signedIn = found
             val store = open?.let { store() }
-            if (open == null || signedIn == null || store == null || opened() !== open) {
+            if (open == null || signedIn == null || home == null || store == null || opened() !== open) {
                 view = null
                 return
             }
+            leaveOther(home)
             val signs = signs(signedIn)
             val readable = open.calendars.filter { it.refusal == null }
             val locks = open.calendars.associate { it.id to (open.lock(it.id) ?: EditLock.SIGN_IN.takeUnless { signs }) }
@@ -96,8 +100,8 @@ internal class AccountEditing(
                     id to (was ?: (obj.etag to (open.entry(obj, zone) as? StoredTask)?.let { TaskItem(id, name, it) }))
                 }
             }.toMap()
-            val left = if (current == null) restore(open, signedIn, zone) else null
-            view = View(open, zone, readable.filter { locks[it.id] == null }.map { Place(it.id, it.name ?: unnamed) }, locks, tasks, readable.isNotEmpty() && !signs)
+            val left = if (current == null) restore(open, home, zone) else null
+            view = View(home, open, zone, readable.filter { locks[it.id] == null }.map { Place(it.id, it.name ?: unnamed) }, locks, tasks, readable.isNotEmpty() && !signs)
             // Closed meanwhile: nothing that was read stays.
             if (opened() !== open) view = null
             left
@@ -115,14 +119,21 @@ internal class AccountEditing(
         synchronized(desk) { current = null }
     }
 
-    private fun restore(open: State.Open, signedIn: SignedIn, zone: ZoneId): Work? {
-        val bytes = drafts.read(signedIn.session.storeId) ?: return null
+    /** Another account is signed in: what is open of the one before waits for it on the disk. */
+    private fun leaveOther(home: DraftKeeper.Home) {
+        val other = synchronized(desk) { current?.takeIf { this.home?.storeId != home.storeId && !it.sending } } ?: return
+        if (keep(other)) synchronized(desk) { if (current === other) current = null }
+    }
+
+    private fun restore(open: State.Open, home: DraftKeeper.Home, zone: ZoneId): Work? {
+        val bytes = drafts.read(home) ?: return null
         val work = runCatching {
             WorkDraft.decode(bytes, open.safetyNumber, { open.entry(it, zone) }) { calendar, base, component, name -> make(calendar, base, component, name) }
         }.getOrNull() ?: return null
         synchronized(desk) {
             if (current != null) return null
             current = work
+            this.home = home
         }
         return work
     }
@@ -177,6 +188,7 @@ internal class AccountEditing(
 
     override fun begin(work: Work): Boolean = synchronized(desk) {
         if (current != null) return false
+        home = view?.home ?: return false
         current = work
         keeping = true
         true
@@ -186,10 +198,9 @@ internal class AccountEditing(
         val turn = synchronized(desk) {
             // Left already, or about to be: its text has ended.
             if (work !== current || work.ending || work is QuickWork) return true
-            drafts.next()
+            drafts.next(home!!)
         }
-        val storeId = account()
-        val kept = storeId != null && drafts.write(storeId, turn) { WorkDraft.encode(work)!! }
+        val kept = drafts.write(turn) { WorkDraft.encode(work)!! }
         keeping = kept
         return kept
     }
@@ -204,14 +215,14 @@ internal class AccountEditing(
                 return
             }
             work.leave()
-            drafts.next().also(drafts::end)
+            drafts.next(home!!)
         }
+        drafts.end(turn)
         soon {
-            // Without an account its text went with it.
-            val gone = runCatching { account()?.let { drafts.clear(it, turn) } ?: true }.getOrDefault(false)
+            val gone = drafts.clear(turn)
             synchronized(desk) {
                 if (work === current) {
-                    // What was saved is known by what was sent, should it come back; a text given up isn't.
+                    // A saved one never comes back as text to save: it is marked, and known by what was sent.
                     if (gone || work.session.step.value == Step.Saved) current = null else work.stay()
                 }
             }

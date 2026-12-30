@@ -102,6 +102,7 @@ class AccountStoresTest {
             for (id in listOf("aa", "bb")) {
                 stores.writer(id).run { keep(make(), "sign-in $id") }
                 stores.draft(id).write("text $id".toByteArray())
+                stores.draftOver(id).set("over")
             }
             // A sign-in cut short, with a key that no file names.
             stores.writer("aa").make()
@@ -112,6 +113,7 @@ class AccountStoresTest {
             assertEquals(emptyList<String>(), context.noBackupFilesDir.list()!!.filter { "aa" in it })
             assertTrue(stores.writer("bb").has("sign-in bb"))
             assertEquals("text bb", String(stores.draft("bb").read()!!))
+            assertEquals("over", stores.draftOver("bb").read())
         }
         stores.deleteAll()
         assertEquals(emptyList<String>(), aliases("calendar_writer") + aliases("calendar_draft"))

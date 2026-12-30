@@ -107,7 +107,7 @@ class EditSession(
     @Volatile
     var keep: () -> Boolean = { true }
 
-    /** The last try, until its outcome is clear, or while it can be sent again as it is. */
+    /** The last try, until its outcome is clear, or while it can be sent again as it is. One that worked stays: text kept late is known by it. */
     @Volatile
     private var sent: Sent? = null
 
@@ -198,7 +198,7 @@ class EditSession(
     private fun settle(from: Sent, ask: (Attempt) -> Outcome): Step {
         val worked = copy.before(from.attempt.name)
         val outcome = ask(from.attempt)
-        sent = from.takeIf { outcome == Outcome.Unknown || outcome == Outcome.NotSaved }
+        sent = from.takeIf { outcome == Outcome.Unknown || outcome == Outcome.NotSaved || outcome is Outcome.Done }
         return when (outcome) {
             is Outcome.Done -> {
                 worked(from.attempt, base, outcome.version)

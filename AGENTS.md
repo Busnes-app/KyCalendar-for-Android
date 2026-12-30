@@ -415,10 +415,12 @@ calendar provider.
     is unlocked: every second while typing, when the screen goes, and before anything is sent. What can't be kept isn't
     sent. It is never in saved state or logs.
   - After the app's process ended, the editor opens with that text. A save cut short is looked up, not sent again.
-  - An editor closes once its text is off the disk (`Work.ending`), so that a text given up can't come back with the
-    app. When it can't be removed, the editor stays with the text and says so (`Work.stuck`); after a save it closes anyway.
+  - A text ends at the tap: `calendar_draft_over.<store ID>.bin` is on disk before `AccountEditing.end` returns, and the
+    next start deletes the text instead of offering it. The editor closes once the text is off the disk (`Work.ending`). When it can't be removed, the editor stays with the text and says so (`Work.stuck`); after a save it closes anyway.
   - `DraftKeeper.Turn` is taken when a write or deletion is asked for: the newest decides, and a deletion that failed
-    never offers the text again.
+    never offers the text again. A text belongs to the account and sign-in it was begun in (`DraftKeeper.Home`), also
+    while access is paused; it isn't looked up again.
+  - A try that worked stays with its session, so that text kept late is still known as saved.
 - **Repository is public:** no secrets, signing keys or real account data in commits, tests or PR
   text.
 

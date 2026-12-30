@@ -199,10 +199,10 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** What the person changes in [opener]'s calendars. */
     internal val editing = AccountEditing(
         opened = { opener.state.value as? CalendarOpener.State.Open },
-        shown = keeper::shown, account = keeper::reminding, store = openSync::store, api = ::checkedApi,
+        shown = keeper::shown, store = openSync::store, api = ::checkedApi,
         late = GoCalendarCore, newName = GoCalendarCore::newName,
         signs = { stores.writer(it.session.storeId).has(it.id) },
-        drafts = DraftKeeper(stores::draft, keeper.generation),
+        drafts = DraftKeeper(stores::draft, stores::draftOver, keeper.generation),
         sync = {
             syncRunner()?.run(wait = true)
             reminders.tick()

@@ -9,23 +9,28 @@ import org.kysecurity.calendar.core.open.MemoryKeys
 import org.kysecurity.calendar.core.open.MemoryRecordFile
 import org.kysecurity.calendar.core.open.SealedRecord
 import org.kysecurity.calendar.core.session.Generation
+import org.kysecurity.calendar.core.session.MemoryMark
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 
 class DraftKeeperTest {
     private val file = MemoryRecordFile()
+    private val over = MemoryMark()
     private val keys = MemoryKeys()
     private val generation = Generation()
-    private val drafts = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, generation)
-    private fun write(turn: DraftKeeper.Turn, text: String) = drafts.write("a", turn) { text.toByteArray() }
-    private fun read() = drafts.read("a")?.let { String(it) }
+    private val drafts = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, generation)
+    private val home get() = drafts.home { "a" }!!
+    private fun write(turn: DraftKeeper.Turn, text: String) = drafts.write(turn) { text.toByteArray() }
+    private fun read() = drafts.read(home)?.let { String(it) }
 
     @Test
     fun `the newest one asked for decides, whatever order they come in`() {
-        val (first, second, third) = List(3) { drafts.next() }
+        val (first, second, third) = List(3) { drafts.next(home) }
         assertTrue(write(second, "Dentist"))
         assertTrue(write(first, "Den"))
         assertEquals("Dentist", read())
         assertFalse("Dentist" in String(file.bytes!!, Charsets.ISO_8859_1))
-        assertTrue(drafts.clear("a", third))
+        assertTrue(drafts.clear(third))
         assertTrue(write(second, "Dentist"))
         assertNull(read())
         assertTrue(file.bytes == null && keys.held.isEmpty())
@@ -33,10 +38,10 @@ class DraftKeeperTest {
 
     @Test
     fun `a text that has ended isn't offered again, also when it couldn't be deleted`() {
-        write(drafts.next(), "Dentist")
+        write(drafts.next(home), "Dentist")
         keys.deleteFails = { true }
-        val over = drafts.next().also(drafts::end)
-        assertFalse(drafts.clear("a", over))
+        val over = drafts.next(home).also(drafts::end)
+        assertFalse(drafts.clear(over))
         assertNull(read())
         keys.deleteFails = { false }
         assertNull(read())
@@ -45,14 +50,67 @@ class DraftKeeperTest {
 
     @Test
     fun `nothing is written for a sign-in that ended, and a failed write says so`() {
-        val late = drafts.next()
+        val late = drafts.next(home)
         generation.raise()
         assertFalse(write(late, "Dentist"))
         assertNull(file.bytes)
         file.beforeWrite = { error("disk full") }
-        assertFalse(write(drafts.next(), "Dentist"))
+        assertFalse(write(drafts.next(home), "Dentist"))
         file.beforeWrite = {}
-        assertTrue(write(drafts.next(), "Dentist"))
+        assertTrue(write(drafts.next(home), "Dentist"))
         assertEquals("Dentist", read())
+    }
+
+    @Test
+    fun `a write asked for before the text ended doesn't bring it back, one asked for after does`() {
+        write(drafts.next(home), "Dentist")
+        val late = drafts.next(home)
+        val end = drafts.next(home).also(drafts::end)
+        keys.deleteFails = { true }
+        assertFalse(write(late, "Dentist at 9"))
+        assertFalse(drafts.clear(end))
+        assertFalse(write(drafts.next(home), "Doctor"))
+        assertEquals("over", over.text)
+        keys.deleteFails = { false }
+        assertTrue(write(late, "Dentist at 9"))
+        assertNull(file.bytes)
+        assertEquals("over", over.text)
+        assertTrue(write(drafts.next(home), "Doctor"))
+        assertNull(over.text)
+        assertEquals("Doctor", read())
+    }
+
+    @Test
+    fun `without its mark a text still ends with its deletion, and a sign-out leaves no mark`() {
+        write(drafts.next(home), "Dentist")
+        over.setFails = true
+        assertTrue(drafts.clear(drafts.next(home).also(drafts::end)))
+        assertNull(file.bytes)
+        over.setFails = false
+        val late = drafts.next(home)
+        generation.raise()
+        drafts.end(late)
+        assertNull(over.text)
+        val now = drafts.next(home)
+        over.onSet = generation::raise
+        drafts.end(now)
+        assertNull(over.text)
+    }
+
+    @Test
+    fun `a text ends without waiting for one that is being sealed`() {
+        val sealing = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val turn = drafts.next(home)
+        val writer = thread { drafts.write(turn) { sealing.countDown(); go.await(); "Dentist".toByteArray() } }
+        sealing.await()
+        val end = drafts.next(home)
+        val ender = thread { drafts.end(end) }
+        ender.join(5_000)
+        val waited = ender.isAlive
+        go.countDown()
+        listOf(writer, ender).forEach { it.join(5_000) }
+        assertFalse(waited || writer.isAlive)
+        assertNull(read())
     }
 }

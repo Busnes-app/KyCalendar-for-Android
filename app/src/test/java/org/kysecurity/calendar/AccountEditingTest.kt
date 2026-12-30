@@ -22,6 +22,7 @@ import org.kysecurity.calendar.core.open.MemoryRecordFile
 import org.kysecurity.calendar.core.open.SealedRecord
 import org.kysecurity.calendar.core.session.Generation
 import org.kysecurity.calendar.core.session.HostedSession
+import org.kysecurity.calendar.core.session.MemoryMark
 import org.kysecurity.calendar.core.session.SignedIn
 import org.kysecurity.calendar.core.sync.CalendarWrap
 import org.kysecurity.calendar.core.sync.LateParts
@@ -57,6 +58,7 @@ class AccountEditingTest {
         sealedIn = { String(Base64.getDecoder().decode(JSONObject(it).getString("sealed"))) }
     }
     private val draft = MemoryRecordFile()
+    private val over = MemoryMark()
     private val keys = MemoryKeys()
     private var signs = true
     private var late: List<Int>? = emptyList()
@@ -68,8 +70,8 @@ class AccountEditingTest {
 
     /** Another one is the app started again. */
     private fun app() = AccountEditing(
-        { opener.state.value as? CalendarOpener.State.Open }, { shown }, { shown?.session?.storeId }, { rows }, { server }, LateParts { _, _, _, _ -> late },
-        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, generation), { syncs++ }, { planned += titles() }, { later += it }, { 7 },
+        { opener.state.value as? CalendarOpener.State.Open }, { shown }, { rows }, { server }, LateParts { _, _, _, _ -> late },
+        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, { over }, generation), { syncs++ }, { planned += titles() }, { later += it }, { 7 },
     )
     private val editing = app()
     private fun AccountEditing.show() = show(opener.state.value as? CalendarOpener.State.Open, "Unnamed", zone)
@@ -310,8 +312,75 @@ class AccountEditingTest {
         editing.end(work)
         later.removeFirst()()
         assertNull(editing.work)
-        val back = app().apply { show() }.work!!
-        assertEquals(Step.Saved, back.session.step.value)
+        assertNull(app().apply { show() }.work)
+        keys.deleteFails = { false }
+        assertNull(app().apply { show() }.work)
+        assertNull(draft.bytes)
+    }
+
+    @Test
+    fun `a text given up doesn't come back when the app ends right after the tap`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        editing.keep(work)
+        editing.end(work)
+        // Its deletion never ran.
+        assertNull(app().apply { show() }.work)
+        assertTrue(draft.bytes == null && over.text == null)
+    }
+
+    @Test
+    fun `a text given up goes also when access pauses right after the tap`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        editing.keep(work)
+        editing.end(work)
+        val was = shown
+        shown = null
+        editing.show()
+        later.removeFirst()()
+        assertNull(editing.work)
+        assertNull(draft.bytes)
+        // One that is still being typed stays with its account.
+        shown = was
+        editing.show()
+        val next = newEvent(title = "Doctor")
+        editing.begin(next)
+        shown = null
+        assertTrue(editing.keep(next))
+        shown = was
+        assertEquals("Doctor", (app().apply { show() }.work as EventWork).draft.title)
+    }
+
+    @Test
+    fun `what one account has open doesn't get in the way of the next one`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        shown = SignedIn(HostedSession("https://c", "t2", "acc-2", "org", "other"), "s1")
+        accounts.of(shown!!.session.storeId).apply {
+            raise("state 1".toByteArray(), ByteArray(0))
+            store("s1", "12345 67890", "keys of [cal]".toByteArray())
+        }
+        opener.close()
+        opener.want()
+        opener.refresh()
+        editing.show()
+        assertTrue(editing.ready)
+        assertTrue(editing.work !== work && draft.bytes != null)
+    }
+
+    @Test
+    fun `text kept late, after its save worked, is still known as saved`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        work.session.keep = { editing.keep(work) }
+        work.session.save(work.edit())
+        editing.keep(work)
+        assertEquals(Step.Saved, app().apply { show() }.work!!.session.step.value)
         assertEquals(1, server.sent.size)
     }
 
