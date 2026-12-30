@@ -235,7 +235,10 @@ class SyncEngine(
             }
             val result: ApiResult<*> = when (op.kind) {
                 OutboxOp.Kind.PUT -> api.putObject(op.calendar, op.name, op.ifMatch, op.body!!)
-                OutboxOp.Kind.DELETE -> api.deleteObject(op.calendar, op.name, op.ifMatch)
+                OutboxOp.Kind.DELETE -> api.deleteObject(
+                    op.calendar, op.name, op.ifMatch,
+                    store.get(op.calendar, op.name)?.obj?.takeIf { it.etag == op.ifMatch }?.partsVersion,
+                )
             }
             when (result) {
                 is ApiResult.Ok -> {

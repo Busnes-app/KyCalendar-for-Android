@@ -25,6 +25,7 @@ import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.OpenSync
+import org.kysecurity.calendar.core.sync.ProofSource
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
 import org.kysecurity.calendar.core.sync.Verdict
@@ -113,7 +114,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             },
             keys = AccountUnlock(
                 GoCalendarCore, phone, stores::calendarKeys,
-                api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, { _, _ -> null }) },
+                api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, ProofSource.NONE) },
                 opening = opening,
                 signedIn = reminders::signedInAs,
             ),
@@ -131,14 +132,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     fun signedIn(): Boolean = keeper.current() != null
 
     /** While paused because the server ended the sign-in: hears whether the account was revoked since. */
-    fun askAfterEnd() = keeper.askAfterEnd { ended -> HttpSyncApi(origin, client, { ended.token }, { _, _ -> null }) }
+    fun askAfterEnd() = keeper.askAfterEnd { ended -> HttpSyncApi(origin, client, { ended.token }, ProofSource.NONE) }
 
     /** The session check alone, for an account whose store doesn't open: it may have been removed all the same. */
     fun checkSession() {
         checkedApi().calendars()
     }
 
-    private fun checkedApi() = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
+    private fun checkedApi() = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, ProofSource.NONE))
 
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable

@@ -11,8 +11,9 @@ import org.kysecurity.calendar.core.sync.SyncApi
 class Attempt(
     val calendar: String,
     val name: String,
-    /** The version it changes or deletes; null for a new entry. */
+    /** The version it changes or deletes, and its parts version; both null for a new entry. */
     val base: String?,
+    val baseParts: Long?,
     /** The request and the sealed bytes in it; both null for a deletion. */
     val body: ByteArray?,
     val sealed: ByteArray?,
@@ -23,12 +24,13 @@ class Attempt(
 ) {
     init {
         require((body == null) == (sealed == null)) { "a save has both its request and its sealed bytes" }
+        require((base == null) == (baseParts == null)) { "a version is an ETag and a parts version" }
         require(body != null || base != null) { "a deletion names its version" }
     }
 
     val deletion get() = body == null
 
-    fun unanswered() = Attempt(calendar, name, base, body, sealed, syncToken, unanswered = true)
+    fun unanswered() = Attempt(calendar, name, base, baseParts, body, sealed, syncToken, unanswered = true)
 }
 
 sealed interface Outcome {
@@ -69,7 +71,7 @@ class EntrySaver(private val api: SyncApi) {
         val answer = if (attempt.body != null) {
             api.putObject(attempt.calendar, attempt.name, attempt.base, attempt.body)
         } else {
-            api.deleteObject(attempt.calendar, attempt.name, attempt.base)
+            api.deleteObject(attempt.calendar, attempt.name, attempt.base, attempt.baseParts)
         }
         val no = when (answer) {
             is ApiResult.Ok -> return Outcome.Done

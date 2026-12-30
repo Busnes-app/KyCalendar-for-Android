@@ -55,7 +55,7 @@ class EditSessionTest {
         override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> =
             write(name, ifMatch, "PUT $name ${String(body)}") { put(name, String(body)).let { Written(it.etag, 1) } }
 
-        override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
+        override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
 
         override fun getObject(calendar: String, name: String): ApiResult<ServerObject> = when {
             offline -> ApiResult.Unreachable
@@ -232,7 +232,12 @@ class EditSessionTest {
             ApiResult.Failed(422, "invalid_skeleton") to Problem.REFUSED,
             ApiResult.Failed(413, "too_large") to Problem.TOO_BIG,
             ApiResult.Failed(429, "rate_limited") to Problem.TOO_MANY,
-            ApiResult.Failed(0, "no_device_proof") to Problem.NOT_SEALED,
+            ApiResult.Failed(403, "phone_writer_scope") to Problem.READ_ONLY,
+            ApiResult.Failed(403, "phone_writer_inactive") to Problem.SESSION,
+            ApiResult.Failed(403, "phone_writer_late") to Problem.SESSION,
+            ApiResult.Failed(409, "phone_writer_taken") to Problem.SESSION,
+            ApiResult.Failed(401, "bad_writer_proof") to Problem.SESSION,
+            ApiResult.Failed(0, "no_writer_proof") to Problem.NOT_SEALED,
         )
         for ((no, problem) in reasons) {
             val s = session()

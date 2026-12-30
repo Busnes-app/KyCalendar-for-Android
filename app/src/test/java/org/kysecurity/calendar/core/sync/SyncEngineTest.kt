@@ -105,6 +105,7 @@ class FakeApi : SyncApi {
     val pages = ArrayDeque<ApiResult<ChangesPage>>()
     val objects = mutableMapOf<String, ServerObject>()
     val writes = mutableListOf<String>()
+    val deletedParts = mutableListOf<Long?>()
     var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
     private var etag = 100
     var calendarList: ApiResult<List<ServerCalendar>> = ApiResult.Ok(listOf(calendar("cal")))
@@ -157,8 +158,9 @@ class FakeApi : SyncApi {
         objects[name] = o
         return ApiResult.Ok(Written(o.etag, o.partsVersion))
     }
-    override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
+    override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> {
         writes += "DELETE $name if=$ifMatch"
+        deletedParts += partsVersion
         writeAnswer(OutboxOp.Kind.DELETE, name, ifMatch)?.let { return it }
         objects.remove(name)
         return ApiResult.Ok(Unit)
@@ -602,6 +604,17 @@ class SyncEngineTest {
         api.chains[ChainKind.SLOT to null] = records(1L..5000L)
         assertFalse(engine.pullKeys(emptyList()).complete)
         assertEquals(SyncEngine.MAX_CHAIN, store.chain(ChainKind.SLOT, null).size)
+    }
+
+    @Test
+    fun aQueuedDeleteNamesThePartsOfTheVersionItWasMadeFor() {
+        store.putServed(api.obj("a").copy(partsVersion = 7))
+        engine.edit("cal", "a", OutboxOp.Kind.DELETE, "e-a", null)
+        // A row that is newer than the deletion says nothing about the version it was made for.
+        store.putServed(api.obj("b", "newer").copy(partsVersion = 9))
+        engine.edit("cal", "b", OutboxOp.Kind.DELETE, "e-b", null)
+        engine.push()
+        assertEquals(listOf(7L, null), api.deletedParts)
     }
 
     @Test

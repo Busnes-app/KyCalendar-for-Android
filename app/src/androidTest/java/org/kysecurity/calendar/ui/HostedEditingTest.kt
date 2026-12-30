@@ -90,7 +90,7 @@ class HostedEditingTest {
 
         override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> =
             write(name, ifMatch, "PUT $calendar $name") { put(name, String(body)).let { Written(it.etag, 1) } }
-        override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
+        override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
         override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
             if (offline) ApiResult.Unreachable else entries[name]?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404, "not_found")
         override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =

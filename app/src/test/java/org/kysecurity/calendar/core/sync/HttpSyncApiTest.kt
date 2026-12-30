@@ -59,9 +59,9 @@ class HttpSyncApiTest {
         return "http://127.0.0.1:${server.address.port}" to seen
     }
 
-    private val proofsAsked = CopyOnWriteArrayList<String>()
+    private val proofsAsked = CopyOnWriteArrayList<WriteRequest>()
     private fun api(origin: String, token: String? = "tok", proof: String? = "proof") =
-        HttpSyncApi(origin, client, { token }, { m, p -> proofsAsked += "$m $p"; proof })
+        HttpSyncApi(origin, client, { token }, { proofsAsked += it; proof })
 
     @Test
     fun `a read carries the bearer token, no cookie and no proof`() {
@@ -224,11 +224,13 @@ class HttpSyncApiTest {
     @Test
     fun `a create is conditional on absence and carries a proof over the decoded path`() {
         val (origin, seen) = serve { Reply(201, """{"name":"my ev.ics","uid":"u","etag":"$TAG2","parts_version":1}""") }
-        val body = HttpSyncApi.putBody("BEGIN:VCALENDAR", byteArrayOf(9, 8))
+        val body = HttpSyncApi.putBody("BEGIN:VCALENDAR", byteArrayOf(9, 8), 0)
         val obj = (api(origin).putObject("cal_1", "my ev.ics", null, body) as ApiResult.Ok).value
         val s = seen.single()
         assertEquals("/api/e2ee/v1/calendars/cal_1/objects/my%20ev.ics", s.rawPath)
-        assertEquals(listOf("PUT /api/e2ee/v1/calendars/cal_1/objects/my ev.ics"), proofsAsked)
+        val asked = proofsAsked.single()
+        assertEquals(listOf("PUT", "/api/e2ee/v1/calendars/cal_1/objects/my ev.ics", null, null, "*"), listOf(asked.method, asked.path, asked.query, asked.ifMatch, asked.ifNoneMatch))
+        assertArrayEquals(body, asked.body)
         assertEquals("proof", s.headers[HttpSyncApi.PROOF_HEADER])
         assertEquals("*", s.headers["If-None-Match"])
         assertNull(s.headers["If-Match"])
@@ -239,21 +241,29 @@ class HttpSyncApiTest {
     @Test
     fun `an update names the version it replaces`() {
         val (origin, seen) = serve { Reply(200, """{"name":"a.ics","uid":"u","etag":"$TAG3","parts_version":2}""") }
-        api(origin).putObject("cal_1", "a.ics", TAG2, HttpSyncApi.putBody("S", byteArrayOf(1)))
+        api(origin).putObject("cal_1", "a.ics", TAG2, HttpSyncApi.putBody("S", byteArrayOf(1), 4))
         assertEquals(TAG2, seen.single().headers["If-Match"])
+        assertEquals(TAG2, proofsAsked.single().ifMatch)
+        assertEquals(4, JSONObject(seen.single().body).getInt("expect_parts_version"))
         assertNull(seen.single().headers["If-None-Match"])
     }
 
     @Test
-    fun `a write without a device proof, a token, a version or a well-formed body is never sent`() {
+    fun `a write without a proof, a token, a version or a well-formed body is never sent`() {
         val (origin, seen) = serve { Reply(204, "") }
-        val body = HttpSyncApi.putBody("S", byteArrayOf(1))
-        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).putObject("cal_1", "a.ics", null, body))
-        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_DEVICE_PROOF), api(origin, proof = null).deleteObject("cal_1", "a.ics", TAG1))
+        val body = HttpSyncApi.putBody("S", byteArrayOf(1), 0)
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_WRITER_PROOF), api(origin, proof = null).putObject("cal_1", "a.ics", null, body))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.NO_WRITER_PROOF), api(origin, proof = null).deleteObject("cal_1", "a.ics", TAG1, 7))
         assertEquals(ApiResult.Failed(401, HttpSyncApi.SIGNED_OUT), api(origin, token = null).changes("cal_1", null))
-        assertEquals(ApiResult.Failed(428, HttpSyncApi.PRECONDITION_REQUIRED), api(origin).deleteObject("cal_1", "a.ics", null))
-        for (bad in listOf("not json", """{"skeleton":"S"}""", """{"skeleton":"S","sealed":"!!"}""")) {
+        assertEquals(ApiResult.Failed(428, HttpSyncApi.PRECONDITION_REQUIRED), api(origin).deleteObject("cal_1", "a.ics", null, 7))
+        for (bad in listOf("not json", """{"skeleton":"S"}""", """{"skeleton":"S","sealed":"!!","expect_parts_version":0}""", """{"skeleton":"S","sealed":"AQ=="}""")) {
             assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_BODY), api(origin).putObject("cal_1", "a.ics", null, bad.toByteArray()))
+        }
+        // Both halves say the same: a new object, or exactly one version of an old one.
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_BODY), api(origin).putObject("cal_1", "a.ics", TAG1, body))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_BODY), api(origin).putObject("cal_1", "a.ics", null, HttpSyncApi.putBody("S", byteArrayOf(1), 4)))
+        for (parts in listOf(null, 0L, -1L)) {
+            assertEquals(ApiResult.Failed(428, HttpSyncApi.PRECONDITION_REQUIRED), api(origin).deleteObject("cal_1", "a.ics", TAG1, parts))
         }
         assertTrue(seen.isEmpty(), "sent: $seen")
     }
@@ -261,10 +271,14 @@ class HttpSyncApiTest {
     @Test
     fun `a delete names its version and carries a proof`() {
         val (origin, seen) = serve { Reply(204, "") }
-        assertEquals(ApiResult.Ok(Unit), api(origin).deleteObject("cal_1", "a.ics", TAG4))
+        assertEquals(ApiResult.Ok(Unit), api(origin).deleteObject("cal_1", "a.ics", TAG4, 7))
         val s = seen.single()
         assertEquals("DELETE", s.method)
         assertEquals(TAG4, s.headers["If-Match"])
+        assertEquals("expect_parts_version=7", s.query)
+        val asked = proofsAsked.single()
+        assertEquals(listOf("DELETE", "/api/e2ee/v1/calendars/cal_1/objects/a.ics", "expect_parts_version=7", TAG4, null), listOf(asked.method, asked.path, asked.query, asked.ifMatch, asked.ifNoneMatch))
+        assertEquals(0, asked.body.size)
         assertEquals("proof", s.headers[HttpSyncApi.PROOF_HEADER])
     }
 
@@ -272,7 +286,7 @@ class HttpSyncApiTest {
     fun `server refusals keep their code`() {
         var reply = Reply(409, """{"error":"Reset in progress","code":"reset_in_progress"}""")
         val (origin, _) = serve { reply }
-        val body = HttpSyncApi.putBody("S", byteArrayOf(1))
+        val body = HttpSyncApi.putBody("S", byteArrayOf(1), 4)
         assertEquals(ApiResult.Failed(409, SyncEngine.RESET_IN_PROGRESS), api(origin).putObject("cal_1", "a.ics", TAG1, body))
         reply = Reply(410, """{"error":"Sync token expired","code":"sync_token_expired"}""")
         assertEquals(ApiResult.Failed(410, "sync_token_expired"), api(origin).changes("cal_1", "old"))
@@ -288,7 +302,7 @@ class HttpSyncApiTest {
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).changes("cal_1", null), page)
         }
         reply = Reply(202, "")
-        assertEquals(ApiResult.Failed(202, HttpSyncApi.BAD_RESPONSE), api(origin).deleteObject("cal_1", "a.ics", TAG1))
+        assertEquals(ApiResult.Failed(202, HttpSyncApi.BAD_RESPONSE), api(origin).deleteObject("cal_1", "a.ics", TAG1, 7))
     }
 
     @Test
@@ -297,7 +311,7 @@ class HttpSyncApiTest {
         val (origin, _) = serve { Reply(307, "", mapOf("Location" to "$elsewhere/api/e2ee/v1/calendars/cal_1/changes")) }
         assertEquals(ApiResult.Failed(307, null), api(origin).changes("cal_1", null))
         assertTrue(stolen.isEmpty())
-        assertThrows(IllegalArgumentException::class.java) { HttpSyncApi(origin, OkHttpClient(), { "tok" }, { _, _ -> "p" }) }
+        assertThrows(IllegalArgumentException::class.java) { HttpSyncApi(origin, OkHttpClient(), { "tok" }, { "p" }) }
     }
 
     @Test
@@ -339,7 +353,7 @@ class HttpSyncApiTest {
             assertEquals(ApiResult.Failed(200, HttpSyncApi.BAD_RESPONSE), api(origin).getObject("cal_1", "a.ics"), bad.toString())
         }
         reply = Reply(201, """{"name":"other.ics","uid":"u","etag":"$TAG2","parts_version":1}""")
-        assertEquals(ApiResult.Failed(201, HttpSyncApi.BAD_RESPONSE), api(origin).putObject("cal_1", "a.ics", null, HttpSyncApi.putBody("S", byteArrayOf(1))))
+        assertEquals(ApiResult.Failed(201, HttpSyncApi.BAD_RESPONSE), api(origin).putObject("cal_1", "a.ics", null, HttpSyncApi.putBody("S", byteArrayOf(1), 0)))
     }
 
     @Test
@@ -362,8 +376,8 @@ class HttpSyncApiTest {
     @Test
     fun `an unsendable If-Match fails instead of throwing`() {
         val (origin, seen) = serve { Reply(204, "") }
-        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).deleteObject("cal_1", "a.ics", "\"e\r\n\""))
-        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).putObject("cal_1", "a.ics", "\"é\"", HttpSyncApi.putBody("S", byteArrayOf(1))))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).deleteObject("cal_1", "a.ics", "\"e\r\n\"", 7))
+        assertEquals(ApiResult.Failed(0, HttpSyncApi.BAD_REQUEST), api(origin).putObject("cal_1", "a.ics", "\"é\"", HttpSyncApi.putBody("S", byteArrayOf(1), 4)))
         assertTrue(seen.isEmpty())
     }
 
@@ -389,9 +403,9 @@ class HttpSyncApiTest {
 
     @Test
     fun `the origin is HTTPS, or loopback in tests`() {
-        assertThrows(IllegalArgumentException::class.java) { HttpSyncApi("http://calendar.example", client, { "t" }, { _, _ -> "p" }) }
-        HttpSyncApi("https://calendar.example", client, { "t" }, { _, _ -> "p" })
-        HttpSyncApi("http://127.0.0.1:1", client, { "t" }, { _, _ -> "p" })
+        assertThrows(IllegalArgumentException::class.java) { HttpSyncApi("http://calendar.example", client, { "t" }, { "p" }) }
+        HttpSyncApi("https://calendar.example", client, { "t" }, { "p" })
+        HttpSyncApi("http://127.0.0.1:1", client, { "t" }, { "p" })
     }
 
     @Test

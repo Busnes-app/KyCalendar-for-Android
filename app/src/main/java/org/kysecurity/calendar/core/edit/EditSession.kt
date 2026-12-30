@@ -138,14 +138,14 @@ class EditSession(
             runCatching { sealer.seal(edit, calendar, name, current) }.getOrElse { return Step.Editing(Problem.NOT_SEALED) }
         }
         if (write == null && current == null) return Step.Editing(Problem.NOT_SEALED)
-        return send(Sent(edit, Attempt(calendar, name, current?.etag, write?.body, write?.sealed, token)))
+        return send(Sent(edit, Attempt(calendar, name, current?.etag, current?.partsVersion, write?.body, write?.sealed, token)))
     }
 
     /** The entry couldn't be read before a save. Nothing was sent. */
     private fun unread(no: ApiResult.Failed, opened: ServerObject?, edit: Edit, token: String?): Step {
         if (opened == null || no.status != 404) return Step.Editing(if (no.status in 400..499) refusal(no.status, no.code) else Problem.NOT_SAVED)
         // The saver tells an entry that is gone from a calendar that is. These bytes were never sent.
-        val probe = if (edit is Edit.Write) Attempt(calendar, name, opened.etag, NONE, NONE, token) else Attempt(calendar, name, opened.etag, null, null, token)
+        val probe = if (edit is Edit.Write) Attempt(calendar, name, opened.etag, opened.partsVersion, NONE, NONE, token) else Attempt(calendar, name, opened.etag, opened.partsVersion, null, null, token)
         return when (val outcome = saver.look(probe)) {
             Outcome.Unknown, Outcome.NotSaved -> Step.Editing(Problem.NOT_SAVED)
             else -> settle(Sent(edit, probe), outcome)
@@ -180,7 +180,7 @@ class EditSession(
     }
 
     private fun refusal(status: Int, code: String?): Problem = when {
-        status == 401 || code == "device_revoked" || code == "verified_device_required" -> Problem.SESSION
+        status == 401 || code == "device_revoked" || code == "verified_device_required" || code in WRITER_GONE -> Problem.SESSION
         status == 403 -> Problem.READ_ONLY
         code == "event_has_guests" || code == "meetings_off" -> Problem.GUESTS
         status == 413 -> Problem.TOO_BIG
@@ -191,5 +191,8 @@ class EditSession(
 
     private companion object {
         val NONE = ByteArray(0)
+
+        /** This sign-in's writer key can't be used any more, or never could. A new sign-in brings a new one. */
+        val WRITER_GONE = setOf("phone_writer_inactive", "phone_writer_late", "phone_writer_taken", "bad_writer_proof")
     }
 }

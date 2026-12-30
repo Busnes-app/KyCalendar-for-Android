@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.kysecurity.calendar.core.sync.ApiResult
 import org.kysecurity.calendar.core.sync.HttpSyncApi
+import org.kysecurity.calendar.core.sync.ProofSource
 import org.kysecurity.calendar.core.sync.SyncApi
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -97,7 +98,7 @@ class SessionKeeperTest {
     private var keeper = keeper()
 
     private fun api(k: SessionKeeper = keeper): SyncApi =
-        k.checked(HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { k.current()?.token }, { _, _ -> null }))
+        k.checked(HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { k.current()?.token }, ProofSource.NONE))
 
     private fun session(token: String = "t1", user: String = "u1") = HostedSession(ORIGIN, token, user, "o1", "s-$user")
 
@@ -298,7 +299,7 @@ class SessionKeeperTest {
     fun `an answer to an earlier session never ends the current one`() {
         keeper.signedIn(session("old"))
         both(revoked)
-        val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "old" }, { _, _ -> null })
+        val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "old" }, ProofSource.NONE)
         val racing = keeper.checked(object : SyncApi by inner {
             override fun wraps() = inner.wraps().also { keeper.signedIn(session("new")) }
         })
@@ -346,7 +347,7 @@ class SessionKeeperTest {
     }
 
     private fun askAfterEnd() =
-        keeper.askAfterEnd { ended -> HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token }, { _, _ -> null }) }
+        keeper.askAfterEnd { ended -> HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token }, ProofSource.NONE) }
 
     private fun endThere(answer: Pair<Int, String> = signedOutThere) {
         keeper.signedIn(session())
@@ -452,7 +453,7 @@ class SessionKeeperTest {
     fun `an answer about an ended session never touches the next sign-in`() {
         endThere()
         both(revoked)
-        val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "t1" }, { _, _ -> null })
+        val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { "t1" }, ProofSource.NONE)
         keeper.askAfterEnd {
             object : SyncApi by inner {
                 override fun wraps() = inner.wraps().also { keeper.signedIn(session("t2")) }
@@ -477,7 +478,7 @@ class SessionKeeperTest {
             both(revoked)
             val tokens = mutableListOf<String>()
             keeper.askAfterEnd { ended ->
-                val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token.also { tokens += it } }, { _, _ -> null })
+                val inner = HttpSyncApi("http://127.0.0.1:${server.address.port}", http, { ended.token.also { tokens += it } }, ProofSource.NONE)
                 if (early) replace()
                 object : SyncApi by inner {
                     override fun calendars() = inner.calendars().also { if (!early) replace() }

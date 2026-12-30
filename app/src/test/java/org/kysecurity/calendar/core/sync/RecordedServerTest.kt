@@ -28,7 +28,7 @@ class RecordedServerTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("")
                 .code(if (answer == null) 404 else 200).body((answer ?: "{}").toResponseBody("application/json".toMediaType())).build()
         }.build()
-        val api = HttpSyncApi("https://calendar.example", client, { "tok" }) { _, _ -> null }
+        val api = HttpSyncApi("https://calendar.example", client, { "tok" }, ProofSource.NONE)
         val store = MemoryStore()
         val complete = mutableListOf<Boolean>()
         val runner = SyncRunner(api, SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { true }), store, passed = { complete += it })

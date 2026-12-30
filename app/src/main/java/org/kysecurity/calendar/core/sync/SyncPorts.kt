@@ -1,8 +1,9 @@
 package org.kysecurity.calendar.core.sync
 
 /**
- * The E2EE sync API, over the bearer session (design §5.1). Writes carry the device proof; the
- * transport adds it. Reads while the phone is locked go without one.
+ * The E2EE sync API, over the bearer session (design §5.1). A write carries a proof of this phone's
+ * writer key, which the transport adds, and names exactly one version: none for a new object, or the
+ * ETag and parts version it changes. Reads go without a proof.
  */
 interface SyncApi {
     /** The calendars this account can read, its own and shared ones. */
@@ -28,7 +29,7 @@ interface SyncApi {
     fun names(calendar: String, after: String?): ApiResult<NamesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
     fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written>
-    fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit>
+    fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit>
 
     companion object {
         /** Records asked for in one chain request. */
