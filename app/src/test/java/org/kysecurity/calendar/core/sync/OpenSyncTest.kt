@@ -99,6 +99,7 @@ class OpenSyncTest {
         keeper.undo(first)
         assertNull(sync.store())
         assertThrows(EndedException::class.java) { store.setSyncToken("cal", "late") }
+        assertThrows(EndedException::class.java) { store.readToEnd("cal", "late", 1) }
     }
 
     @Test

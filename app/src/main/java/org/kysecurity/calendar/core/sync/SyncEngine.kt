@@ -91,13 +91,12 @@ class SyncEngine(
                         // change again next time.
                         if (!fetch(calendar, change.name)) return false
                     }
-                    store.setSyncToken(calendar, page.value.syncToken)
                     if (!page.value.hasMore) {
                         // Only now: an object the list missed, as it changed meanwhile, came with the feed.
-                        if (store.restoring(calendar)) store.restored(calendar)
-                        if (newest > store.newestKey(calendar)) store.setNewestKey(calendar, newest)
+                        store.readToEnd(calendar, page.value.syncToken, newest)
                         return true
                     }
+                    store.setSyncToken(calendar, page.value.syncToken)
                     if (!seen.add(page.value.syncToken)) return false
                 }
                 is ApiResult.Failed -> {

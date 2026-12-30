@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.lang.reflect.Proxy
 
 /** A check that found every part under the newest key. */
 val nothingLate = LateParts { _, _, _, _ -> emptyList() }
@@ -49,8 +50,10 @@ class MemoryStore : LocalStore {
     }
     val newestKeys = mutableMapOf<String, Long>()
     override fun newestKey(calendar: String) = newestKeys[calendar] ?: 0
-    override fun setNewestKey(calendar: String, version: Long) {
-        newestKeys[calendar] = version
+    override fun readToEnd(calendar: String, token: String, newest: Long) {
+        tokens[calendar] = token
+        if (restoring.remove(calendar)) rows.entries.removeAll { it.key.first == calendar && it.value.stale }
+        newestKeys[calendar] = maxOf(newestKey(calendar), newest)
     }
     val restoring = mutableSetOf<String>()
     override fun startOver(calendar: String, token: String) {
@@ -83,10 +86,6 @@ class MemoryStore : LocalStore {
     override fun markUnlisted(calendar: String, names: Set<String>) {
         for ((k, row) in rows.toMap()) if (k.first == calendar && k.second !in names) rows[k] = row.copy(stale = true)
         restoring += calendar
-    }
-    override fun restored(calendar: String) {
-        rows.entries.removeAll { it.key.first == calendar && it.value.stale }
-        restoring -= calendar
     }
     override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf {
         (calendar to name !in broken).also { opens -> if (!opens) restoring += calendar }
@@ -643,6 +642,70 @@ class SyncEngineTest {
         pull("a")
         assertEquals(listOf(1), late("a"))
     }
+
+    /** A feed by token, as the server keeps it: asked again from the same token, it answers the same. */
+    private class Feed(val api: FakeApi, val pages: MutableMap<String?, ChangesPage>) : SyncApi by api {
+        override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =
+            ApiResult.Ok(pages[syncToken] ?: ChangesPage(emptyList(), syncToken!!, false))
+    }
+
+    /** [store] in an app that stops just before its call number [last] to it. */
+    private fun stopping(store: LocalStore, last: Int): LocalStore {
+        var calls = 0
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(LocalStore::class.java)) { _, method, args ->
+            check(calls++ < last) { "stopped" }
+            method.invoke(store, *args.orEmpty())
+        } as LocalStore
+    }
+
+    private fun change(vararg names: String) = names.map { Change(1, it, false) }
+
+    /**
+     * The key was replaced before this reading, which may stop anywhere. If its last token was kept, so was the key,
+     * and what is added next under the key before is late. If not, the next pull reads the same again.
+     */
+    private fun stopEverywhere(first: Boolean, pages: Map<String?, ChangesPage>) {
+        fun key(version: Long) = CalendarWrap("cal", version, byteArrayOf(1), byteArrayOf(2), former = false)
+        var stops = 0
+        while (true) {
+            val at = "stopped before call $stops"
+            val store = MemoryStore()
+            val feed = Feed(FakeApi(), pages.toMutableMap())
+            fun pull(on: LocalStore) = SyncEngine(feed, on, { Verdict.Good }, { _, _ -> null }, { true }, lateBytes).pull("cal")
+            fun late() = listOf("a", "b").map { store.get("cal", it)!!.obj.late }
+            for (n in listOf("a", "b")) feed.api.objects[n] = feed.api.obj(n).copy(sealed = byteArrayOf(0x11))
+            if (!first) store.readToEnd("cal", "t0", 1)
+            store.putWraps(listOf(key(1), key(2)))
+
+            val stopped = runCatching { assertTrue(pull(stopping(store, stops))) }.exceptionOrNull()
+            if (stopped != null) assertEquals("stopped", stopped.message)
+            val ended = store.syncToken("cal") == "end"
+            assertEquals(ended, store.newestKey("cal") == 2L, "$at: the token and the key aren't of one reading")
+            if (ended) assertFalse(store.restoring("cal"), at) else assertTrue(pull(store), at)
+            assertEquals(listOf(emptyList<Int>(), emptyList()), late(), at)
+            assertEquals(listOf<Any?>("end", 2L, false), listOf(store.syncToken("cal"), store.newestKey("cal"), store.restoring("cal")), at)
+
+            feed.api.objects["a"] = feed.api.obj("a", "a2").copy(sealed = byteArrayOf(0x11, 0x12, 0x23))
+            feed.pages["end"] = ChangesPage(change("a"), "later", false)
+            assertTrue(pull(store), at)
+            assertEquals(listOf(listOf(1), emptyList()), late(), at)
+            if (stopped == null) break
+            stops++
+        }
+        assertTrue(stops > 5, "only $stops places to stop")
+    }
+
+    @Test
+    fun aReadingThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = false, mapOf("t0" to ChangesPage(change("a", "b"), "end", false)))
+
+    @Test
+    fun aReadingOfSeveralPagesThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = false, mapOf("t0" to ChangesPage(change("a"), "t1", true), "t1" to ChangesPage(change("b"), "end", false)))
+
+    @Test
+    fun theFirstReadingAfterASignInThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = true, mapOf(null to ChangesPage(emptyList(), "t0", false), "t0" to ChangesPage(change("b"), "end", false)))
 
     @Test
     fun aWrittenObjectIsStoredAsTheServerServesIt() {

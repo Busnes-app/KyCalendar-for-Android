@@ -86,7 +86,6 @@ class RowSealTest {
             "token" -> state?.token?.takeIf { a[0] == "cal" }
             "setToken" -> { state = state!!.copy(token = a[1] as String); Unit }
             "newestKey" -> state?.newestKey?.takeIf { a[0] == "cal" }
-            "setNewestKey" -> { state = state?.copy(newestKey = a[1] as Long); Unit }
             "wraps" -> wraps
             "restoring" -> if (a[0] == "cal" && state?.restoring == true) 1 else 0
             "setRestoring" -> { if (a[0] == "cal") state = state?.copy(restoring = a[1] as Boolean); Unit }
@@ -94,7 +93,10 @@ class RowSealTest {
                 objects.replaceAll { if (it.nameId in (a[1] as Set<*>)) it else it.copy(stale = true) }
                 state = state!!.copy(restoring = true)
             }
-            "restored" -> { objects.removeAll { it.stale }; state = state!!.copy(restoring = false) }
+            "readToEnd" -> {
+                if (state!!.restoring) objects.removeAll { it.stale }
+                state = SyncStateRow("cal", a[1] as String, newestKey = maxOf(state!!.newestKey, a[2] as Long))
+            }
             "quarantine" -> { (a[0] as ObjectRow).let { quarantined += QuarantineRow(it.calendar, it.nameId, it.etag) }; Unit }
             "enqueue" -> {
                 val seq = queued.size + 1L
@@ -196,7 +198,7 @@ class RowSealTest {
         assertEquals(1, reads.count { it == "detailRows" })
         reads.clear()
         repeat(3) { assertTrue(engine().pull("cal")) }
-        assertEquals(setOf("wraps", "token", "restoring", "setToken", "newestKey"), reads.toSet(), "a pull read rows")
+        assertEquals(setOf("wraps", "token", "restoring", "readToEnd"), reads.toSet(), "a pull read rows")
         assertTrue(api.listed.isEmpty() && api.fetched.isEmpty())
         // The app starts again.
         assertTrue(engine(RoomLocalStore(dao, seal)).pull("cal"))

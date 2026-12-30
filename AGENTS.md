@@ -197,7 +197,8 @@ calendar provider.
 - **Late parts (`LocalStore.checked`, `LateParts`):** a part added to an entry under a key that was already replaced is
   told by comparing with the last reading, so every version the server gives goes through `checked` before it is
   stored, opened or sealed over. `ServerObject.late` null means not checked: never opened and never "nothing late".
-  `newestKey` moves only after a whole reading.
+  `newestKey` moves only after a whole reading, in one transaction with the feed's last token and the end of
+  `restoring` (`LocalStore.readToEnd`).
 - **Reminders (`core/remind/`, `remind/`, `ui/ReminderControls.kt`):** Android notifications worked out on
   the phone, with no push and no server. Only in builds with hosted sign-in.
   - `Reminders.tick()` works out everything again from the store: what rings, what stays on screen, and the one

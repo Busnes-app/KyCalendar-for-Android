@@ -236,10 +236,15 @@ interface CalendarDao {
         setRestoring(calendar, true)
     }
 
+    /** [LocalStore.readToEnd]. */
     @Transaction
-    fun restored(calendar: String) {
-        deleteStale(calendar)
-        setRestoring(calendar, false)
+    fun readToEnd(calendar: String, token: String, newest: Long) {
+        setToken(calendar, token)
+        if (restoring(calendar) > 0) {
+            deleteStale(calendar)
+            setRestoring(calendar, false)
+        }
+        if (newest > newestKey(calendar)) setNewestKey(calendar, newest)
     }
 
     @Query("SELECT * FROM objects WHERE NOT verified")
@@ -370,10 +375,9 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun setSyncToken(calendar: String, token: String) = dao.setToken(calendar, token)
     override fun startOver(calendar: String, token: String) = dao.startOver(SyncStateRow(calendar, token, restoring = true))
     override fun newestKey(calendar: String) = dao.newestKey(calendar)
-    override fun setNewestKey(calendar: String, version: Long) = dao.setNewestKey(calendar, version)
+    override fun readToEnd(calendar: String, token: String, newest: Long) = dao.readToEnd(calendar, token, newest)
     override fun restoring(calendar: String) = dao.restoring(calendar) > 0
     override fun markCurrent(calendar: String, name: String) = dao.markCurrent(calendar, seal.nameId(calendar, name))
-    override fun restored(calendar: String) = dao.restored(calendar)
     override fun markUnlisted(calendar: String, names: Set<String>) = dao.markUnlisted(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))

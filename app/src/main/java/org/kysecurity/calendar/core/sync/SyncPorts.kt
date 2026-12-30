@@ -94,14 +94,20 @@ interface LocalStore {
 
     /** The newest version of the calendar's key known before its objects were last read to the end; 0 before the first time. */
     fun newestKey(calendar: String): Long
-    fun setNewestKey(calendar: String, version: Long)
 
-    /** Leaves [restoring] and [newestKey] as they are. */
+    /** After a page with more behind it: leaves [restoring] and [newestKey] as they are. */
     fun setSyncToken(calendar: String, token: String)
 
     /**
+     * The server's objects and the feed were read to the end: keeps the feed's last [token], deletes the rows still
+     * stale if [restoring], which ends, and raises [newestKey] to [newest], never lowers it. All of it together: with
+     * the token alone, the next reading would be compared with an older key.
+     */
+    fun readToEnd(calendar: String, token: String, newest: Long)
+
+    /**
      * Keeps [token], leaves [newestKey] and marks every row of the calendar stale, together: the server's objects have to
-     * be read again before the feed goes on from [token]. [restoring] until [restored].
+     * be read again before the feed goes on from [token]. [restoring] until [readToEnd].
      */
     fun startOver(calendar: String, token: String)
 
@@ -113,9 +119,6 @@ interface LocalStore {
 
     /** Marks the rows, damaged ones too, whose name isn't in [names] stale and starts [restoring], together. */
     fun markUnlisted(calendar: String, names: Set<String>)
-
-    /** The server's objects and the feed were read to the end: deletes the rows still stale and ends [restoring], together. */
-    fun restored(calendar: String)
 
     /** Stores an object as served, unverified until [markVerified] and not stale. */
     fun putServed(obj: ServerObject)

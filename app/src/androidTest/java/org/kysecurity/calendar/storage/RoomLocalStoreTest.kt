@@ -180,12 +180,32 @@ class RoomLocalStoreTest {
         store.setSyncToken("cal", "t3")
         assertTrue("a page of the feed ended it", store.restoring("cal"))
         val queued = store.enqueue("cal", "c", OutboxOp.Kind.PUT, "e1", byteArrayOf(1))
-        store.restored("cal")
+        store.readToEnd("cal", "t4", 0)
         assertFalse(store.restoring("cal"))
-        assertEquals("t3", store.syncToken("cal"))
+        assertEquals("t4", store.syncToken("cal"))
         assertEquals(listOf(queued), store.outbox().map { it.seq })
         assertNull(store.get("cal", "c"))
         assertTrue(store.get("other", "x") != null)
+    }
+
+    @Test
+    fun theEndOfAReadingIsKeptWholeOrNotAtAll() {
+        store.startOver("cal", "t1")
+        store.putServed(obj("a", "e1"))
+        store.startOver("cal", "t2")
+        val sql = db.openHelper.writableDatabase
+        // The newest key is written last.
+        sql.execSQL("CREATE TRIGGER stop BEFORE UPDATE OF newestKey ON sync_state BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+        assertTrue(runCatching { store.readToEnd("cal", "t3", 2) }.isFailure)
+        assertEquals(listOf<Any?>("t2", 0L, true), listOf(store.syncToken("cal"), store.newestKey("cal"), store.restoring("cal")))
+        assertTrue(store.get("cal", "a")!!.stale)
+
+        sql.execSQL("DROP TRIGGER stop")
+        store.readToEnd("cal", "t3", 2)
+        assertEquals(listOf<Any?>("t3", 2L, false), listOf(store.syncToken("cal"), store.newestKey("cal"), store.restoring("cal")))
+        assertNull(store.get("cal", "a"))
+        store.readToEnd("cal", "t4", 1)
+        assertEquals("an older key took its place", 2L, store.newestKey("cal"))
     }
 
     @Test
@@ -234,7 +254,7 @@ class RoomLocalStoreTest {
         store.markUnlisted("cal", setOf("a"))
         assertTrue(store.restoring("cal"))
         assertEquals(listOf(false, true), listOf("a", "c").map { store.get("cal", it)!!.stale })
-        store.restored("cal")
+        store.readToEnd("cal", "t3", 0)
         assertEquals(listOf("a", "x"), store.unverified().map { it.name }.sorted())
         assertFalse(store.restoring("cal"))
         // Another start of the app looks through every row.
