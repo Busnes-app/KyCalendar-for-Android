@@ -62,13 +62,13 @@ private class Read(val from: State.Open, val month: YearMonth, val occurrences: 
  *
  * Events are in memory only, and shown only while the opening they were read from lasts.
  *
- * [editing] is null while this phone can't save: then nothing here offers to change anything. What is being changed
- * stays in memory while the calendars are covered or closed, and shows again with them.
+ * [editing] is null while nothing can be changed: then nothing here offers to. What is being changed shows again
+ * when the calendars were covered or closed.
  *
  * Whoever turns [reminders] on sees first what they do, and only then Android's question.
  */
 @Composable
-fun HostedCalendar(
+internal fun HostedCalendar(
     state: State,
     covered: Boolean,
     unopenable: Boolean,
@@ -90,8 +90,6 @@ fun HostedCalendar(
 
     val io = rememberCoroutineScope()
     fun start(work: QuickWork) { io.launch(Dispatchers.IO) { work.session.save(work.edit) } }
-    // Above every way out of here, so that no other page drops what was typed.
-    val desk = remember { mutableStateOf<Work?>(null) }
     var tasks by rememberSaveable { mutableStateOf(false) }
 
     val open = state as? State.Open
@@ -109,7 +107,8 @@ fun HostedCalendar(
     // Without the account's address nothing can remind, so nothing about it is asked either.
     val choices = reminders.choices?.takeIf { it.address != null }
     val notices = notices(state, covered, unopenable, behind, unreadable = current != null && current.occurrences == null) +
-        if (open != null && !covered && !unopenable) reminderNotices(reminders) else emptyList()
+        (if (open != null && !covered && !unopenable) reminderNotices(reminders) else emptyList()) +
+        listOfNotNull(if (open != null && !covered && editing?.signInAgain == true) Notice(stringResource(R.string.lock_sign_in), signIn = true) else null)
 
     // What to do once the explaining screen was agreed to.
     var turningOn by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -153,30 +152,32 @@ fun HostedCalendar(
     }
     if (editing != null && open != null && !covered) {
         // Never another account's text.
-        val work = desk.value?.takeIf { it.account == open.safetyNumber }
-        if (work != null) WorkHost(work, editing) { desk.value = null }
+        val work = editing.work?.takeIf { it.account == open.safetyNumber }
+        if (work != null) WorkHost(work, editing, onSignIn)
         if (work is EventWork || work is TaskWork) return
         if (tasks) {
-            HostedTasks(editing, open.safetyNumber, today, zone, busy = work != null, onWork = { desk.value = it; if (it is QuickWork) start(it) }, onBack = { tasks = false })
+            HostedTasks(editing, open.safetyNumber, today, zone, busy = work != null, onWork = { if (editing.begin(it) && it is QuickWork) start(it) }, onBack = { tasks = false })
             return
         }
     }
     fun begin(day: LocalDate, event: Boolean) {
         val place = editing?.places?.firstOrNull() ?: return
         val account = open?.safetyNumber ?: return
-        val session = editing.session(place.id, null)
-        desk.value = if (event) {
-            EventWork(account, session, place.id, null, "", null, zone, newDraft(day, zone))
-        } else {
-            TaskWork(account, session, place.id, null, newTaskDraft(day, zone))
-        }
+        val session = editing.session(place.id, null, if (event) WorkDraft.EVENT else WorkDraft.TASK)
+        editing.begin(
+            if (event) {
+                EventWork(account, session, place.id, null, "", null, zone, newDraft(day, zone))
+            } else {
+                TaskWork(account, session, place.id, null, newTaskDraft(day, zone))
+            },
+        )
     }
     val canAdd = editing != null && open != null && !covered && editing.places.isNotEmpty()
     holder.SaveableStateProvider("calendar") {
         CalendarScreen(
             shown, today, zone,
             header = {
-                HostedHeader(notices, onAccount = { account = true }, onSignIn = onSignIn, onTasks = if (canAdd) ({ tasks = true }) else null)
+                HostedHeader(notices, onAccount = { account = true }, onSignIn = onSignIn, onTasks = if (editing != null && open != null && !covered) ({ tasks = true }) else null)
             },
             onNewEvent = if (canAdd) ({ begin(it, event = true) }) else null,
             onNewTask = if (canAdd) ({ begin(it, event = false) }) else null,
@@ -204,13 +205,15 @@ fun HostedCalendar(
                 if (editing != null && open != null && event != null) {
                     EntryActions(editing, event, it.recurrenceId, onEdit = { opened, entry ->
                         selected = null
-                        desk.value = EventWork(
-                            open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, entry as StoredEvent,
-                            it.recurrenceId, it.time, zone, null,
+                        editing.begin(
+                            EventWork(
+                                open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, entry as StoredEvent,
+                                it.recurrenceId, it.time, zone, null,
+                            ),
                         )
                     }, onDelete = { opened, edit ->
                         selected = null
-                        desk.value = QuickWork(open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, edit).also { w -> start(w) }
+                        QuickWork(open.safetyNumber, editing.session(event.calendar, opened.served), event.calendar, edit).let { w -> if (editing.begin(w)) start(w) }
                     })
                 }
             },

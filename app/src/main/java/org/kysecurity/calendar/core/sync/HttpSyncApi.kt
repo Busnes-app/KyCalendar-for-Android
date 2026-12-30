@@ -193,6 +193,9 @@ class HttpSyncApi(
         ) { }
     }
 
+    /** Asks the server to take this phone's key for the session: the body carries its own proof. The same body may be sent again. */
+    fun registerWriter(body: ByteArray): ApiResult<Unit> = call("POST", ACCOUNT + "phone-writer", body = body, proven = false) { }
+
     /**
      * The server's own `code`. Its plain `401` has none, only `{"error": "…"}`: that is [REFUSED], so
      * that it can't be mistaken for a proxy's `401`, which has no code here.
@@ -211,6 +214,7 @@ class HttpSyncApi(
         body: ByteArray? = null,
         header: Pair<String, String>? = null,
         expect: Int? = null,
+        proven: Boolean = method != "GET",
         parse: (String) -> T,
     ): ApiResult<T> {
         if (!segments.all(::isName)) return ApiResult.Failed(0, BAD_NAME)
@@ -222,7 +226,7 @@ class HttpSyncApi(
         val request = try {
             Request.Builder().url(url).header("Authorization", "Bearer $bearer").apply {
                 header?.let { header(it.first, it.second) }
-                if (method != "GET") {
+                if (proven) {
                     val write = WriteRequest(
                         method, "/" + url.pathSegments.joinToString("/"), url.encodedQuery,
                         ifMatch = header?.takeIf { it.first == "If-Match" }?.second,

@@ -26,6 +26,7 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
     override fun putWraps(wraps: List<CalendarWrap>) = commit { store.putWraps(wraps) }
     override fun appendChain(kind: ChainKind, calendar: String?, records: List<ChainRecord>) = commit { store.appendChain(kind, calendar, records) }
     override fun setSyncToken(calendar: String, token: String) = commit { store.setSyncToken(calendar, token) }
+    override fun setNewestKey(calendar: String, version: Long) = commit { store.setNewestKey(calendar, version) }
     override fun startOver(calendar: String, token: String) = commit { store.startOver(calendar, token) }
     override fun markCurrent(calendar: String, name: String) = commit { store.markCurrent(calendar, name) }
     override fun markUnlisted(calendar: String, names: Set<String>) = commit { store.markUnlisted(calendar, names) }

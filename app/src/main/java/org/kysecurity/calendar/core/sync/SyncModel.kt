@@ -83,7 +83,27 @@ data class ServerObject(
     val uid: String,
     val component: String,
     val workerKeys: List<WorkerKey> = emptyList(),
+    /**
+     * The places in [sealed] of what came late: added under a key that was already replaced ([LateParts]). Null
+     * while that wasn't checked, or couldn't be: such an entry isn't opened, for null is not "nothing late".
+     */
+    val late: List<Int>? = null,
 )
+
+/**
+ * Compares an object with its last reading (`clientcore.LateParts`): [before] is empty and [late] too when there was
+ * none; [newest] is [LocalStore.newestKey]. Null when it can't tell.
+ */
+fun interface LateParts {
+    fun of(sealed: ByteArray, before: ByteArray, late: List<Int>, newest: Long): List<Int>?
+}
+
+/** [obj] as just served, checked against what this store has of it. Store it only after. */
+fun LocalStore.checked(obj: ServerObject, parts: LateParts): ServerObject {
+    // A reading that couldn't be checked says nothing about what came later.
+    val before = get(obj.calendar, obj.name)?.obj?.takeIf { it.late != null }
+    return obj.copy(late = parts.of(obj.sealed, before?.sealed ?: ByteArray(0), before?.late.orEmpty(), newestKey(obj.calendar)))
+}
 
 /** What a write answers: the version now stored. The server sends nothing else back. */
 data class Written(val etag: String, val partsVersion: Long)

@@ -83,6 +83,9 @@ class RowSealTest {
             "putObject" -> { (a[0] as ObjectRow).let { new -> objects.removeAll { it.calendar == new.calendar && it.nameId == new.nameId }; objects += new }; Unit }
             "token" -> state?.token?.takeIf { a[0] == "cal" }
             "setToken" -> { state = state!!.copy(token = a[1] as String); Unit }
+            "newestKey" -> state?.newestKey?.takeIf { a[0] == "cal" }
+            "setNewestKey" -> { state = state?.copy(newestKey = a[1] as Long); Unit }
+            "wraps" -> emptyList<Any>()
             "restoring" -> if (a[0] == "cal" && state?.restoring == true) 1 else 0
             "setRestoring" -> { if (a[0] == "cal") state = state?.copy(restoring = a[1] as Boolean); Unit }
             "markUnlisted" -> {
@@ -109,7 +112,7 @@ class RowSealTest {
     } as CalendarDao
     private val store = RoomLocalStore(dao, seal)
     private fun obj(name: String) = ServerObject(
-        "cal", name, "e1", 2, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "MARK-VEVENT", listOf(WorkerKey("MARK-worker", 3, byteArrayOf(9))),
+        "cal", name, "e1", 2, "MARK-skeleton", byteArrayOf(1), "MARK-uid", "MARK-VEVENT", listOf(WorkerKey("MARK-worker", 3, byteArrayOf(9))), late = listOf(4),
     )
 
     @Test
@@ -144,7 +147,7 @@ class RowSealTest {
     }
 
     private val api = FakeApi()
-    private fun engine(store: LocalStore = this.store) = SyncEngine(api, store, { Verdict.KeyMissing }, { _, _ -> null }, { false })
+    private fun engine(store: LocalStore = this.store) = SyncEngine(api, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }, nothingLate)
     private fun damage(row: Int) { objects[row] = objects[row].copy(details = byteArrayOf(1)) }
 
     @Test
@@ -154,7 +157,7 @@ class RowSealTest {
         assertEquals(1, reads.count { it == "detailRows" })
         reads.clear()
         repeat(3) { assertTrue(engine().pull("cal")) }
-        assertEquals(setOf("token", "restoring", "setToken"), reads.toSet(), "a pull read rows")
+        assertEquals(setOf("wraps", "token", "restoring", "setToken", "newestKey"), reads.toSet(), "a pull read rows")
         assertTrue(api.listed.isEmpty() && api.fetched.isEmpty())
         // The app starts again.
         assertTrue(engine(RoomLocalStore(dao, seal)).pull("cal"))

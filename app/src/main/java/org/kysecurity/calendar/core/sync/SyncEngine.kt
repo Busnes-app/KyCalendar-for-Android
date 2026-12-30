@@ -25,6 +25,7 @@ class SyncEngine(
     private val verifier: Verifier,
     private val merger: Merger,
     private val lock: LockState,
+    private val late: LateParts,
 ) {
     /** Why a push stopped before the outbox was empty, or [Done]. */
     enum class PushOutcome { Done, Locked, Held, Unreachable, Failed }
@@ -70,6 +71,8 @@ class SyncEngine(
      * promising more changes: behind a token it already gave, or for [MAX_PAGES] pages.
      */
     fun pull(calendar: String): Boolean {
+        // What is new after this whole reading was added when this key was known to be there.
+        val newest = store.wraps(calendar).filter { !it.former }.maxOfOrNull { it.version } ?: 0
         if (store.syncToken(calendar) == null && !startOver(calendar)) return false
         if (!restore(calendar)) return false
         var restarted = false
@@ -90,6 +93,7 @@ class SyncEngine(
                     if (!page.value.hasMore) {
                         // Only now: an object the list missed, as it changed meanwhile, came with the feed.
                         if (store.restoring(calendar)) store.restored(calendar)
+                        if (newest > store.newestKey(calendar)) store.setNewestKey(calendar, newest)
                         return true
                     }
                     if (!seen.add(page.value.syncToken)) return false
@@ -131,7 +135,7 @@ class SyncEngine(
     private fun fetch(calendar: String, name: String): Boolean {
         when (val obj = api.getObject(calendar, name)) {
             // The older row that stays for a quarantined version is no leftover to delete.
-            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) store.markCurrent(calendar, name) else store.putServed(obj.value)
+            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) store.markCurrent(calendar, name) else store.putServed(store.checked(obj.value, late))
             is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, name) else return false
             ApiResult.Unreachable -> return false
         }
@@ -164,7 +168,7 @@ class SyncEngine(
                     if (row == null) store.delete(calendar, name) else store.markCurrent(calendar, name)
                 // Unchanged and verified: it stays in sight.
                 row != null && row.verified && row.obj.etag == served.etag -> store.markCurrent(calendar, name)
-                else -> store.putServed(served)
+                else -> store.putServed(store.checked(served, late))
             }
         }
         return true
@@ -274,7 +278,7 @@ class SyncEngine(
      */
     private fun refresh(calendar: String, name: String) {
         val obj = (api.getObject(calendar, name) as? ApiResult.Ok ?: return).value
-        if (!store.isQuarantined(calendar, obj.name, obj.etag)) store.putServed(obj)
+        if (!store.isQuarantined(calendar, obj.name, obj.etag)) store.putServed(store.checked(obj, late))
     }
 
     private enum class Rebase { Done, Unreachable, Rejected }
@@ -302,7 +306,7 @@ class SyncEngine(
                         Verdict.KeyMissing -> return Rebase.Unreachable
                     }
                 }
-                store.putServed(server.value)
+                store.putServed(store.checked(server.value, late))
                 store.markVerified(server.value.calendar, server.value.name, server.value.etag)
                 val body = if (op.kind == OutboxOp.Kind.PUT) merger.rebase(op, server.value) else null
                 if (op.kind == OutboxOp.Kind.PUT && body == null) {

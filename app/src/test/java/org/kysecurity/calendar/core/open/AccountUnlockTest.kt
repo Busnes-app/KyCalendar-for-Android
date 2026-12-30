@@ -35,10 +35,19 @@ class AccountUnlockTest {
         chains[ChainKind.PINS to null] = listOf(ChainRecord(1, byteArrayOf(6), PinSeal(byteArrayOf(7), 1)))
     }
     private var asked: HostedSession? = null
-    private val unlock = AccountUnlock(core, phone, accounts::of, { asked = it; api }, Any()) { id, address ->
-        told += id to address
-        if (tellFails) error("disk full")
-    }
+    private val unlock = AccountUnlock(
+        core, phone, accounts::of, { asked = it; api }, Any(),
+        signedIn = { id, address ->
+            told += id to address
+            if (tellFails) error("disk full")
+        },
+        writing = AccountUnlock.Writing({ writer }, { _, body -> registered += String(body); answers.removeFirstOrNull() ?: ApiResult.Ok(Unit) }, { 5L }),
+    )
+    private val signing = MemorySigningKeys()
+    private val writerFile = MemoryRecordFile()
+    private val writer = PhoneWriter("writer.$store.", writerFile, signing)
+    private val registered = mutableListOf<String>()
+    private val answers = ArrayDeque<ApiResult<Unit>>()
     private val told = mutableListOf<Pair<String, String>>()
     private var tellFails = false
     private val appKey = hex("subkey_hex")
@@ -225,5 +234,61 @@ class AccountUnlockTest {
         val before = accounts.floorFile(store).bytes!!
         signIn("s2")
         assertArrayEquals(before, accounts.floorFile(store).bytes)
+    }
+
+    private val bound = HostedSession("https://c", "t1", "acc-1", vector.getString("org_id"), vector.getString("user_id"), proofBinding = "b1")
+    private fun signInBound(id: String = "s1", save: () -> Unit = {}) =
+        unlock.unlock(bound, appKey).use { account -> account.hold { keep -> keep(id); save() } }
+
+    @Test
+    fun `a sign-in brings a signing key of its own, and the one before goes`() {
+        signInBound()
+        val first = signing.names.single()
+        assertTrue(writer.has("s1"))
+        assertEquals(listOf("take public $first for b1, signed by $first"), registered)
+        assertEquals(5L, core.writers.single().nowMs)
+        assertEquals(false, first in String(writerFile.bytes!!).replace("\"key\":\"$first\"", ""))
+        signInBound("s2")
+        assertTrue(writer.has("s2") && !writer.has("s1") && first !in signing.names && signing.names.size == 1)
+    }
+
+    @Test
+    fun `whatever goes wrong with the signing key, the account opens for reading`() {
+        val no = ApiResult.Failed(403, "phone_writer_late")
+        for ((what, set) in mapOf<String, () -> Unit>(
+            "the server refuses it" to { answers += no },
+            "the core can't use it" to { core.refusesWriter = true },
+            "the phone can't sign" to { core.refusesWriter = false; signing.locked = true },
+        )) {
+            set()
+            signInBound(what)
+            assertEquals("keys of [cal]", String(accounts.of(store).open(what)!!.secret), what)
+            assertTrue(!writer.has(what) && signing.names.isEmpty() && writerFile.bytes == null, what)
+            assertEquals(0, core.openHandles, what)
+        }
+        signing.locked = false
+        signIn("no binding")
+        assertTrue(signing.names.isEmpty())
+    }
+
+    @Test
+    fun `with no clear answer it asks once more and keeps the key`() {
+        answers += listOf(ApiResult.Unreachable, ApiResult.Failed(503, null))
+        signInBound()
+        assertEquals(2, registered.size)
+        assertEquals(registered[0], registered[1])
+        assertTrue(writer.has("s1"))
+    }
+
+    @Test
+    fun `a sign-in that isn't kept leaves the key in use alone`() {
+        signInBound()
+        val inUse = signing.names.toSet()
+        refused { signInBound("s2") { error("the session wasn't saved") } }
+        assertEquals(inUse, signing.names)
+        assertTrue(writer.has("s1"))
+        core.unlockFails = true
+        refused { signInBound("s3") }
+        assertEquals(inUse, signing.names)
     }
 }

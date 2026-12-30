@@ -9,7 +9,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 /** Why the person can't change an entry on this phone. */
-enum class EditLock { GONE, SHARED, SUBSCRIBED, GUESTS, BOOKED, ROOM, NOT_ALL_YOURS, UNREADABLE }
+enum class EditLock { GONE, SHARED, SUBSCRIBED, GUESTS, BOOKED, ROOM, NOT_ALL_YOURS, UNREADABLE, KEY_DUE, SIGN_IN }
 
 /** What an edit of a repeating event is about, in the core's words. */
 enum class EditScope(val wire: String) { THIS("this"), ALL("all") }

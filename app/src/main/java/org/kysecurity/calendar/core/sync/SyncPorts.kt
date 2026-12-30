@@ -92,11 +92,15 @@ interface LocalStore {
 
     fun syncToken(calendar: String): String?
 
-    /** Leaves [restoring] as it is. */
+    /** The newest version of the calendar's key known before its objects were last read to the end; 0 before the first time. */
+    fun newestKey(calendar: String): Long
+    fun setNewestKey(calendar: String, version: Long)
+
+    /** Leaves [restoring] and [newestKey] as they are. */
     fun setSyncToken(calendar: String, token: String)
 
     /**
-     * Keeps [token] and marks every row of the calendar stale, together: the server's objects have to
+     * Keeps [token], leaves [newestKey] and marks every row of the calendar stale, together: the server's objects have to
      * be read again before the feed goes on from [token]. [restoring] until [restored].
      */
     fun startOver(calendar: String, token: String)

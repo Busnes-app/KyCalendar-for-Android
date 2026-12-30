@@ -72,9 +72,9 @@ class ServedTest {
     fun `an object goes with its worker keys, feed and zone`() {
         val obj = ServerObject("c", "n", "e", 1, "S", b(1), "u", "VEVENT", listOf(WorkerKey("w", 2, b(3))))
         same(
-            """{"UID":"u","Component":"VEVENT","Skeleton":"S","Sealed":"AQ==","feed":true,"zone":"Europe/Berlin",
+            """{"UID":"u","Component":"VEVENT","Skeleton":"S","Sealed":"AQ==","feed":true,"late":[3],"zone":"Europe/Berlin",
                "worker_keys":[{"id":"w","key_version":2,"wrapped":"Aw=="}]}""",
-            Served.item(obj, subscribed = true, ZoneId.of("Europe/Berlin")),
+            Served.item(obj, late = listOf(3), subscribed = true, ZoneId.of("Europe/Berlin")),
         )
     }
 }

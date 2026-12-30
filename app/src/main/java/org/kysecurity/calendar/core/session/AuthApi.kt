@@ -79,7 +79,8 @@ class AuthApi(origin: String, private val client: OkHttpClient) {
     fun exchange(origin: String, code: String, state: String, codeVerifier: String, keyringPk: String): HostedSession {
         val body = JSONObject().put("code", code).put("state", state).put("code_verifier", codeVerifier).put("keyring_pk", keyringPk)
         return post("api/sso/kysignon/native/exchange", body, bearer = null) {
-            HostedSession(origin, it.text("token"), it.text("user_id"), it.text("org_id"), it.text("subject"))
+            HostedSession(origin, it.text("token"), it.text("user_id"), it.text("org_id"), it.text("subject"),
+                proofBinding = if (it.has("proof_binding")) it.text("proof_binding") else null)
         }
     }
 

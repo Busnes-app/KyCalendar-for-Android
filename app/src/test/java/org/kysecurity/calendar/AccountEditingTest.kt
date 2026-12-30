@@ -1,0 +1,280 @@
+package org.kysecurity.calendar
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.kysecurity.calendar.core.edit.DraftKeeper
+import org.kysecurity.calendar.core.edit.EntryServer
+import org.kysecurity.calendar.core.edit.Problem
+import org.kysecurity.calendar.core.edit.Step
+import org.kysecurity.calendar.core.open.CalendarOpener
+import org.kysecurity.calendar.core.open.FakeCore
+import org.kysecurity.calendar.core.open.FakePhone
+import org.kysecurity.calendar.core.open.MemoryAccounts
+import org.kysecurity.calendar.core.open.MemoryKeys
+import org.kysecurity.calendar.core.open.MemoryRecordFile
+import org.kysecurity.calendar.core.open.SealedRecord
+import org.kysecurity.calendar.core.session.Generation
+import org.kysecurity.calendar.core.session.HostedSession
+import org.kysecurity.calendar.core.session.SignedIn
+import org.kysecurity.calendar.core.sync.CalendarWrap
+import org.kysecurity.calendar.core.sync.LateParts
+import org.kysecurity.calendar.core.sync.MemoryStore
+import org.kysecurity.calendar.core.sync.ServerCalendar
+import org.kysecurity.calendar.core.sync.calendar
+import org.kysecurity.calendar.core.view.EditLock
+import org.kysecurity.calendar.core.view.EditScope
+import org.kysecurity.calendar.core.view.EventId
+import org.kysecurity.calendar.core.view.Occurrence
+import org.kysecurity.calendar.core.view.StoredEvent
+import org.kysecurity.calendar.core.view.StoredTask
+import org.kysecurity.calendar.ui.EventWork
+import org.kysecurity.calendar.ui.Place
+import org.kysecurity.calendar.ui.TaskWork
+import org.kysecurity.calendar.ui.newDraft
+import org.kysecurity.calendar.ui.newTaskDraft
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Base64
+
+class AccountEditingTest {
+    private val core = FakeCore()
+    private val accounts = MemoryAccounts()
+    private val generation = Generation()
+    private val rows = MemoryStore()
+    private val session = HostedSession("https://c", "t1", "acc-1", "org", "user")
+    private var shown: SignedIn? = SignedIn(session, "s1")
+    private val zone = ZoneId.systemDefault()
+    private val day = LocalDate.of(2026, 12, 27)
+    private val opener = CalendarOpener(core, FakePhone(), accounts::of, { shown }, generation, Any()) { rows }
+    private val server = EntryServer().apply {
+        sealedIn = { String(Base64.getDecoder().decode(JSONObject(it).getString("sealed"))) }
+    }
+    private val draft = MemoryRecordFile()
+    private val keys = MemoryKeys()
+    private var signs = true
+    private var late: List<Int>? = emptyList()
+    private var syncs = 0
+    private var names = 0
+    private val later = mutableListOf<() -> Unit>()
+
+    /** Another one is the app started again. */
+    private fun app() = AccountEditing(
+        { opener.state.value as? CalendarOpener.State.Open }, { shown }, { shown?.session?.storeId }, { rows }, { server }, LateParts { _, _, _, _ -> late },
+        { "new${++names}.ics" }, { signs }, DraftKeeper({ SealedRecord("draft.$it.", draft, keys) }, generation), { syncs++ }, { later += it }, { 7 },
+    )
+    private val editing = app()
+    private fun AccountEditing.show() = show(opener.state.value as? CalendarOpener.State.Open, "Unnamed", zone)
+
+    private fun event(title: String) =
+        """{"title":"$title","notes":"","location":"","date":"$day","editable":true,"repeat":{"freq":"","weekdays":null},
+            "series_start":"$day","series_end":"${day.plusDays(1)}","all_day":true,"alone":false}"""
+    private fun task(title: String) = """{"title":"$title","notes":"","date":"","editable":true,"task":{"status":"NEEDS-ACTION","tags":[]}}"""
+
+    @BeforeEach
+    fun open() {
+        core.openObject = { String(Base64.getDecoder().decode(it.getString("Sealed"))) }
+        accounts.of(session.storeId).apply {
+            raise("state 1".toByteArray(), ByteArray(0))
+            store("s1", "12345 67890", "keys of [cal]".toByteArray())
+        }
+        serve(listOf(calendar("cal"), calendar("due")))
+        core.names["cal"] = "Home"
+        core.names["due"] = " "
+        core.writeRefusals["due"] = "due"
+        opener.want()
+        opener.refresh()
+    }
+
+    private fun serve(calendars: List<ServerCalendar>) {
+        rows.putCalendars(calendars)
+        rows.putWraps(calendars.map { CalendarWrap(it.id, 1, byteArrayOf(4), byteArrayOf(5), false) })
+        calendars.forEach { rows.setSyncToken(it.id, "0") }
+    }
+    private fun store(name: String, json: String, component: String = "VEVENT") =
+        server.put(name, json).copy(component = component, late = emptyList()).also(rows::putServed)
+
+    private fun newEvent(on: AccountEditing = editing, title: String = "Dentist") =
+        EventWork("12345 67890", on.session("cal", null, "VEVENT"), "cal", null, "", null, zone, newDraft(day, zone)).also { it.draft = it.draft.copy(title = title) }
+
+    @Test
+    fun `it says what can be changed, and what a new sign-in would bring`() {
+        assertFalse(editing.ready)
+        assertEquals(EditLock.GONE, editing.lock("cal"))
+        editing.show()
+        assertTrue(editing.ready && !editing.signInAgain)
+        assertEquals(listOf(Place("cal", "Home")), editing.places)
+        assertEquals(listOf(null, EditLock.KEY_DUE, EditLock.GONE), listOf("cal", "due", "other").map(editing::lock))
+        signs = false
+        editing.show()
+        assertTrue(editing.places.isEmpty() && editing.signInAgain)
+        assertEquals(listOf(EditLock.SIGN_IN, EditLock.KEY_DUE), listOf("cal", "due").map(editing::lock))
+        opener.close()
+        editing.show()
+        assertFalse(editing.ready)
+    }
+
+    @Test
+    fun `tasks come from every calendar that opens`() {
+        store("t", task("Pay"), "VTODO")
+        store("e", event("Dentist"))
+        store("q", task("Bad"), "VTODO").let(rows::quarantine)
+        rows.putServed(store("u", task("Unchecked"), "VTODO").copy(late = null))
+        editing.show()
+        assertEquals(listOf(EventId("cal", "t")), editing.tasks!!.map { it.id })
+        assertEquals("Home", editing.tasks!!.single().calendar)
+    }
+
+    @Test
+    fun `a new event is kept, sealed, sent once and then forgotten`() {
+        editing.show()
+        val work = newEvent()
+        assertTrue(editing.begin(work))
+        assertFalse(editing.begin(newEvent()), "a second editor took the first one's place")
+        assertTrue(editing.keep(work))
+        assertFalse("Dentist" in String(draft.bytes!!, Charsets.ISO_8859_1))
+        work.session.save(work.edit())
+        assertEquals(Step.Saved, work.session.step.value)
+        assertTrue(core.sealed.single().startsWith("new VEVENT new1 {"), core.sealed.single())
+        assertEquals(listOf("new1.ics"), server.entries.keys.toList())
+        editing.end(work)
+        assertNull(editing.work)
+        // The app ends before the file is gone, or a late write comes: nothing of it is offered again.
+        editing.keep(work)
+        later.removeFirst()()
+        assertNull(draft.bytes)
+        editing.refresh()
+        later.removeFirst()()
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `an entry changed on the web in a way that can't be checked isn't sealed over`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        late = null
+        val s = editing.session("cal", base)
+        val opened = runBlocking { editing.open(base) }
+        assertNull(opened.entry)
+        s.save(org.kysecurity.calendar.core.edit.Edit.Write("""{"title":"x"}""", EditScope.ALL))
+        assertEquals(Step.Editing(Problem.NOT_SEALED), s.step.value)
+        assertTrue(server.sent.isEmpty())
+    }
+
+    @Test
+    fun `text typed before the app ended comes back, and saves as a change of the same version`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        val entry = runBlocking { editing.entry(EventId("cal", "a")) }!!
+        val time = Occurrence.AllDay(day, day.plusDays(1))
+        val work = EventWork("12345 67890", editing.session("cal", entry.served), "cal", entry.entry as StoredEvent, "", time, zone, null)
+        editing.begin(work)
+        work.draft = work.draft.copy(title = "Doctor", notes = "Card")
+        editing.keep(work)
+
+        val next = app().apply { show() }
+        val back = next.work as EventWork
+        assertEquals(work.draft, back.draft)
+        assertEquals(work.stored, back.stored)
+        assertTrue(back.changed && !back.lost)
+        assertEquals(work.edit(), back.edit())
+        assertEquals(Step.Editing(), back.session.step.value)
+        // Changed on the web meanwhile: it isn't overwritten.
+        val theirs = server.put("a", event("Theirs"))
+        back.session.save(back.edit())
+        assertEquals(Step.Conflict(theirs), back.session.step.value)
+        assertTrue(server.sent.isEmpty())
+        assertEquals(base.etag, entry.served.etag)
+    }
+
+    @Test
+    fun `a save cut short is looked up when the app comes back, and makes no second entry`() {
+        for (arrived in listOf(true, false)) {
+            server.sent.clear()
+            val app = app().apply { show() }
+            val work = newEvent(app)
+            app.begin(work)
+            work.session.keep = { app.keep(work) }
+            server.losesAnswer = arrived
+            server.losesRequest = !arrived
+            work.session.save(work.edit())
+            server.losesAnswer = false
+            server.losesRequest = false
+
+            val next = app().apply { show() }
+            val back = next.work!!
+            assertEquals(1, server.sent.size, "it sent something by itself")
+            if (arrived) {
+                assertEquals(Step.Saved, back.session.step.value)
+            } else {
+                assertEquals(Step.Editing(Problem.NOT_SAVED), back.session.step.value)
+                back.session.save(back.edit()!!)
+                assertEquals(Step.Saved, back.session.step.value)
+                assertEquals(server.sent[0], server.sent[1])
+            }
+            next.end(back)
+            later.removeFirst()()
+        }
+        assertEquals(2, server.entries.size)
+    }
+
+    @Test
+    fun `a task comes back, also when its version can't be opened any more`() {
+        store("t", task("Pay"), "VTODO")
+        editing.show()
+        val entry = runBlocking { editing.entry(EventId("cal", "t")) }!!
+        val stored = entry.entry as StoredTask
+        val work = TaskWork("12345 67890", editing.session("cal", entry.served), "cal", stored, stored.draft(zone))
+        editing.begin(work)
+        work.draft = work.draft.copy(title = "Pay rent", dueDate = day)
+        editing.keep(work)
+        (app().apply { show() }.work as TaskWork).let {
+            assertEquals(work.draft, it.draft)
+            assertEquals(work.edit(), it.edit())
+        }
+        core.openObject = { error("damaged") }
+        (app().apply { show() }.work as TaskWork).let {
+            assertTrue(it.lost)
+            assertEquals("Pay rent", it.draft.title)
+        }
+    }
+
+    @Test
+    fun `what can't be kept is said, and an account that goes takes its text with it`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        draft.beforeWrite = { error("disk full") }
+        assertFalse(editing.keep(work))
+        assertFalse(editing.keeping)
+        draft.beforeWrite = {}
+        assertTrue(editing.keep(work) && editing.keeping)
+        generation.raise()
+        editing.forget()
+        assertNull(editing.work)
+        draft.bytes = null
+        editing.keep(work)
+        assertNull(draft.bytes)
+    }
+
+    @Test
+    fun `a calendar that became shared locks the editor that is open`() {
+        editing.show()
+        val work = newEvent()
+        editing.begin(work)
+        serve(listOf(calendar("cal", role = "reader")))
+        opener.refresh()
+        editing.show()
+        assertEquals(EditLock.SHARED, editing.lock("cal"))
+        assertNotNull(editing.work)
+        work.session.save(work.edit())
+        assertEquals(Step.Editing(Problem.NOT_SEALED), work.session.step.value)
+        assertTrue(server.sent.isEmpty())
+    }
+}

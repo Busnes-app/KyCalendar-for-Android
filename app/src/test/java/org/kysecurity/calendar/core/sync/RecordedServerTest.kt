@@ -31,7 +31,7 @@ class RecordedServerTest {
         val api = HttpSyncApi("https://calendar.example", client, { "tok" }, ProofSource.NONE)
         val store = MemoryStore()
         val complete = mutableListOf<Boolean>()
-        val runner = SyncRunner(api, SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { true }), store, passed = { complete += it })
+        val runner = SyncRunner(api, SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { true }, nothingLate), store, passed = { complete += it })
         fun versions() = store.rows.values.associate { it.obj.name to (it.obj.etag to it.obj.partsVersion) }
 
         state(0)

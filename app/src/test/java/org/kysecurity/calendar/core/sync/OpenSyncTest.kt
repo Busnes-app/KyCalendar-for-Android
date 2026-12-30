@@ -54,7 +54,7 @@ class OpenSyncTest {
         }
         val store = GenerationStore(db, keeper.generation, generation)
         val checked = keeper.checked(api)
-        OpenSync.Opened(SyncRunner(checked, SyncEngine(checked, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }), store, { store.current }), store) {
+        OpenSync.Opened(SyncRunner(checked, SyncEngine(checked, store, { Verdict.KeyMissing }, { _, _ -> null }, { false }, nothingLate), store, { store.current }), store) {
             closed = true
             opened -= generation
         }

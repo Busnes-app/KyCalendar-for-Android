@@ -51,7 +51,7 @@ sealed interface Step {
 }
 
 /** Why it isn't saved. In each case the server has nothing of it. */
-enum class Problem { OFFLINE, NOT_SAVED, KEYS_CHANGED, CALENDAR_GONE, READ_ONLY, GUESTS, TOO_BIG, TOO_MANY, SESSION, REFUSED, NOT_SEALED }
+enum class Problem { OFFLINE, NOT_SAVED, KEYS_CHANGED, CALENDAR_GONE, READ_ONLY, GUESTS, TOO_BIG, TOO_MANY, SESSION, REFUSED, NOT_SEALED, NOT_KEPT }
 
 /** Why nothing in this calendar can be changed here; null when it can. */
 fun ServerCalendar?.editLock(): EditLock? = when {
@@ -71,20 +71,42 @@ class EditSession(
     private val sealer: Sealer,
     private val calendar: String,
     /** The entry as it was opened; null for a new one. */
-    private var base: ServerObject?,
+    @Volatile private var base: ServerObject?,
     private val syncToken: () -> String?,
     private val newName: () -> String,
+    /** The name a new entry already had, when this goes on from [kept]. */
+    name: String? = null,
 ) {
-    private class Sent(val edit: Edit, val attempt: Attempt)
+    data class Sent(val edit: Edit, val attempt: Attempt)
+
+    /** What another session of the same edit needs. */
+    class Kept(val name: String, val base: ServerObject?, val sent: Sent?)
 
     private val saver = EntrySaver(api)
     private val busy = AtomicBoolean()
     private val steps = MutableStateFlow<Step>(Step.Editing())
     val step: StateFlow<Step> = steps
-    private var name = base?.name ?: newName()
+    @Volatile
+    private var name = base?.name ?: name ?: newName()
+
+    /**
+     * Called with [kept] as it is about to be sent. False when it couldn't be kept: then nothing is sent, for a lost
+     * answer could not be told from none after the app ended.
+     */
+    @Volatile
+    var keep: () -> Boolean = { true }
 
     /** The last try, until its outcome is clear, or while it can be sent again as it is. */
+    @Volatile
     private var sent: Sent? = null
+
+    fun kept() = Kept(name, base, sent)
+
+    /** Goes on from a try whose answer isn't known. [check] says what became of it. */
+    fun resume(edit: Edit, attempt: Attempt) = once({ it is Step.Editing }) {
+        sent = Sent(edit, attempt.unanswered())
+        Step.Unknown
+    }
 
     /** Saves or deletes. After an unclear outcome it does nothing: that is looked up first. */
     fun save(edit: Edit) = once({ it is Step.Editing }) { run(edit) }
@@ -153,7 +175,12 @@ class EditSession(
     }
 
     private fun send(next: Sent): Step {
+        val before = sent
         sent = next
+        if (!keep()) {
+            sent = before
+            return Step.Editing(Problem.NOT_KEPT)
+        }
         return settle(next, saver.send(next.attempt))
     }
 

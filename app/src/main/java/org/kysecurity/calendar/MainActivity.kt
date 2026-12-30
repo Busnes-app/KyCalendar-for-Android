@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.KeyringUiState
+import org.kysecurity.calendar.core.open.CalendarOpener
 import org.kysecurity.calendar.core.session.SessionKeeper
 import org.kysecurity.calendar.core.session.SessionState
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
@@ -255,7 +257,12 @@ class MainActivity : ComponentActivity() {
                 onRemoveAll = if ((session as SessionState.SignedOut).leftovers) ({ work { removeAll(hosted) } }) else null,
                 onSignIn = { work { hosted.signIn.begin() } },
             )
-            else -> HostedCalendar(
+            else -> {
+              LaunchedEffect(calendars, day.second) {
+                val unnamed = getString(R.string.calendars_unnamed)
+                withContext(Dispatchers.IO) { hosted.editing.show(calendars as? CalendarOpener.State.Open, unnamed, day.second) }
+              }
+              HostedCalendar(
                 state = calendars,
                 covered = covered,
                 unopenable = unopenable,
@@ -281,7 +288,9 @@ class MainActivity : ComponentActivity() {
                 onDeleteAccount = KeyringOriginPolicy.accountPageFor(BuildConfig.HOSTED_ORIGIN, BuildConfig.IS_STAGING)
                     ?.let { page -> { openUrl(page) } },
                 onSignOut = { work { signOut(hosted) } },
-            )
+                editing = hosted.editing.takeIf { it.ready },
+              )
+            }
         }
     }
 

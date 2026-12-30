@@ -2,6 +2,7 @@ package org.kysecurity.calendar.storage
 
 import android.content.Context
 import org.kysecurity.calendar.core.open.CalendarKeys
+import org.kysecurity.calendar.core.open.PhoneWriter
 import org.kysecurity.calendar.core.open.SealedRecord
 import org.kysecurity.calendar.core.session.SealedFile
 import org.kysecurity.calendar.core.sync.RowSeal
@@ -10,16 +11,22 @@ import java.io.IOException
 
 /**
  * Each account's database, the key its rows are sealed with, what opens its calendars ([CalendarKeys])
- * and its reminder choices, by the account's store ID.
+ * its reminder choices, this phone's signing key ([PhoneWriter]) and unfinished text ([draft]), by the account's store ID.
  */
 class AccountStores(private val context: Context) {
     /** Whether anything of any account is here. */
-    fun any(): Boolean = anyDatabase() || listOf(FLOOR, KEYS, REMINDERS).any { files(it).isNotEmpty() }
+    fun any(): Boolean = anyDatabase() || listOf(FLOOR, KEYS, REMINDERS, WRITER, DRAFT).any { files(it).isNotEmpty() }
 
     fun anyDatabase(): Boolean = databases("").isNotEmpty()
 
     /** The calendar keys work only while the phone is unlocked, the floor whenever it was unlocked once. */
     fun calendarKeys(storeId: String) = CalendarKeys(record(FLOOR + storeId, floorKeys), record(KEYS + storeId, calendarKeys))
+
+    /** The key that signs this phone's changes. Works only while the phone is unlocked. */
+    fun writer(storeId: String) = PhoneWriter("$ALIAS$WRITER$storeId.", file(WRITER + storeId), KeystoreSigningKeys)
+
+    /** What the person was typing. Readable only while the phone is unlocked. It outlasts a sign-in that expired. */
+    fun draft(storeId: String) = record(DRAFT + storeId, calendarKeys)
 
     /** The account's own address and its reminder choices. Readable whenever the phone was unlocked once, also while it is locked. */
     fun reminders(storeId: String): SealedFile = KeystoreSealedFile(context, REMINDERS + storeId)
@@ -35,26 +42,39 @@ class AccountStores(private val context: Context) {
     fun delete(storeId: String, keepFloor: Boolean) {
         // The keys first: without them nothing can be read.
         calendarKeys(storeId).deleteKeys()
+        writer(storeId).delete()
+        draft(storeId).delete()
         key(storeId).delete()
         reminders(storeId).delete()
         deleteDatabases(storeId)
         if (!keepFloor) calendarKeys(storeId).deleteFloor()
     }
 
-    /** Deletes the calendar keys of one account, or with null of every one, and nothing else. Throws when any is left. */
-    fun dropCalendarKeys(storeId: String?) = if (storeId == null) drop(KEYS, calendarKeys) else calendarKeys(storeId).deleteKeys()
+    /** Deletes the calendar and signing keys of one account, or with null of every one, and nothing else. Throws when any is left. */
+    fun dropCalendarKeys(storeId: String?) {
+        if (storeId == null) {
+            drop(KEYS, calendarKeys)
+            drop(WRITER, KeystoreSigningKeys::names, KeystoreSigningKeys::delete)
+        } else {
+            calendarKeys(storeId).deleteKeys()
+            writer(storeId).delete()
+        }
+    }
 
     /** Deletes every account's files. Throws when any is left. */
     fun deleteAll() {
         dropCalendarKeys(null)
+        drop(DRAFT, calendarKeys)
         (files(KEY) + files(REMINDERS)).forEach { KeystoreSealedFile(context, it).delete() }
         deleteDatabases("")
         drop(FLOOR, floorKeys)
     }
 
     /** Also keys that no file names. */
-    private fun drop(kind: String, keys: KeystoreKeys) {
-        keys.names(ALIAS + kind).forEach(keys::delete)
+    private fun drop(kind: String, keys: KeystoreKeys) = drop(kind, keys::names, keys::delete)
+
+    private fun drop(kind: String, names: (String) -> List<String>, delete: (String) -> Unit) {
+        names(ALIAS + kind).forEach(delete)
         files(kind).forEach { file(it).delete() }
     }
 
@@ -83,6 +103,8 @@ class AccountStores(private val context: Context) {
         const val FLOOR = "calendar_floor."
         const val KEYS = "calendar_keys."
         const val REMINDERS = "reminders."
+        const val WRITER = "calendar_writer."
+        const val DRAFT = "calendar_draft."
         const val ALIAS = "org.kysecurity.calendar."
         val floorKeys = KeystoreKeys(unlockedDeviceRequired = false)
         val calendarKeys = KeystoreKeys(unlockedDeviceRequired = true)

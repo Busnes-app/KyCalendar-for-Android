@@ -39,9 +39,10 @@ class SyncRunner(
 
     private val running = ReentrantLock()
 
-    fun run(): Outcome {
+    /** With [wait] a pass that is running ends first, and a whole one follows it: it then has what was there before the call. */
+    fun run(wait: Boolean = false): Outcome {
         if (!current()) return Outcome.SignedOut
-        if (!running.tryLock()) return Outcome.Done
+        if (wait) running.lock() else if (!running.tryLock()) return Outcome.Done
         try {
             val outcome = pass()
             if (outcome != Outcome.SignedOut && current()) passed(outcome == Outcome.Done)

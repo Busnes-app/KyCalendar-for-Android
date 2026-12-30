@@ -134,7 +134,7 @@ class HttpSyncApiTest {
             }
         }
         val store = MemoryStore()
-        val engine = SyncEngine(api(origin), store, { Verdict.KeyMissing }, { _, _ -> null }, { false })
+        val engine = SyncEngine(api(origin), store, { Verdict.KeyMissing }, { _, _ -> null }, { false }, nothingLate)
         assertTrue(engine.pull("cal_1"))
         assertEquals(TAG1, store.get("cal_1", "a.ics")?.obj?.etag)
     }

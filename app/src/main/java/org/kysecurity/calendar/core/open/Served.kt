@@ -50,10 +50,10 @@ object Served {
 
     private fun live(calendar: ServerCalendar, wraps: List<CalendarWrap>) = wraps.filter { it.calendar == calendar.id && !it.former }
 
-    /** `clientcore.PersonalItem`. A time without a zone is read in [zone], as the views lay it out. */
-    fun item(obj: ServerObject, subscribed: Boolean, zone: ZoneId): ByteArray =
+    /** `clientcore.PersonalItem`, with [late] as checked ([ServerObject.late]). A time without a zone is read in [zone], as the views lay it out. */
+    fun item(obj: ServerObject, late: List<Int>, subscribed: Boolean, zone: ZoneId): ByteArray =
         JSONObject().put("UID", obj.uid).put("Component", obj.component).put("Skeleton", obj.skeleton).put("Sealed", base64(obj.sealed))
-            .put("feed", subscribed).put("worker_keys", JSONArray(WorkerKeyJson.encode(obj.workerKeys))).put("zone", zone.id)
+            .put("feed", subscribed).put("worker_keys", JSONArray(WorkerKeyJson.encode(obj.workerKeys))).put("zone", zone.id).put("late", JSONArray(late))
             .toString().toByteArray()
 
     private fun records(chain: List<ChainRecord>) = JSONArray(chain.map { base64(it.record) })

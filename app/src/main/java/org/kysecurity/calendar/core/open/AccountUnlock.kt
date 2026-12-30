@@ -27,6 +27,9 @@ interface PhoneLock {
  * [opening] is held while keys are stored, so nobody opens calendars from files half replaced. It
  * is taken before the session keeper's lock, never inside it. [signedIn] hears the account's own address
  * once its sign-in is kept; what it does with it never fails the sign-in.
+ *
+ * With [writing] the phone also gets its own signing key for this sign-in ([PhoneWriter]). Without one, or when
+ * the server doesn't take it, the account opens all the same and can only be read.
  */
 class AccountUnlock(
     private val core: CalendarCore,
@@ -35,7 +38,14 @@ class AccountUnlock(
     private val api: (HostedSession) -> SyncApi,
     private val opening: Any,
     private val signedIn: (storeId: String, address: String) -> Unit = { _, _ -> },
+    private val writing: Writing? = null,
 ) : SignInKeys {
+    class Writing(
+        val writerOf: (storeId: String) -> PhoneWriter,
+        val register: (HostedSession, body: ByteArray) -> ApiResult<Unit>,
+        val nowMs: () -> Long,
+    )
+
     override fun check() {
         if (!phone.secure) throw SignInException(SignInFailure.NO_SCREEN_LOCK)
         if (phone.locked) throw SignInException(SignInFailure.PHONE_LOCKED)
@@ -52,9 +62,12 @@ class AccountUnlock(
         val snapshots = own.map { Served.calendar(it, wraps, server.whole(ChainKind.CALENDAR, it.id), server.whole(ChainKind.GRANT, it.id)) }
 
         val payload = KeyringProtocol.openSlotSeed(appKey, session.orgId, session.subject, slot.wrapped)
+        var key: PhoneWriter.Key? = null
         val account = try {
-            core.unlock(served, payload)
+            key = newKey(session)
+            core.unlock(served, payload, key?.let { NewWriter(session.proofBinding!!, it.publicKey, writing!!.nowMs()) })
         } catch (_: CoreRefused) {
+            forget(session, key)
             throw SignInException(SignInFailure.SERVER)
         } finally {
             payload.fill(0)
@@ -65,16 +78,42 @@ class AccountUnlock(
             account.openCalendar(snapshot)
         } catch (_: CoreRefused) {
         }
-        return Unlocked(session, account)
+        return Unlocked(session, account, key)
     }
 
-    private inner class Unlocked(private val session: HostedSession, private val account: FreshAccount) : UnlockedAccount {
-        override fun hold(save: (keep: (signInId: String) -> Unit) -> Unit) = synchronized(opening) {
+    private val ApiResult<Unit>.unclear get() = this == ApiResult.Unreachable || (this is ApiResult.Failed && status >= 500)
+
+    private fun newKey(session: HostedSession): PhoneWriter.Key? {
+        val writers = writing?.writerOf ?: return null
+        if (session.proofBinding == null) return null
+        return synchronized(opening) { runCatching { writers(session.storeId).make() }.getOrNull() }
+    }
+
+    private fun forget(session: HostedSession, key: PhoneWriter.Key?) {
+        if (key != null) synchronized(opening) { runCatching { writing!!.writerOf(session.storeId).forget(key) } }
+    }
+
+    private inner class Unlocked(private val session: HostedSession, private val account: FreshAccount, private val key: PhoneWriter.Key?) :
+        UnlockedAccount {
+        override fun hold(save: (keep: (signInId: String) -> Unit) -> Unit) {
+            val asked = synchronized(opening) { store(save) } ?: return
+            // Outside the lock: opening the calendars doesn't wait for the server.
+            val sent = runCatching {
+                writing!!.register(session, asked).let { if (it.unclear) writing.register(session, asked) else it }
+            }.getOrDefault(ApiResult.Unreachable)
+            // With no clear answer the server may have taken the key: a refused save will say if it didn't.
+            if (sent is ApiResult.Failed && !sent.unclear) forget(session, key)
+        }
+
+        /** Null when there is no key to register. */
+        private fun store(save: (keep: (signInId: String) -> Unit) -> Unit): ByteArray? {
+            var signIn: String? = null
             check()
             val files = keysOf(session.storeId)
             var storing = false
             try {
                 save { signInId ->
+                    signIn = signInId
                     val floor = files.floor()
                     val kept = account.keep(floor)
                     try {
@@ -95,11 +134,26 @@ class AccountUnlock(
                 }
             }
             runCatching { signedIn(session.storeId, account.address) }
-            Unit
+            if (writing == null) return null
+            val writer = writing.writerOf(session.storeId)
+            // An earlier sign-in's key has no use left.
+            return runCatching {
+                val asked = account.registration()
+                val body = asked.signed(writer.signWith(key!!, asked.message))
+                writer.keep(key, signIn!!)
+                body
+            }.onFailure { runCatching { writer.delete() } }.getOrNull()
         }
 
-        /** Closes its calendars too. */
-        override fun close() = account.close()
+        /** Closes its calendars too. A key that no sign-in kept goes. */
+        override fun close() {
+            account.close()
+            forgetUnkept(session, key)
+        }
+    }
+
+    private fun forgetUnkept(session: HostedSession, key: PhoneWriter.Key?) {
+        if (key != null) synchronized(opening) { runCatching { writing!!.writerOf(session.storeId).forgetUnkept(key) } }
     }
 
     private fun SyncApi.whole(kind: ChainKind, calendar: String?): List<ChainRecord> {

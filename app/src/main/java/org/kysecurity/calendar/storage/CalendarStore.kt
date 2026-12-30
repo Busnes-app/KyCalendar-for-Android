@@ -1,6 +1,8 @@
 package org.kysecurity.calendar.storage
 
 import android.content.Context
+import androidx.room.AutoMigration
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -43,7 +45,7 @@ data class ObjectRow(
     val nameId: String,
     val etag: String,
     val partsVersion: Long,
-    /** Name, skeleton, UID, component and worker keys, sealed for this calendar, name and ETag. */
+    /** Name, skeleton, UID, component, worker keys and late parts, sealed for this calendar, name and ETag. */
     val details: ByteArray,
     val sealed: ByteArray,
     val verified: Boolean,
@@ -108,6 +110,8 @@ data class SyncStateRow(
     val token: String,
     /** The server's objects have to be read again before the feed goes on from [token], or a row didn't open. */
     val restoring: Boolean = false,
+    /** [LocalStore.newestKey]. */
+    @ColumnInfo(defaultValue = "0") val newestKey: Long = 0,
 )
 
 @Dao
@@ -164,7 +168,13 @@ interface CalendarDao {
     fun setRestoring(calendar: String, restoring: Boolean)
 
     @Transaction
-    fun setToken(calendar: String, token: String) = putToken(SyncStateRow(calendar, token, restoring(calendar) > 0))
+    fun setToken(calendar: String, token: String) = putToken(SyncStateRow(calendar, token, restoring(calendar) > 0, newestKey(calendar)))
+
+    @Query("SELECT COALESCE(MAX(newestKey), 0) FROM sync_state WHERE calendar = :calendar")
+    fun newestKey(calendar: String): Long
+
+    @Query("UPDATE sync_state SET newestKey = :version WHERE calendar = :calendar")
+    fun setNewestKey(calendar: String, version: Long)
 
     @Query("UPDATE objects SET stale = 1 WHERE calendar = :calendar")
     fun markAllStale(calendar: String)
@@ -182,7 +192,7 @@ interface CalendarDao {
     @Transaction
     fun startOver(row: SyncStateRow) {
         markAllStale(row.calendar)
-        putToken(row)
+        putToken(row.copy(newestKey = newestKey(row.calendar)))
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -274,7 +284,9 @@ interface CalendarDao {
         CalendarRow::class, ChainRow::class, WrapRow::class,
     ],
     // No migration from 1, 2 or 3: no release had them, and one could leave readable text in free pages.
-    version = 4,
+    // 5 keeps every row of 4, which testers have.
+    version = 5,
+    autoMigrations = [AutoMigration(from = 4, to = 5)],
     exportSchema = true,
 )
 abstract class CalendarDatabase : RoomDatabase() {
@@ -348,6 +360,8 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun syncToken(calendar: String) = dao.token(calendar)
     override fun setSyncToken(calendar: String, token: String) = dao.setToken(calendar, token)
     override fun startOver(calendar: String, token: String) = dao.startOver(SyncStateRow(calendar, token, restoring = true))
+    override fun newestKey(calendar: String) = dao.newestKey(calendar)
+    override fun setNewestKey(calendar: String, version: Long) = dao.setNewestKey(calendar, version)
     override fun restoring(calendar: String) = dao.restoring(calendar) > 0
     override fun markCurrent(calendar: String, name: String) = dao.markCurrent(calendar, seal.nameId(calendar, name))
     override fun restored(calendar: String) = dao.restored(calendar)
@@ -386,6 +400,7 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         val details = JSONObject()
             .put("name", name).put("skeleton", skeleton).put("uid", uid).put("component", component)
             .put("worker_keys", WorkerKeyJson.encode(workerKeys))
+            .put("late", late?.let(::JSONArray) ?: JSONObject.NULL)
         return ObjectRow(calendar, id, etag, partsVersion, seal.seal(details.toString().toByteArray(), listOf(OBJECTS, calendar, id, etag)), sealed, verified)
     }
 
@@ -401,6 +416,8 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         ServerObject(
             calendar, d.getString("name"), etag, partsVersion, d.getString("skeleton"), sealed,
             d.getString("uid"), d.getString("component"), WorkerKeyJson.parse(JSONArray(d.getString("worker_keys"))),
+            // Rows from before this was kept count as a first reading, which calls nothing late.
+            late = if (d.has("late")) d.optJSONArray("late")?.let { all -> (0 until all.length()).map(all::getInt) } else emptyList(),
         )
     } catch (_: GeneralSecurityException) {
         null
