@@ -69,6 +69,7 @@ class KeystoreSigningKeysTest {
         assertTrue(verifies(point, asked.message, der))
         val proof = JSONObject(String(Base64.getUrlDecoder().decode(asked.signed(der))))
         assertArrayEquals(arrayOf("nonce", "sig", "ts"), proof.keys().asSequence().toList().sorted().toTypedArray())
-        assertArrayEquals(der, Base64.getUrlDecoder().decode(proof.getString("sig")))
+        // The header is base64url, the signature inside it standard base64, as Go writes bytes in JSON.
+        assertArrayEquals(der, Base64.getDecoder().decode(proof.getString("sig")))
     }
 }
