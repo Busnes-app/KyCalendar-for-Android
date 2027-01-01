@@ -81,14 +81,14 @@ internal class AccountEditing(
     fun show(open: State.Open?, unnamed: String, zone: ZoneId) {
         val left = synchronized(showing) {
             var found: SignedIn? = null
-            val home = drafts.home { shown().also { found = it }?.session?.storeId }
+            val home = drafts.home { shown().also { found = it }?.let { it.session.storeId to it.id } }
             val signedIn = found
             val store = open?.let { store() }
             if (open == null || signedIn == null || home == null || store == null || opened() !== open) {
                 view = null
                 return
             }
-            leaveEnded()
+            leaveEnded(signedIn.id)
             val signs = signs(signedIn)
             val readable = open.calendars.filter { it.refusal == null }
             val locks = open.calendars.associate { it.id to (open.lock(it.id) ?: EditLock.SIGN_IN.takeUnless { signs }) }
@@ -121,16 +121,18 @@ internal class AccountEditing(
         synchronized(desk) { current = null }
     }
 
-    /** Nothing of a sign-in that has ended is open in the next one, whether or not it could be kept. */
-    private fun leaveEnded() = synchronized(desk) { if (home?.let(drafts::stands) == false) current = null }
+    /** Nothing of a sign-in that has ended or been replaced is open in the next one, whether or not it could be kept. */
+    private fun leaveEnded(signInId: String) = synchronized(desk) {
+        if (home?.let { !drafts.sameSignIn(it, signInId) } == true) current = null
+    }
 
     private fun restore(open: State.Open, home: DraftKeeper.Home, zone: ZoneId): Work? {
         val bytes = drafts.read(home) ?: return null
         val work = runCatching {
-            WorkDraft.decode(bytes, open.safetyNumber, { open.entry(it, zone) }) { calendar, base, component, name -> make(home, calendar, base, component, name) }
+            WorkDraft.decode(bytes, open.safetyNumber, home.signInId, { open.entry(it, zone) }) { calendar, base, component, name -> make(home, calendar, base, component, name) }
         }.getOrNull() ?: return null
         synchronized(desk) {
-            if (current != null || !drafts.stands(home)) return null
+            if (current != null || !drafts.stands(home) || shown()?.id != home.signInId) return null
             current = work
             this.home = home
         }
@@ -156,7 +158,7 @@ internal class AccountEditing(
 
     /** Its requests go only with a token of the sign-in of [home]: the token is read first, so one of a later sign-in is never sent. */
     private fun make(home: DraftKeeper.Home?, calendar: String, base: ServerObject?, component: String, name: String?) =
-        EditSession(api { token.token()?.takeIf { home != null && drafts.stands(home) } }, sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name, copy(calendar, component))
+        EditSession(api { token.token()?.takeIf { home != null && drafts.stands(home) && shown()?.id == home.signInId } }, sealer(component), calendar, base, { store()?.syncToken(calendar) }, newName, name, copy(calendar, component))
 
     /**
      * A write that worked is stored here at once, so that the reminders follow it also when the connection goes right
@@ -200,7 +202,7 @@ internal class AccountEditing(
             if (work !== current || work.ending || work is QuickWork) return true
             drafts.next(home!!)
         }
-        val kept = drafts.write(turn) { WorkDraft.encode(work)!! }
+        val kept = drafts.write(turn) { WorkDraft.encode(work, turn.home.signInId)!! }
         keeping = kept
         return kept
     }

@@ -35,8 +35,8 @@ internal object WorkDraft {
     private const val VERSION = 1
 
     /** Null for what has no text of its own. */
-    fun encode(work: Work): ByteArray? {
-        val out = JSONObject().put("v", VERSION).put("place", work.place)
+    fun encode(work: Work, signInId: String): ByteArray? {
+        val out = JSONObject().put("v", VERSION).put("sign_in", signInId).put("place", work.place)
         when (work) {
             is QuickWork -> return null
             is EventWork -> out.put("event", event(work.draft)).put("scope", work.scope.name).put("recurrence", work.recurrenceId)
@@ -56,11 +56,12 @@ internal object WorkDraft {
      * nothing can be saved. Throws when [bytes] aren't a kept editor.
      */
     fun decode(
-        bytes: ByteArray, account: String, open: (ServerObject) -> StoredEntry?,
+        bytes: ByteArray, account: String, signInId: String, open: (ServerObject) -> StoredEntry?,
         session: (calendar: String, base: ServerObject?, component: String, name: String) -> EditSession,
     ): Work {
         val o = JSONObject(String(bytes))
         require(o.getInt("v") == VERSION) { "another format" }
+        require(o.optString("sign_in", "") == signInId && signInId.isNotEmpty()) { "another sign-in" }
         val place = o.getString("place")
         val base = o.optJSONObject("base")?.let(::served)
         val entry = base?.let(open)

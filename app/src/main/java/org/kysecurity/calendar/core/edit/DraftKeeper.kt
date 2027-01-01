@@ -18,7 +18,7 @@ class DraftKeeper(
     private val generation: Generation,
 ) {
     /** Whose text it is, also while the sign-in is paused. */
-    class Home internal constructor(internal val storeId: String, internal val of: Long)
+    class Home internal constructor(internal val storeId: String, internal val signInId: String, internal val of: Long)
     class Turn internal constructor(internal val number: Long, internal val home: Home)
 
     private val numbers = AtomicLong()
@@ -33,11 +33,15 @@ class DraftKeeper(
     /** The last deletion asked for: until it is done, what is on disk isn't offered any more. */
     private var ended: Turn? = null
 
-    /** [storeId] is asked after the generation is read: a sign-out in between leaves a home nothing is written to. */
-    fun home(storeId: () -> String?): Home? = generation.now.let { of -> storeId()?.let { Home(it, of) } }
+    /** [owner] is asked after the generation is read: a sign-out in between leaves a home nothing is written to. */
+    fun home(owner: () -> Pair<String, String>?): Home? =
+        generation.now.let { of -> owner()?.let { (storeId, signInId) -> Home(storeId, signInId, of) } }
 
     /** Whether no ending has begun since the sign-in of [home]. A pause isn't one. */
     fun stands(home: Home) = generation.now == home.of
+
+    /** Whether [home] still stands and belongs to [signInId]. */
+    fun sameSignIn(home: Home, signInId: String) = stands(home) && home.signInId == signInId
 
     fun next(home: Home) = Turn(numbers.incrementAndGet(), home)
 
