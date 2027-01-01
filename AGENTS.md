@@ -420,8 +420,8 @@ calendar provider.
   - A text ends at the tap: `calendar_draft_over.<store ID>.bin` is on disk before `AccountEditing.end` returns, and the
     next start deletes the text instead of offering it. The editor closes once the text is off the disk (`Work.ending`). When it can't be removed, the editor stays with the text and says so (`Work.stuck`); after a save it closes anyway.
   - `DraftKeeper.Turn` is taken when a write or deletion is asked for: the newest decides, and a deletion that failed
-    never offers the text again. A text belongs to the account and sign-in it was begun in (`DraftKeeper.Home`), also
-    while access is paused; it isn't looked up again.
+    never offers the text again. A text belongs to the account it was begun in (`DraftKeeper.Home`), also while
+    access is paused, and isn't looked up again. The same account's next sign-in goes on with it; another account can't open it.
   - A try that worked stays with its session, so that text kept late is still known as saved.
   - Once an ending has begun (`Generation`), a text of that sign-in leaves memory and the screen, kept or not, also while
     it is being sent (`AccountEditing.forget`, and `show` for whatever is left), and nothing is begun or brought back for

@@ -49,6 +49,17 @@ class DraftKeeperTest {
     }
 
     @Test
+    fun `another account can't open a text, even from the same bytes`() {
+        write(drafts.next(home), "Dentist")
+        val other = drafts.home { "b" }!!
+        // Not with the same key at hand under its own name either.
+        val key = keys.held.keys.single()
+        keys.held[key.replace("draft.a.", "draft.b.")] = keys.held.getValue(key)
+        assertNull(drafts.read(other))
+        assertEquals("Dentist", read())
+    }
+
+    @Test
     fun `nothing is written for a sign-in that ended, and a failed write says so`() {
         val late = drafts.next(home)
         generation.raise()

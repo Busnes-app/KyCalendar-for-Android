@@ -71,8 +71,8 @@ import java.time.temporal.WeekFields
 private enum class Picker { START_DATE, START_TIME, END_DATE, END_TIME, ZONE }
 
 /**
- * The event editor for a new event (design §1.1), as Try demo shows it. [canSave] is false until this phone
- * can seal and sign, and the form says so.
+ * The event editor for a new event (design §1.1), as Try demo shows it. [canSave] is false there, and the
+ * form says so.
  */
 @Composable
 fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft) -> Unit, onCancel: () -> Unit) {
@@ -80,7 +80,7 @@ fun EventEditorScreen(initial: EventDraft, canSave: Boolean, onSave: (EventDraft
     var draft by rememberSaveable(stateSaver = EventDraftSaver) { mutableStateOf(initial) }
     EventEditorForm(
         draft, onDraft = { draft = it }, heading = stringResource(R.string.editor_new_event),
-        saveReason = if (canSave) null else stringResource(R.string.editor_save_after_setup),
+        saveReason = if (canSave) null else stringResource(R.string.editor_demo_saves_nothing),
         onSave = { onSave(draft) }, onCancel = onCancel,
     )
 }

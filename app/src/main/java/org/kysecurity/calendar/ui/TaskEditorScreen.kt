@@ -70,7 +70,7 @@ fun TaskEditorScreen(initial: TaskDraft, canSave: Boolean, onSave: (TaskDraft) -
     var draft by rememberSaveable(stateSaver = TaskDraftSaver) { mutableStateOf(initial) }
     TaskEditorForm(
         draft, onDraft = { draft = it }, problems = draft.problems(), heading = stringResource(R.string.task_editor_new),
-        saveReason = if (canSave) null else stringResource(R.string.editor_save_after_setup),
+        saveReason = if (canSave) null else stringResource(R.string.editor_demo_saves_nothing),
         onSave = { onSave(draft) }, onCancel = onCancel,
     )
 }

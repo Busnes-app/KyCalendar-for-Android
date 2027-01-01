@@ -117,7 +117,7 @@
     <string name="editor_save">Save</string>
     <string name="editor_cancel">Cancel</string>
     <string name="editor_ok">OK</string>
-    <string name="editor_save_after_setup">Saving arrives once this phone is set up to encrypt your calendar.</string>
+    <string name="editor_demo_saves_nothing">Try demo saves nothing.</string>
     <string name="editor_title">Title</string>
     <string name="editor_all_day">All day</string>
     <string name="editor_starts">Starts</string>

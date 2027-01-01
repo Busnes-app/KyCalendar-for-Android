@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.kysecurity.calendar.core.open.AccountChanged
+import org.kysecurity.calendar.core.open.UnreadableRecord
 import org.kysecurity.calendar.core.remind.ReminderChoices
 import org.kysecurity.calendar.core.session.HostedSession
 import org.kysecurity.calendar.core.session.LocalData
@@ -118,6 +119,15 @@ class AccountStoresTest {
         stores.deleteAll()
         assertEquals(emptyList<String>(), aliases("calendar_writer") + aliases("calendar_draft"))
         assertFalse(stores.any())
+    }
+
+    @Test
+    fun oneAccountsTextDoesNotOpenAsAnothers() {
+        stores.draft("aa").write("text aa".toByteArray())
+        fun file(id: String) = File(context.noBackupFilesDir, "calendar_draft.$id.bin")
+        file("aa").copyTo(file("bb"))
+        assertThrows(UnreadableRecord::class.java) { stores.draft("bb").read() }
+        assertEquals("text aa", String(stores.draft("aa").read()!!))
     }
 
     @Test
