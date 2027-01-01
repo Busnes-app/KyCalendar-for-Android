@@ -17,6 +17,9 @@ import org.kysecurity.calendar.core.sync.ChainKind
 import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.MemoryStore
 import org.kysecurity.calendar.core.sync.ServerCalendar
+import org.kysecurity.calendar.core.edit.Edit
+import org.kysecurity.calendar.core.view.EditLock
+import org.kysecurity.calendar.core.view.EditScope
 import org.kysecurity.calendar.core.sync.ServerObject
 import org.kysecurity.calendar.core.sync.WorkerKey
 import org.kysecurity.calendar.core.sync.calendar
@@ -46,7 +49,7 @@ class CalendarOpenerTest {
         refresh()
     }
     private fun sync(complete: Boolean = true) = opener.readingKeys()(complete)
-    private fun row(name: String, calendar: String = "cal") = ServerObject(calendar, name, "e", 1, "{}", byteArrayOf(1), "u-$name", "VEVENT")
+    private fun row(name: String, calendar: String = "cal") = ServerObject(calendar, name, "e", 1, "{}", byteArrayOf(1), "u-$name", "VEVENT", late = emptyList())
 
     /** Calendars with their keys, as a sync leaves them. */
     private fun serve(calendars: List<ServerCalendar>) {
@@ -329,5 +332,46 @@ class CalendarOpenerTest {
         store = rows
         sync()
         assertTrue(state is State.Open)
+    }
+
+    private fun seal(edit: Edit, current: ServerObject? = null, name: String = "u1.ics", component: String = "VEVENT", calendar: String = "cal") =
+        open.seal(edit, calendar, component, name, current, zone, 7)?.let { String(it.sealed) }
+
+    @Test
+    fun `an edit is sealed by the calendar it is for, and never over what wasn't checked`() {
+        opener.open()
+        assertEquals("""new VTODO u1 {"title":"t"}""", seal(Edit.Write("""{"title":"t"}"""), component = "VTODO"))
+        val late = row("a").copy(late = listOf(2))
+        assertEquals(
+            """edit VEVENT [2] {"scope":"${EditScope.THIS.wire}","recurrence_id":"r","fields":{"title":"t"}}""",
+            seal(Edit.Write("""{"title":"t"}""", EditScope.THIS, "r"), late),
+        )
+        assertEquals("""edit VTODO [] {"title":"t"}""", seal(Edit.Write("""{"title":"t"}"""), row("a").copy(component = "VTODO")))
+        assertEquals("without r", seal(Edit.DropOccurrence("r"), late))
+        assertEquals(null, seal(Edit.DropOccurrence("last"), late))
+        core.sealed.clear()
+        for (refused in listOf<() -> Any?>(
+            { seal(Edit.Write("{}"), row("a").copy(late = null)) },
+            { seal(Edit.Write("{}"), name = "a") },
+            { seal(Edit.Delete) },
+            { seal(Edit.Write("{}"), calendar = "other") },
+        )) assertTrue(runCatching { refused() }.isFailure)
+        assertEquals(null, open.entry(row("a").copy(late = null), zone))
+        assertEquals(null, open.read(row("a").copy(late = null), zone))
+        val before = open
+        opener.close()
+        assertTrue(runCatching { before.seal(Edit.Write("{}"), "cal", "VEVENT", "u1.ics", null, zone, 7) }.isFailure)
+        assertTrue(core.sealed.isEmpty())
+    }
+
+    @Test
+    fun `each calendar says why it can't be changed`() {
+        serve(listOf(calendar("cal"), calendar("due"), calendar("odd"), calendar("ro"), calendar("sh"), calendar("feed").copy(subscribed = true), calendar("theirs", role = "reader")))
+        core.writeRefusals += mapOf("due" to "due", "odd" to "a new word", "ro" to "read-only", "sh" to "shared")
+        opener.open()
+        assertEquals(
+            listOf(null, EditLock.KEY_DUE, EditLock.UNREADABLE, EditLock.SUBSCRIBED, EditLock.SHARED, EditLock.SUBSCRIBED, EditLock.SHARED, EditLock.GONE),
+            listOf("cal", "due", "odd", "ro", "sh", "feed", "theirs", "unknown").map(open::lock),
+        )
     }
 }

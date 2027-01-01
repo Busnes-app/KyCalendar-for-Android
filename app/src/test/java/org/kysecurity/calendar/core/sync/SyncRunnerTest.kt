@@ -12,7 +12,7 @@ class SyncRunnerTest {
     private val store = MemoryStore()
     private val api = FakeApi()
     private var unlocked = true
-    private val engine = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
+    private val engine = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, nothingLate)
     private val runner = SyncRunner(api, engine, store)
 
     @Test
@@ -26,6 +26,32 @@ class SyncRunnerTest {
         assertTrue(store.get("cal", "a")!!.verified, "an unlocked pass left a row unverified")
         assertTrue(api.writes.isEmpty(), "a pull-and-verify pass wrote: ${api.writes}")
         assertEquals(listOf("queued"), store.outbox().map { it.name })
+    }
+
+    @Test
+    fun aPassThatWaitsReadsWhatWasThereWhenItWasAskedFor() {
+        val reading = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        var lists = 0
+        val slow = object : SyncApi by api {
+            override fun calendars(): ApiResult<List<ServerCalendar>> {
+                if (++lists == 1) {
+                    reading.countDown()
+                    go.await(5, TimeUnit.SECONDS)
+                }
+                return api.calendars()
+            }
+        }
+        val runner = SyncRunner(slow, engine, store)
+        val first = thread { runner.run() }
+        assertTrue(reading.await(5, TimeUnit.SECONDS))
+        assertEquals(SyncRunner.Outcome.Done, runner.run())
+        assertEquals(1, lists, "one that doesn't wait leaves it to the pass under way")
+        val second = thread { runner.run(wait = true) }
+        go.countDown()
+        first.join(5_000)
+        second.join(5_000)
+        assertEquals(2, lists)
     }
 
     @Test
@@ -56,7 +82,7 @@ class SyncRunnerTest {
     fun aMigratedRowIsJudgedOnlyOnceItIsReadAgain() {
         // As the v1 to v2 migration leaves it: no UID, unverified and no sync token.
         store.putServed(ServerObject("cal", "a", "e-a", 1, "skel-a", byteArrayOf(1), uid = "", component = ""))
-        val engine = SyncEngine(api, store, { verdict(it.uid.isNotEmpty()) }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(api, store, { verdict(it.uid.isNotEmpty()) }, { _, _ -> null }, { unlocked }, nothingLate)
         val runner = SyncRunner(api, engine, store)
         api.objects["a"] = api.obj("a")
         api.heads += ApiResult.Failed(503)
@@ -103,7 +129,7 @@ class SyncRunnerTest {
     /** Good only with every record of the calendar's chain and its wrap, as with the real core. */
     private val keyed = SyncRunner(
         api,
-        SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, it.calendar).size == 2 && store.wraps(it.calendar).isNotEmpty()) }, { _, _ -> null }, { unlocked }),
+        SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, it.calendar).size == 2 && store.wraps(it.calendar).isNotEmpty()) }, { _, _ -> null }, { unlocked }, nothingLate),
         store,
     )
     private val wrap = CalendarWrap("cal", 1, byteArrayOf(1), byteArrayOf(2), former = false)
@@ -145,7 +171,7 @@ class SyncRunnerTest {
             override fun getObject(calendar: String, name: String) =
                 api.getObject(calendar, name).also { api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L) }
         }
-        val engine = SyncEngine(rotating, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(rotating, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> null }, { unlocked }, nothingLate)
         assertEquals(SyncRunner.Outcome.Done, SyncRunner(rotating, engine, store).run())
         assertTrue(store.get("cal", "a")!!.verified)
     }
@@ -162,7 +188,7 @@ class SyncRunnerTest {
     @Test
     fun anObjectThatFailsWithEveryKeyPresentIsQuarantined() {
         serveA()
-        val engine = SyncEngine(api, store, { Verdict.Bad }, { _, _ -> null }, { unlocked })
+        val engine = SyncEngine(api, store, { Verdict.Bad }, { _, _ -> null }, { unlocked }, nothingLate)
         assertEquals(SyncRunner.Outcome.Done, SyncRunner(api, engine, store).run())
         assertTrue(store.isQuarantined("cal", "a", "e-a"))
     }
@@ -209,7 +235,7 @@ class SyncRunnerTest {
             override fun getObject(calendar: String, name: String) = api.getObject(calendar, name).also { generation.raise(); pulls++ }
         }
         serveA()
-        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }), guarded, { guarded.current })
+        val runner = SyncRunner(ending, SyncEngine(ending, guarded, { Verdict.Good }, { _, _ -> null }, { true }, nothingLate), guarded, { guarded.current })
         assertEquals(SyncRunner.Outcome.SignedOut, runner.run())
         assertEquals(1, pulls)
         assertTrue(store.rows.isEmpty() && store.restoring("cal"), "an ended pass wrote: ${store.rows.keys} ${store.tokens}")
@@ -235,7 +261,7 @@ class SyncRunnerTest {
         val watched = object : SyncApi by api {
             override fun wraps() = api.wraps().also { heard += "keys" }
         }
-        val runner = SyncRunner(watched, SyncEngine(watched, store, { Verdict.Good }, { _, _ -> null }, { true }), store, readingKeys = {
+        val runner = SyncRunner(watched, SyncEngine(watched, store, { Verdict.Good }, { _, _ -> null }, { true }, nothingLate), store, readingKeys = {
             heard += "before"
             { complete -> heard += complete }
         })

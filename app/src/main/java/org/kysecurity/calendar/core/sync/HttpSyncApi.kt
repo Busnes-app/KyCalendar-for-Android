@@ -18,13 +18,24 @@ fun interface TokenSource {
     fun token(): String?
 }
 
+/** A write exactly as it is sent: [path] decoded, [query] raw, a header that isn't sent null. */
+class WriteRequest(
+    val method: String, val path: String, val query: String?,
+    val ifMatch: String?, val ifNoneMatch: String?, val body: ByteArray,
+)
+
 /**
- * The `X-Ky-Device-Proof` value for a request, signed by this phone's device key over the method
- * and the decoded request path (EE13). Null when it can't sign: the phone is locked, or the
- * device isn't enrolled. Reads go without one; a write without one is never sent.
+ * The [HttpSyncApi.PROOF_HEADER] value for a write, signed by this phone's writer key over the whole
+ * request. Null when it can't sign: the phone is locked, or the key isn't registered for this sign-in.
+ * Reads go without one; a write without one is never sent.
  */
 fun interface ProofSource {
-    fun proof(method: String, path: String): String?
+    fun proof(write: WriteRequest): String?
+
+    companion object {
+        /** For what only reads. */
+        val NONE = ProofSource { null }
+    }
 }
 
 /**
@@ -152,8 +163,8 @@ class HttpSyncApi(
         }
 
     /**
-     * [body] is the queued request, `{"skeleton": …, "sealed": <base64>}` ([putBody]). The server
-     * answers with the new ETag and parts version only.
+     * [body] is the queued request, `{"skeleton": …, "sealed": <base64>, "expect_parts_version": …}`
+     * ([putBody]). The server answers with the new ETag and parts version only.
      */
     override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> {
         // The queued body is a persisted blob: a malformed one is refused here, never sent.
@@ -161,6 +172,8 @@ class HttpSyncApi(
             val j = JSONObject(String(body, Charsets.UTF_8))
             j.strictString("skeleton")
             j.bytes("sealed")
+            // 0 is a new object's, and only a new object's.
+            require(if (ifMatch == null) j.strictLong(EXPECT_PARTS) == 0L else j.strictLong(EXPECT_PARTS) > 0)
         }.getOrElse { return ApiResult.Failed(0, BAD_BODY) }
         val conditional = if (ifMatch != null) "If-Match" to ifMatch else "If-None-Match" to "*"
         return call("PUT", listOf("calendars", calendar, "objects", name), body = body, header = conditional) { resp ->
@@ -171,11 +184,17 @@ class HttpSyncApi(
     }
 
     /** A delete always names the version it removes; without one it is never sent. */
-    override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
-        if (ifMatch == null) return ApiResult.Failed(428, PRECONDITION_REQUIRED)
+    override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> {
+        if (ifMatch == null || partsVersion == null || partsVersion <= 0) return ApiResult.Failed(428, PRECONDITION_REQUIRED)
         // Only the documented 204 means the object is gone; any other success is not trusted.
-        return call("DELETE", listOf("calendars", calendar, "objects", name), header = "If-Match" to ifMatch, expect = 204) { }
+        return call(
+            "DELETE", listOf("calendars", calendar, "objects", name),
+            query = listOf(EXPECT_PARTS to partsVersion.toString()), header = "If-Match" to ifMatch, expect = 204,
+        ) { }
     }
+
+    /** Asks the server to take this phone's key for the session: the body carries its own proof. The same body may be sent again. */
+    fun registerWriter(body: ByteArray): ApiResult<Unit> = call("POST", ACCOUNT + "phone-writer", body = body, proven = false) { }
 
     /**
      * The server's own `code`. Its plain `401` has none, only `{"error": "…"}`: that is [REFUSED], so
@@ -195,6 +214,7 @@ class HttpSyncApi(
         body: ByteArray? = null,
         header: Pair<String, String>? = null,
         expect: Int? = null,
+        proven: Boolean = method != "GET",
         parse: (String) -> T,
     ): ApiResult<T> {
         if (!segments.all(::isName)) return ApiResult.Failed(0, BAD_NAME)
@@ -206,9 +226,14 @@ class HttpSyncApi(
         val request = try {
             Request.Builder().url(url).header("Authorization", "Bearer $bearer").apply {
                 header?.let { header(it.first, it.second) }
-                if (method != "GET") {
-                    val proof = proofs.proof(method, "/" + url.pathSegments.joinToString("/"))
-                        ?: return ApiResult.Failed(0, NO_DEVICE_PROOF)
+                if (proven) {
+                    val write = WriteRequest(
+                        method, "/" + url.pathSegments.joinToString("/"), url.encodedQuery,
+                        ifMatch = header?.takeIf { it.first == "If-Match" }?.second,
+                        ifNoneMatch = header?.takeIf { it.first == "If-None-Match" }?.second,
+                        body = body ?: ByteArray(0),
+                    )
+                    val proof = proofs.proof(write) ?: return ApiResult.Failed(0, NO_WRITER_PROOF)
                     header(PROOF_HEADER, proof)
                 }
                 method(method, body?.toRequestBody(JSON) ?: if (method == "PUT") ByteArray(0).toRequestBody(JSON) else null)
@@ -244,12 +269,13 @@ class HttpSyncApi(
     }
 
     companion object {
-        const val PROOF_HEADER = "X-Ky-Device-Proof"
+        const val PROOF_HEADER = "X-Ky-Phone-Writer-Proof"
         const val SIGNED_OUT = "signed_out"
         private const val KEYRING = "keyring"
         /** The server itself refused the session without saying why. */
         const val REFUSED = "refused"
-        const val NO_DEVICE_PROOF = "no_device_proof"
+        const val NO_WRITER_PROOF = "no_writer_proof"
+        private const val EXPECT_PARTS = "expect_parts_version"
         const val PRECONDITION_REQUIRED = "precondition_required"
         const val BAD_RESPONSE = "bad_response"
         const val BAD_BODY = "bad_body"
@@ -291,9 +317,13 @@ class HttpSyncApi(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
 
-        /** The PUT body for an object: what the outbox stores and [putObject] sends. */
-        fun putBody(skeleton: String, sealed: ByteArray): ByteArray =
-            JSONObject().put("skeleton", skeleton).put("sealed", Base64.getEncoder().encodeToString(sealed))
+        /** The PUT body for an object: what the outbox stores and [putObject] sends. [partsVersion] is the
+         * version it changes, 0 for a new object. */
+        /** The skeleton in a [putBody]. */
+        fun skeletonOf(body: ByteArray): String = JSONObject(String(body)).strictString("skeleton")
+
+        fun putBody(skeleton: String, sealed: ByteArray, partsVersion: Long): ByteArray =
+            JSONObject().put("skeleton", skeleton).put("sealed", Base64.getEncoder().encodeToString(sealed)).put(EXPECT_PARTS, partsVersion)
                 .toString().toByteArray(Charsets.UTF_8)
     }
 }

@@ -33,7 +33,7 @@ class SyncedOccurrencesTest {
     }
 
     private fun put(name: String, skeleton: String, verified: Boolean = true, component: String = "VEVENT") {
-        val o = ServerObject("cal_w", name, "e-$name", 1, skeleton, byteArrayOf(1), "u-$name", component)
+        val o = ServerObject("cal_w", name, "e-$name", 1, skeleton, byteArrayOf(1), "u-$name", component, late = emptyList())
         store.putServed(o)
         if (verified) store.markVerified("cal_w", name, o.etag)
     }

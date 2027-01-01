@@ -2,6 +2,9 @@ package org.kysecurity.calendar.core.open
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import org.kysecurity.calendar.core.edit.Edit
+import org.kysecurity.calendar.core.edit.editLock
 import org.kysecurity.calendar.core.session.EndedException
 import org.kysecurity.calendar.core.session.Generation
 import org.kysecurity.calendar.core.session.SignedIn
@@ -9,7 +12,10 @@ import org.kysecurity.calendar.core.sync.ChainKind
 import org.kysecurity.calendar.core.sync.LocalStore
 import org.kysecurity.calendar.core.sync.ServerCalendar
 import org.kysecurity.calendar.core.sync.ServerObject
+import org.kysecurity.calendar.core.view.EditLock
+import org.kysecurity.calendar.core.view.EditScope
 import org.kysecurity.calendar.core.view.EventView
+import org.kysecurity.calendar.core.view.StoredEntry
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.ZoneId
@@ -57,6 +63,19 @@ class CalendarOpener(
         class Open internal constructor(val safetyNumber: String, val calendars: List<ShownCalendar>, private val handles: Handles) : State {
             /** Opens a stored event; null when it doesn't open. Never written anywhere. */
             fun read(obj: ServerObject, zone: ZoneId): EventView? = handles.read(obj, zone)
+
+            /** Why nothing can be written in [calendar] with these keys; null when it can. */
+            fun lock(calendar: String): EditLock? = handles.lock(calendar)
+
+            /** An entry as the editor needs it; null when it doesn't open. For memory only. */
+            fun entry(obj: ServerObject, zone: ZoneId): StoredEntry? = handles.entry(obj, zone)
+
+            /**
+             * [edit] done to [current], or a new [component] called [name], sealed under the calendar's newest key.
+             * Null when nothing of the entry is left. Throws when it can't.
+             */
+            fun seal(edit: Edit, calendar: String, component: String, name: String, current: ServerObject?, zone: ZoneId, nowMs: Long): SealedParts? =
+                handles.seal(edit, calendar, component, name, current, zone, nowMs)
 
             /** The same keys as [other], never closed between: what was read from it may stay in sight. */
             fun continues(other: Open): Boolean = handles === other.handles
@@ -226,6 +245,12 @@ class CalendarOpener(
         return sha.digest()
     }
 
+    companion object {
+        /** What ends an entry's name after its UID. The web names its entries the same way. */
+        const val NAME_END = ".ics"
+        private const val TASK = "VTODO"
+    }
+
     internal class Calendar(val served: ServerCalendar, val handle: OpenCalendar?, val name: String?, val refusal: Refusal?)
 
     /** One opening of the account. What it read goes with it. */
@@ -252,13 +277,52 @@ class CalendarOpener(
             if (closed) return null
             val calendar = byId[obj.calendar]
             val handle = calendar?.handle ?: return null
-            val served = Served.item(obj, calendar.served.subscribed, zone)
+            val served = Served.item(obj, obj.late ?: return null, calendar.served.subscribed, zone)
             val row = Row(obj.calendar, ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(served)))
             read[row]?.let { return it.orElse(null) }
             val view = runCatching { EventView.parse(String(handle.openObject(served))) }.getOrNull()
             if (closed) return null
             read[row] = Optional.ofNullable(view)
             return view
+        }
+
+        fun lock(calendar: String): EditLock? {
+            val there = byId[calendar]
+            if (there == null || closed) return EditLock.GONE
+            return there.served.editLock() ?: when (there.handle?.writeRefusal()) {
+                "" -> null
+                null -> if (there.refusal == Refusal.SHARED) EditLock.SHARED else EditLock.UNREADABLE
+                "shared" -> EditLock.SHARED
+                "read-only" -> EditLock.SUBSCRIBED
+                "due" -> EditLock.KEY_DUE
+                else -> EditLock.UNREADABLE
+            }
+        }
+
+        fun entry(obj: ServerObject, zone: ZoneId): StoredEntry? {
+            val calendar = byId[obj.calendar]?.takeUnless { closed } ?: return null
+            val served = Served.item(obj, obj.late ?: return null, calendar.served.subscribed, zone)
+            return runCatching { StoredEntry.parse(obj.component, String(calendar.handle!!.openObject(served))) }.getOrNull()
+        }
+
+        fun seal(edit: Edit, calendar: String, component: String, name: String, current: ServerObject?, zone: ZoneId, nowMs: Long): SealedParts? {
+            val into = byId[calendar]?.takeUnless { closed } ?: throw CoreRefused(Refusal.FAILED)
+            val handle = into.handle ?: throw CoreRefused(into.refusal ?: Refusal.FAILED)
+            if (current == null) {
+                require(edit is Edit.Write && name.endsWith(NAME_END)) { "only a new entry has nothing before it" }
+                return handle.sealNew(component, name.removeSuffix(NAME_END), edit.fields.toByteArray(), nowMs)
+            }
+            // Late parts not checked are never "nothing late".
+            val served = Served.item(current, current.late ?: throw CoreRefused(Refusal.FAILED), into.served.subscribed, zone)
+            return when (edit) {
+                Edit.Delete -> null
+                is Edit.DropOccurrence -> handle.sealWithout(served, edit.recurrenceId, nowMs)
+                is Edit.Write -> {
+                    val change = if (current.component == TASK) edit.fields else JSONObject().put("fields", JSONObject(edit.fields))
+                        .put("scope", (edit.scope ?: EditScope.ALL).wire).put("recurrence_id", edit.recurrenceId).toString()
+                    handle.sealEdit(current.component, served, change.toByteArray(), zone.id, nowMs)
+                }
+            }
         }
 
         fun close() {

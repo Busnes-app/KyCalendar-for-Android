@@ -17,6 +17,8 @@ class HostedSession(
     val orgId: String,
     /** The account at the issuer, as the keyring handoff names it. */
     val subject: String,
+    /** Names this session in what the phone signs. Null when the server gave none: this sign-in only reads. */
+    val proofBinding: String? = null,
 ) {
     fun sameAccount(other: HostedSession): Boolean =
         origin == other.origin && orgId == other.orgId && userId == other.userId && subject == other.subject
@@ -90,7 +92,7 @@ class SavedSession(
         .put("org_id", session.orgId).put("subject", session.subject)
         .put("confirmed_wall_ms", confirmed.wallMs).put("confirmed_elapsed_ms", confirmed.elapsedMs).put("confirmed_boot", confirmed.boot)
         .put("expired", expired).put("refused", refused).put("suspended", suspended)
-        .put("expired_wall_ms", expiredWallMs)
+        .put("expired_wall_ms", expiredWallMs).put("proof_binding", session.proofBinding)
         .toString().toByteArray(Charsets.UTF_8)
 
     override fun toString() = "SavedSession(redacted)"
@@ -110,6 +112,7 @@ class SavedSession(
                 HostedSession(
                     j.strictString("origin"), j.strictString("token"), j.strictString("user_id"),
                     j.strictString("org_id"), j.strictString("subject"),
+                    proofBinding = if (j.has("proof_binding")) j.strictString("proof_binding") else null, // missing in older files
                 ),
                 confirmed, j.strictBoolean("expired"), j.strictBoolean("refused"),
                 suspended = j.opt("suspended") == true, // missing in older files; it only picks a text

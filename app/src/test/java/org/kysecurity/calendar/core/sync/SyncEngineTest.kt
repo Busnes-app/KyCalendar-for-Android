@@ -5,6 +5,15 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.lang.reflect.Proxy
+
+/** A check that found every part under the newest key. */
+val nothingLate = LateParts { _, _, _, _ -> emptyList() }
+
+/** The core's rule for parts of one byte each, with the key's version in its upper half: late is what is new under a replaced key. */
+val lateBytes = LateParts { sealed, before, late, newest ->
+    sealed.indices.filter { i -> before.indexOf(sealed[i]).let { was -> if (was >= 0) was in late else sealed[i] / 16 < newest } }
+}
 
 /** An in-memory [LocalStore]: the contract the Room store implements. */
 class MemoryStore : LocalStore {
@@ -39,6 +48,13 @@ class MemoryStore : LocalStore {
     override fun setSyncToken(calendar: String, token: String) {
         tokens[calendar] = token
     }
+    val newestKeys = mutableMapOf<String, Long>()
+    override fun newestKey(calendar: String) = newestKeys[calendar] ?: 0
+    override fun readToEnd(calendar: String, token: String, newest: Long) {
+        tokens[calendar] = token
+        if (restoring.remove(calendar)) rows.entries.removeAll { it.key.first == calendar && it.value.stale }
+        newestKeys[calendar] = maxOf(newestKey(calendar), newest)
+    }
     val restoring = mutableSetOf<String>()
     override fun startOver(calendar: String, token: String) {
         tokens[calendar] = token
@@ -56,6 +72,10 @@ class MemoryStore : LocalStore {
     override fun delete(calendar: String, name: String) {
         rows.remove(calendar to name)
     }
+    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?) {
+        if (rows[calendar to name]?.obj?.etag != was) return
+        if (now == null) delete(calendar, name) else putServed(now)
+    }
     /** Names whose row doesn't open; writing or deleting the row mends it. */
     val broken = mutableSetOf<Pair<String, String>>()
     /** The calendars whose rows were looked through since the app started. */
@@ -66,10 +86,6 @@ class MemoryStore : LocalStore {
     override fun markUnlisted(calendar: String, names: Set<String>) {
         for ((k, row) in rows.toMap()) if (k.first == calendar && k.second !in names) rows[k] = row.copy(stale = true)
         restoring += calendar
-    }
-    override fun restored(calendar: String) {
-        rows.entries.removeAll { it.key.first == calendar && it.value.stale }
-        restoring -= calendar
     }
     override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf {
         (calendar to name !in broken).also { opens -> if (!opens) restoring += calendar }
@@ -105,6 +121,7 @@ class FakeApi : SyncApi {
     val pages = ArrayDeque<ApiResult<ChangesPage>>()
     val objects = mutableMapOf<String, ServerObject>()
     val writes = mutableListOf<String>()
+    val deletedParts = mutableListOf<Long?>()
     var writeAnswer: (OutboxOp.Kind, String, String?) -> ApiResult.Failed? = { _, _, _ -> null }
     private var etag = 100
     var calendarList: ApiResult<List<ServerCalendar>> = ApiResult.Ok(listOf(calendar("cal")))
@@ -157,8 +174,9 @@ class FakeApi : SyncApi {
         objects[name] = o
         return ApiResult.Ok(Written(o.etag, o.partsVersion))
     }
-    override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> {
+    override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> {
         writes += "DELETE $name if=$ifMatch"
+        deletedParts += partsVersion
         writeAnswer(OutboxOp.Kind.DELETE, name, ifMatch)?.let { return it }
         objects.remove(name)
         return ApiResult.Ok(Unit)
@@ -177,7 +195,7 @@ class SyncEngineTest {
     private val api = FakeApi()
     private var unlocked = true
     private var bad = setOf<String>()
-    private val engine = SyncEngine(api, store, { verdict(it.name !in bad) }, { local, server -> "${String(local.body!!)}+on-${server.etag}".toByteArray() }, { unlocked })
+    private val engine = SyncEngine(api, store, { verdict(it.name !in bad) }, { local, server -> "${String(local.body!!)}+on-${server.etag}".toByteArray() }, { unlocked }, nothingLate)
 
     @Test
     fun lockedSyncOnlyReads() {
@@ -296,7 +314,7 @@ class SyncEngineTest {
         val cut = object : SyncApi by api {
             override fun getObject(calendar: String, name: String) = if (left-- > 0) api.getObject(calendar, name) else ApiResult.Unreachable
         }
-        val e = SyncEngine(cut, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
+        val e = SyncEngine(cut, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, nothingLate)
         for (pass in 1..3) {
             left = 1
             assertEquals(pass == 3, e.pull("cal"), "pass $pass")
@@ -408,7 +426,7 @@ class SyncEngineTest {
             override fun names(calendar: String, after: String?) =
                 if (names) ApiResult.Ok(NamesPage(List(100) { "x${next()}" }, true)) else api.names(calendar, after)
         }
-        fun pull(e: Endless) = SyncEngine(e, store, { Verdict.Good }, { _, _ -> null }, { unlocked }).pull("cal")
+        fun pull(e: Endless) = SyncEngine(e, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, nothingLate).pull("cal")
         val walk = Endless()
         assertFalse(pull(walk))
         assertEquals(SyncEngine.MAX_PAGES, walk.asked)
@@ -451,7 +469,7 @@ class SyncEngineTest {
     @Test
     fun aRowWhoseKeyVersionIsMissingWaitsAndIsCheckedAgain() {
         var answer = Verdict.KeyMissing
-        val e = SyncEngine(api, store, { answer }, { _, _ -> null }, { unlocked })
+        val e = SyncEngine(api, store, { answer }, { _, _ -> null }, { unlocked }, nothingLate)
         store.putServed(api.obj("a"))
         assertEquals(0, e.verifyPending(setOf("cal")))
         assertFalse(store.get("cal", "a")!!.verified)
@@ -464,7 +482,7 @@ class SyncEngineTest {
     @Test
     fun aConflictCopyWhoseKeyVersionIsMissingKeepsTheEditWaiting() {
         var answer = Verdict.KeyMissing
-        val e = SyncEngine(api, store, { answer }, { _, _ -> "merged".toByteArray() }, { unlocked })
+        val e = SyncEngine(api, store, { answer }, { _, _ -> "merged".toByteArray() }, { unlocked }, nothingLate)
         api.objects["a"] = api.obj("a", "new-key")
         e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
         api.writeAnswer = { _, _, ifMatch -> if (ifMatch == "old") ApiResult.Failed(412) else null }
@@ -518,7 +536,7 @@ class SyncEngineTest {
     @Test
     fun aConflictCopyThatFailsVerificationIsNeverMergedOrWrittenAgainst() {
         var merged = 0
-        val e = SyncEngine(api, store, { verdict(it.name !in bad) }, { _, _ -> merged++; "merged".toByteArray() }, { unlocked })
+        val e = SyncEngine(api, store, { verdict(it.name !in bad) }, { _, _ -> merged++; "merged".toByteArray() }, { unlocked }, nothingLate)
         api.objects["a"] = api.obj("a", "forged-etag")
         bad = setOf("a")
         e.edit("cal", "a", OutboxOp.Kind.PUT, "old", "mine".toByteArray())
@@ -542,7 +560,7 @@ class SyncEngineTest {
 
     @Test
     fun aConflictCopySealedWithANewKeyIsCheckedAgainOnceTheKeyIsRead() {
-        val e = SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> "merged".toByteArray() }, { unlocked })
+        val e = SyncEngine(api, store, { verdict(store.chain(ChainKind.CALENDAR, "cal").size == 2) }, { _, _ -> "merged".toByteArray() }, { unlocked }, nothingLate)
         api.chains[ChainKind.CALENDAR to "cal"] = records(1L..1L)
         e.pullKeys(listOf("cal"))
         api.chains[ChainKind.CALENDAR to "cal"] = records(1L..2L)
@@ -558,11 +576,143 @@ class SyncEngineTest {
     }
 
     @Test
+    fun whatIsServedIsComparedWithTheLastReadingAndTheNewestKeyKnownThen() {
+        val asked = mutableListOf<List<Any>>()
+        var answer: List<Int>? = listOf(2)
+        val e = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, { sealed, before, late, newest ->
+            asked += listOf(sealed.toList(), before.toList(), late, newest)
+            answer
+        })
+        fun served(etag: String, vararg sealed: Byte) {
+            api.objects["a"] = api.obj("a", etag).copy(sealed = sealed)
+            api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t-$etag", false))
+        }
+        fun key(version: Long, former: Boolean = false) = CalendarWrap("cal", version, byteArrayOf(1), byteArrayOf(2), former)
+        store.putWraps(listOf(key(1), key(2), key(3, former = true)))
+        store.setSyncToken("cal", "t0")
+        served("e1", 1)
+        assertTrue(e.pull("cal"))
+        assertEquals(listOf<Any>(listOf<Byte>(1), listOf<Byte>(), listOf<Int>(), 0L), asked.single())
+        assertEquals(listOf(2), store.get("cal", "a")!!.obj.late)
+        assertEquals(2L, store.newestKey("cal"))
+
+        // A check that fails is kept as that, and the next one has nothing to compare with.
+        answer = null
+        served("e2", 1, 2)
+        assertTrue(e.pull("cal"))
+        assertEquals(listOf<Any>(listOf<Byte>(1, 2), listOf<Byte>(1), listOf(2), 2L), asked.last())
+        assertNull(store.get("cal", "a")!!.obj.late)
+        served("e3", 3)
+        e.pull("cal")
+        assertEquals(listOf<Any>(listOf<Byte>(3), listOf<Byte>(), listOf<Int>(), 2L), asked.last())
+
+        // A key counts only from a reading that got to its end.
+        store.putWraps(listOf(key(4)))
+        api.pages += ApiResult.Unreachable
+        assertFalse(e.pull("cal"))
+        assertEquals(2L, store.newestKey("cal"))
+        assertTrue(e.pull("cal"))
+        assertEquals(4L, store.newestKey("cal"))
+    }
+
+    @Test
+    fun aKeyLearnedAfterAReadingLeavesWhatWasThereEditable() {
+        val e = SyncEngine(api, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, lateBytes)
+        fun key(version: Long) = CalendarWrap("cal", version, byteArrayOf(1), byteArrayOf(2), former = false)
+        fun pull(vararg names: String) {
+            api.pages += ApiResult.Ok(ChangesPage(names.map { Change(1, it, false) }, "t", false))
+            assertTrue(e.pull("cal"))
+        }
+        fun late(name: String) = store.get("cal", name)!!.obj.late
+        store.setSyncToken("cal", "t0")
+        store.putWraps(listOf(key(1)))
+        api.objects["a"] = api.obj("a", "a1").copy(sealed = byteArrayOf(0x11))
+        pull("a")
+
+        // The key is replaced. An entry made just before that comes with the first reading that knows of it.
+        store.putWraps(listOf(key(1), key(2)))
+        api.objects["b"] = api.obj("b", "b1").copy(sealed = byteArrayOf(0x11))
+        pull("b")
+        pull()
+        assertEquals(2L, store.newestKey("cal"))
+        assertEquals(listOf(emptyList<Int>(), emptyList()), listOf(late("a"), late("b")))
+
+        // Only what is new from then on is late under the key before.
+        api.objects["a"] = api.obj("a", "a2").copy(sealed = byteArrayOf(0x11, 0x12, 0x23))
+        pull("a")
+        assertEquals(listOf(1), late("a"))
+    }
+
+    /** A feed by token, as the server keeps it: asked again from the same token, it answers the same. */
+    private class Feed(val api: FakeApi, val pages: MutableMap<String?, ChangesPage>) : SyncApi by api {
+        override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> =
+            ApiResult.Ok(pages[syncToken] ?: ChangesPage(emptyList(), syncToken!!, false))
+    }
+
+    /** [store] in an app that stops just before its call number [last] to it. */
+    private fun stopping(store: LocalStore, last: Int): LocalStore {
+        var calls = 0
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(LocalStore::class.java)) { _, method, args ->
+            check(calls++ < last) { "stopped" }
+            method.invoke(store, *args.orEmpty())
+        } as LocalStore
+    }
+
+    private fun change(vararg names: String) = names.map { Change(1, it, false) }
+
+    /**
+     * The key was replaced before this reading, which may stop anywhere. If its last token was kept, so was the key,
+     * and what is added next under the key before is late. If not, the next pull reads the same again.
+     */
+    private fun stopEverywhere(first: Boolean, pages: Map<String?, ChangesPage>) {
+        fun key(version: Long) = CalendarWrap("cal", version, byteArrayOf(1), byteArrayOf(2), former = false)
+        var stops = 0
+        while (true) {
+            val at = "stopped before call $stops"
+            val store = MemoryStore()
+            val feed = Feed(FakeApi(), pages.toMutableMap())
+            fun pull(on: LocalStore) = SyncEngine(feed, on, { Verdict.Good }, { _, _ -> null }, { true }, lateBytes).pull("cal")
+            fun late() = listOf("a", "b").map { store.get("cal", it)!!.obj.late }
+            for (n in listOf("a", "b")) feed.api.objects[n] = feed.api.obj(n).copy(sealed = byteArrayOf(0x11))
+            if (!first) store.readToEnd("cal", "t0", 1)
+            store.putWraps(listOf(key(1), key(2)))
+
+            val stopped = runCatching { assertTrue(pull(stopping(store, stops))) }.exceptionOrNull()
+            if (stopped != null) assertEquals("stopped", stopped.message)
+            val ended = store.syncToken("cal") == "end"
+            assertEquals(ended, store.newestKey("cal") == 2L, "$at: the token and the key aren't of one reading")
+            if (ended) assertFalse(store.restoring("cal"), at) else assertTrue(pull(store), at)
+            assertEquals(listOf(emptyList<Int>(), emptyList()), late(), at)
+            assertEquals(listOf<Any?>("end", 2L, false), listOf(store.syncToken("cal"), store.newestKey("cal"), store.restoring("cal")), at)
+
+            feed.api.objects["a"] = feed.api.obj("a", "a2").copy(sealed = byteArrayOf(0x11, 0x12, 0x23))
+            feed.pages["end"] = ChangesPage(change("a"), "later", false)
+            assertTrue(pull(store), at)
+            assertEquals(listOf(listOf(1), emptyList()), late(), at)
+            if (stopped == null) break
+            stops++
+        }
+        assertTrue(stops > 5, "only $stops places to stop")
+    }
+
+    @Test
+    fun aReadingThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = false, mapOf("t0" to ChangesPage(change("a", "b"), "end", false)))
+
+    @Test
+    fun aReadingOfSeveralPagesThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = false, mapOf("t0" to ChangesPage(change("a"), "t1", true), "t1" to ChangesPage(change("b"), "end", false)))
+
+    @Test
+    fun theFirstReadingAfterASignInThatStopsAnywhereNeverKeepsItsLastTokenWithoutTheNewestKey() =
+        stopEverywhere(first = true, mapOf(null to ChangesPage(emptyList(), "t0", false), "t0" to ChangesPage(change("b"), "end", false)))
+
+    @Test
     fun aWrittenObjectIsStoredAsTheServerServesIt() {
         engine.edit("cal", "a", OutboxOp.Kind.PUT, null, "x".toByteArray())
         assertEquals(SyncEngine.PushOutcome.Done, engine.push())
         val stored = store.get("cal", "a")!!
-        assertEquals(api.objects["a"], stored.obj)
+        assertEquals(api.objects["a"]!!.copy(late = emptyList()), stored.obj)
         assertFalse(stored.verified, "a row was trusted because this device wrote it")
     }
 
@@ -605,6 +755,17 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aQueuedDeleteNamesThePartsOfTheVersionItWasMadeFor() {
+        store.putServed(api.obj("a").copy(partsVersion = 7))
+        engine.edit("cal", "a", OutboxOp.Kind.DELETE, "e-a", null)
+        // A row that is newer than the deletion says nothing about the version it was made for.
+        store.putServed(api.obj("b", "newer").copy(partsVersion = 9))
+        engine.edit("cal", "b", OutboxOp.Kind.DELETE, "e-b", null)
+        engine.push()
+        assertEquals(listOf(7L, null), api.deletedParts)
+    }
+
+    @Test
     fun aDeleteOfSomethingAlreadyGoneIsDone() {
         engine.edit("cal", "gone", OutboxOp.Kind.DELETE, "e", null)
         api.writeAnswer = { kind, _, _ -> if (kind == OutboxOp.Kind.DELETE) ApiResult.Failed(404) else null }
@@ -621,7 +782,7 @@ class SyncEngineTest {
             override fun getObject(calendar: String, name: String): ApiResult<ServerObject> =
                 if (name == "missing-on-500") ApiResult.Failed(503) else api.getObject(calendar, name)
         }
-        val e = SyncEngine(failing, store, { Verdict.Good }, { _, _ -> null }, { unlocked })
+        val e = SyncEngine(failing, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, nothingLate)
         assertFalse(e.pull("cal"))
         assertEquals("t0", store.syncToken("cal"), "the token moved past a change that wasn't applied")
     }
@@ -647,7 +808,7 @@ class SyncEngineTest {
         val cut = object : SyncApi by api {
             override fun getObject(calendar: String, name: String) = if (name == "b") ApiResult.Unreachable else api.getObject(calendar, name)
         }
-        assertFalse(SyncEngine(cut, store, { Verdict.Good }, { _, _ -> null }, { unlocked }).pull("cal"))
+        assertFalse(SyncEngine(cut, store, { Verdict.Good }, { _, _ -> null }, { unlocked }, nothingLate).pull("cal"))
         assertTrue(store.restoring("cal") && api.pulled.isEmpty(), "the feed was read without the list's objects")
         api.fetched.clear()
         assertTrue(engine.pull("cal"))

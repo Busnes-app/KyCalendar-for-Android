@@ -15,61 +15,68 @@ import org.kysecurity.calendar.core.sync.calendar
 import org.kysecurity.calendar.core.view.EditLock
 import org.kysecurity.calendar.core.view.EditScope
 
-class EditSessionTest {
-    /** A server with one calendar that keeps entries by their versions, and can lose what is on its way. */
-    private class Server : SyncApi by FakeApi() {
-        val entries = mutableMapOf<String, ServerObject>()
-        val feed = mutableListOf<Change>()
-        val sent = mutableListOf<String>()
-        var refuse: ApiResult.Failed? = null
-        var losesRequest = false
-        var losesAnswer = false
-        var offline = false
-        var dropsAtWrite = false
-        var calendarGone = false
-        private var version = 1
+/** A server with one calendar that keeps entries by their versions, and can lose what is on its way. */
+internal class EntryServer : SyncApi by FakeApi() {
+    val entries = mutableMapOf<String, ServerObject>()
+    val feed = mutableListOf<Change>()
+    val sent = mutableListOf<String>()
+    var refuse: ApiResult.Failed? = null
+    var losesRequest = false
+    var losesAnswer = false
+    var offline = false
+    var dropsAtWrite = false
+    var calendarGone = false
 
-        fun put(name: String, sealed: String): ServerObject {
-            val o = ServerObject("cal", name, "${version++}".padStart(64, '0'), 1, "", sealed.toByteArray(), "u", "VEVENT")
-            entries[name] = o
-            feed += Change(feed.size + 1L, name, false)
-            return o
-        }
+    /** Runs once a write worked, before its answer arrives. */
+    var answered: () -> Unit = {}
+    private var version = 1
 
-        fun remove(name: String) {
-            entries.remove(name)
-            feed += Change(feed.size + 1L, name, true)
-        }
+    /** What a request's body holds as the entry. */
+    var sealedIn: (String) -> String = { it }
 
-        private fun <T : Any> write(name: String, ifMatch: String?, what: String, act: () -> T): ApiResult<T> {
-            sent += what
-            if (dropsAtWrite) offline = true
-            if (losesRequest) return ApiResult.Unreachable
-            refuse?.let { return it }
-            if (calendarGone) return ApiResult.Failed(404, "not_found")
-            if (entries[name]?.etag != ifMatch) return ApiResult.Failed(412, "conflict")
-            val done = act()
-            return if (losesAnswer) ApiResult.Unreachable else ApiResult.Ok(done)
-        }
-
-        override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> =
-            write(name, ifMatch, "PUT $name ${String(body)}") { put(name, String(body)).let { Written(it.etag, 1) } }
-
-        override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
-
-        override fun getObject(calendar: String, name: String): ApiResult<ServerObject> = when {
-            offline -> ApiResult.Unreachable
-            else -> entries[name]?.takeUnless { calendarGone }?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404, "not_found")
-        }
-
-        override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> = when {
-            offline -> ApiResult.Unreachable
-            calendarGone -> ApiResult.Failed(404, "not_found")
-            else -> ApiResult.Ok(ChangesPage(feed.drop(syncToken!!.toInt()), "${feed.size}", false))
-        }
+    fun put(name: String, sealed: String): ServerObject {
+        val o = ServerObject("cal", name, "${version++}".padStart(64, '0'), 1, "", sealed.toByteArray(), "u", "VEVENT")
+        entries[name] = o
+        feed += Change(feed.size + 1L, name, false)
+        return o
     }
 
-    private val server = Server()
+    fun remove(name: String) {
+        entries.remove(name)
+        feed += Change(feed.size + 1L, name, true)
+    }
+
+    private fun <T : Any> write(name: String, ifMatch: String?, what: String, act: () -> T): ApiResult<T> {
+        sent += what
+        if (dropsAtWrite) offline = true
+        if (losesRequest) return ApiResult.Unreachable
+        refuse?.let { return it }
+        if (calendarGone) return ApiResult.Failed(404, "not_found")
+        if (entries[name]?.etag != ifMatch) return ApiResult.Failed(412, "conflict")
+        val done = act()
+        answered()
+        return if (losesAnswer) ApiResult.Unreachable else ApiResult.Ok(done)
+    }
+
+    override fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written> =
+        write(name, ifMatch, "PUT $name ${String(body)}") { put(name, sealedIn(String(body))).let { Written(it.etag, 1) } }
+
+    override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> = write(name, ifMatch, "DELETE $name") { remove(name) }
+
+    override fun getObject(calendar: String, name: String): ApiResult<ServerObject> = when {
+        offline -> ApiResult.Unreachable
+        else -> entries[name]?.takeUnless { calendarGone }?.let { ApiResult.Ok(it) } ?: ApiResult.Failed(404, "not_found")
+    }
+
+    override fun changes(calendar: String, syncToken: String?): ApiResult<ChangesPage> = when {
+        offline -> ApiResult.Unreachable
+        calendarGone -> ApiResult.Failed(404, "not_found")
+        else -> ApiResult.Ok(ChangesPage(feed.drop(syncToken!!.toInt()), "${feed.size}", false))
+    }
+}
+
+class EditSessionTest {
+    private val server = EntryServer()
     private var sealed = 0
     private val sealedOver = mutableListOf<String?>()
     private var names = 0
@@ -232,7 +239,12 @@ class EditSessionTest {
             ApiResult.Failed(422, "invalid_skeleton") to Problem.REFUSED,
             ApiResult.Failed(413, "too_large") to Problem.TOO_BIG,
             ApiResult.Failed(429, "rate_limited") to Problem.TOO_MANY,
-            ApiResult.Failed(0, "no_device_proof") to Problem.NOT_SEALED,
+            ApiResult.Failed(403, "phone_writer_scope") to Problem.READ_ONLY,
+            ApiResult.Failed(403, "phone_writer_inactive") to Problem.SESSION,
+            ApiResult.Failed(403, "phone_writer_late") to Problem.SESSION,
+            ApiResult.Failed(409, "phone_writer_taken") to Problem.SESSION,
+            ApiResult.Failed(401, "bad_writer_proof") to Problem.SESSION,
+            ApiResult.Failed(0, "no_writer_proof") to Problem.NOT_SEALED,
         )
         for ((no, problem) in reasons) {
             val s = session()
@@ -263,5 +275,53 @@ class EditSessionTest {
         assertEquals(EditLock.SHARED, calendar("c", role = "editor").editLock())
         assertEquals(EditLock.SHARED, calendar("c", kind = "group").editLock())
         assertEquals(EditLock.SUBSCRIBED, calendar("c").copy(subscribed = true).editLock())
+    }
+
+    @Test fun `what can't be kept isn't sent`() {
+        val s = session()
+        var kept: EditSession.Kept? = null
+        s.keep = { kept = s.kept(); false }
+        s.save(text)
+        assertEquals(Step.Editing(Problem.NOT_KEPT), s.step.value)
+        assertEquals(emptyList<String>(), server.sent)
+        // It was asked with what was about to be sent.
+        assertEquals("new1.ics" to "text#1", kept!!.name to String(kept.sent!!.attempt.sealed!!))
+        assertNull(s.kept().sent)
+        s.keep = { true }
+        s.save(text)
+        assertEquals(Step.Saved, s.step.value)
+        assertEquals(listOf("PUT new1.ics text#2"), server.sent)
+    }
+
+    /** As after the app was ended during a save. */
+    private fun goneOn(from: EditSession.Kept) = EditSession(server, sealer, "cal", from.base, { "${server.feed.size}" }, { "new${++names}.ics" }, from.name)
+        .also { from.sent!!.let { s -> it.resume(s.edit, s.attempt) } }
+
+    @Test fun `a try from before the app ended is looked up, not sent again`() {
+        for (arrived in listOf(true, false)) {
+            server.sent.clear()
+            val s = session()
+            var kept: EditSession.Kept? = null
+            s.keep = { kept = s.kept(); true }
+            server.losesAnswer = arrived
+            server.losesRequest = !arrived
+            s.save(text)
+            server.losesAnswer = false
+            server.losesRequest = false
+            val next = goneOn(kept!!)
+            assertEquals(Step.Unknown, next.step.value)
+            assertEquals(1, server.sent.size)
+            next.check()
+            assertEquals(1, server.sent.size)
+            if (arrived) {
+                assertEquals(Step.Saved, next.step.value)
+            } else {
+                assertEquals(Step.Editing(Problem.NOT_SAVED), next.step.value)
+                next.save(text)
+                assertEquals(Step.Saved, next.step.value)
+                assertEquals("the same bytes under the same name", server.sent[0], server.sent[1])
+            }
+        }
+        assertEquals(2, server.entries.size)
     }
 }

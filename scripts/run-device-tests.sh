@@ -7,6 +7,8 @@ classes="
   org.kysecurity.calendar.keyring.SignInBrowserTest
   org.kysecurity.calendar.remind.ReminderDeviceTest
   org.kysecurity.calendar.storage.AccountStoresTest
+  org.kysecurity.calendar.storage.CalendarDatabaseUpgradeTest
+  org.kysecurity.calendar.storage.KeystoreSigningKeysTest
   org.kysecurity.calendar.storage.RoomLocalStoreTest
   org.kysecurity.calendar.ui.EventEditorScreenTest
   org.kysecurity.calendar.ui.HostedCalendarTest

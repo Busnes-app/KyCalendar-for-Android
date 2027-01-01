@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.kysecurity.calendar.core.open.AccountChanged
+import org.kysecurity.calendar.core.open.UnreadableRecord
 import org.kysecurity.calendar.core.remind.ReminderChoices
 import org.kysecurity.calendar.core.session.HostedSession
 import org.kysecurity.calendar.core.session.LocalData
@@ -94,6 +95,39 @@ class AccountStoresTest {
         assertNull(stores.reminders("bb").read())
         assertEquals(emptyList<String>(), aliases("reminders"))
         assertFalse(stores.any())
+    }
+
+    @Test
+    fun theSigningKeyAndTheTextGoAtASignOutAndAtAConfirmedRemoval() {
+        for (keepFloor in listOf(false, true)) {
+            for (id in listOf("aa", "bb")) {
+                stores.writer(id).run { keep(make(), "sign-in $id") }
+                stores.draft(id).write("text $id".toByteArray())
+                stores.draftOver(id).set("over")
+            }
+            // A sign-in cut short, with a key that no file names.
+            stores.writer("aa").make()
+            assertEquals(2, aliases("calendar_writer.aa").size)
+            assertTrue("they count as something left", stores.any())
+            stores.delete("aa", keepFloor)
+            assertEquals(emptyList<String>(), aliases("calendar_writer.aa") + aliases("calendar_draft.aa"))
+            assertEquals(emptyList<String>(), context.noBackupFilesDir.list()!!.filter { "aa" in it })
+            assertTrue(stores.writer("bb").has("sign-in bb"))
+            assertEquals("text bb", String(stores.draft("bb").read()!!))
+            assertEquals("over", stores.draftOver("bb").read())
+        }
+        stores.deleteAll()
+        assertEquals(emptyList<String>(), aliases("calendar_writer") + aliases("calendar_draft"))
+        assertFalse(stores.any())
+    }
+
+    @Test
+    fun oneAccountsTextDoesNotOpenAsAnothers() {
+        stores.draft("aa").write("text aa".toByteArray())
+        fun file(id: String) = File(context.noBackupFilesDir, "calendar_draft.$id.bin")
+        file("aa").copyTo(file("bb"))
+        assertThrows(UnreadableRecord::class.java) { stores.draft("bb").read() }
+        assertEquals("text aa", String(stores.draft("aa").read()!!))
     }
 
     @Test

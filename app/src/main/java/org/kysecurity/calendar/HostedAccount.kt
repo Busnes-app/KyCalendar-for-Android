@@ -6,6 +6,12 @@ import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.kysecurity.calendar.core.edit.DraftKeeper
+import org.kysecurity.calendar.core.open.WriterProofs
 import org.kysecurity.calendar.core.keyring.AllowedBrowser
 import org.kysecurity.calendar.core.keyring.KeyringOriginPolicy
 import org.kysecurity.calendar.core.keyring.NativeSignIn
@@ -25,8 +31,10 @@ import org.kysecurity.calendar.core.session.SignOut
 import org.kysecurity.calendar.core.sync.GenerationStore
 import org.kysecurity.calendar.core.sync.HttpSyncApi
 import org.kysecurity.calendar.core.sync.OpenSync
+import org.kysecurity.calendar.core.sync.ProofSource
 import org.kysecurity.calendar.core.sync.SyncEngine
 import org.kysecurity.calendar.core.sync.SyncRunner
+import org.kysecurity.calendar.core.sync.TokenSource
 import org.kysecurity.calendar.core.sync.Verdict
 import org.kysecurity.calendar.keyring.AndroidAppLinkPreflight
 import org.kysecurity.calendar.core.view.CalendarRef
@@ -82,13 +90,18 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
                 opener.close()
                 // Another account may be signed in by now: these are then its reminders.
                 if (keeper.current()?.storeId.let { it == null || it == storeId }) reminders.clear()
+                if (keeper.current()?.storeId.let { it == null || it == storeId }) editing.forget()
                 openSync.whileClosed { stores.delete(storeId, keepFloor) }
             }
-            override fun dropKeys(storeId: String?) = stores.dropCalendarKeys(storeId)
+            override fun dropKeys(storeId: String?) {
+                editing.forget()
+                stores.dropCalendarKeys(storeId)
+            }
             override fun any() = stores.any()
             override fun wipeAll() {
                 opener.close()
                 reminders.clear()
+                editing.forget()
                 openSync.whileClosed { stores.deleteAll() }
             }
         },
@@ -112,9 +125,14 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
             },
             keys = AccountUnlock(
                 GoCalendarCore, phone, stores::calendarKeys,
-                api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, { _, _ -> null }) },
+                api = { fresh -> HttpSyncApi(origin, client, { fresh.token }, ProofSource.NONE) },
                 opening = opening,
                 signedIn = reminders::signedInAs,
+                writing = AccountUnlock.Writing(
+                    stores::writer,
+                    register = { fresh, body -> HttpSyncApi(origin, client, { fresh.token }, ProofSource.NONE).registerWriter(body) },
+                    nowMs = System::currentTimeMillis,
+                ),
             ),
             describe = { context.getString(message(it)) },
         )
@@ -130,14 +148,18 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     fun signedIn(): Boolean = keeper.current() != null
 
     /** While paused because the server ended the sign-in: hears whether the account was revoked since. */
-    fun askAfterEnd() = keeper.askAfterEnd { ended -> HttpSyncApi(origin, client, { ended.token }, { _, _ -> null }) }
+    fun askAfterEnd() = keeper.askAfterEnd { ended -> HttpSyncApi(origin, client, { ended.token }, ProofSource.NONE) }
 
     /** The session check alone, for an account whose store doesn't open: it may have been removed all the same. */
     fun checkSession() {
         checkedApi().calendars()
     }
 
-    private fun checkedApi() = keeper.checked(HttpSyncApi(origin, client, { keeper.current()?.token }, { _, _ -> null }))
+    private val proofs = WriterProofs(GoCalendarCore, keeper::shown, stores::writer, System::currentTimeMillis)
+
+    private val token = TokenSource { keeper.current()?.token }
+
+    private fun checkedApi(token: TokenSource = this.token) = keeper.checked(HttpSyncApi(origin, client, token, proofs))
 
     /** This phone can't open the signed-in account's calendars; nothing is deleted for it. */
     val storeUnopenable: StateFlow<Boolean> get() = openSync.unopenable
@@ -157,7 +179,7 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         val db = CalendarDatabase.open(context, storeId) ?: return@OpenSync null
         val store = GenerationStore(RoomLocalStore(db.dao(), seal), keeper.generation, generation)
         val api = checkedApi()
-        val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false })
+        val engine = SyncEngine(api, store, verifier = { Verdict.KeyMissing }, merger = { _, _ -> null }, lock = { false }, late = GoCalendarCore)
         mutableBehind.value = false // what the account before it left says nothing about this one
         OpenSync.Opened(SyncRunner(api, engine, store, { store.current }, opener::readingKeys) { complete ->
             store.whileCurrent { mutableBehind.value = !complete }
@@ -175,6 +197,24 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
     /** The calendars on screen: open only between its `open` and `close`. */
     val opener: CalendarOpener = CalendarOpener(
         GoCalendarCore, phone, stores::calendarKeys, keeper::shown, keeper.generation, opening, store = openSync::store,
+    )
+
+    private val soon = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** What the person changes in [opener]'s calendars. */
+    internal val editing = AccountEditing(
+        opened = { opener.state.value as? CalendarOpener.State.Open },
+        shown = keeper::shown, store = openSync::store, api = ::checkedApi, token = token,
+        late = GoCalendarCore, newName = GoCalendarCore::newName,
+        signs = { stores.writer(it.session.storeId).has(it.id) },
+        drafts = DraftKeeper(stores::draft, stores::draftOver, keeper.generation),
+        sync = {
+            syncRunner()?.run(wait = true)
+            reminders.tick()
+        },
+        replan = reminders::tick,
+        soon = { work -> soon.launch { runCatching(work) } },
+        nowMs = System::currentTimeMillis,
     )
 
     /**

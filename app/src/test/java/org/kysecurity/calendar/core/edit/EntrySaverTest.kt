@@ -20,9 +20,9 @@ internal val V3 = "3".repeat(64)
 class EntrySaverTest {
     private val mine = "mine".toByteArray()
     private val missing = ApiResult.Failed(404, "not_found")
-    private val new = Attempt("cal", "e.ics", null, "{}".toByteArray(), mine, "t0")
-    private val change = Attempt("cal", "e.ics", V1, "{}".toByteArray(), mine, "t0")
-    private val deletion = Attempt("cal", "e.ics", V1, null, null, "t0")
+    private val new = Attempt("cal", "e.ics", null, null, "{}".toByteArray(), mine, "t0")
+    private val change = Attempt("cal", "e.ics", V1, 1, "{}".toByteArray(), mine, "t0")
+    private val deletion = Attempt("cal", "e.ics", V1, 1, null, null, "t0")
 
     private fun there(etag: String, sealed: String) =
         ApiResult.Ok(ServerObject("cal", "e.ics", etag, 1, "", sealed.toByteArray(), uid = "e", component = "VEVENT", workerKeys = emptyList()))
@@ -45,7 +45,7 @@ class EntrySaverTest {
                 is ApiResult.Unreachable -> write
             }
         }
-        override fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit> = write.also { sent++ }
+        override fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit> = write.also { sent++ }
         override fun getObject(calendar: String, name: String) = entry
         override fun changes(calendar: String, syncToken: String?) = feed(syncToken)
     }
@@ -53,13 +53,14 @@ class EntrySaverTest {
     private fun send(attempt: Attempt, server: Server): Outcome = EntrySaver(server).send(attempt).also { assertEquals(1, server.sent) }
 
     @Test fun `an accepted write is done`() {
-        for (a in listOf(new, change, deletion)) assertEquals(Outcome.Done, send(a, Server(ApiResult.Ok(Unit))))
+        for (a in listOf(new, change)) assertEquals(Outcome.Done(Written(V2, 2)), send(a, Server(ApiResult.Ok(Unit))))
+        assertEquals(Outcome.Done(null), send(deletion, Server(ApiResult.Ok(Unit))))
     }
 
     @Test fun `a lost answer is looked up and never sent again by itself`() {
         for (lost in listOf(ApiResult.Unreachable, ApiResult.Failed(503, null), ApiResult.Failed(200, "bad_response"), ApiResult.Failed(412, "conflict"))) {
-            assertEquals(Outcome.Done, send(new, Server(lost, there(V2, "mine"))))
-            assertEquals(Outcome.Done, send(change, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(new, Server(lost, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(change, Server(lost, there(V2, "mine"))))
             assertEquals(Outcome.NotSaved, send(change, Server(lost, there(V1, "old"))))
             assertEquals(Outcome.NotSaved, send(deletion, Server(lost, there(V1, "old"))))
             assertEquals(Outcome.Unknown, send(change, Server(lost)))
@@ -74,7 +75,7 @@ class EntrySaverTest {
     @Test fun `a missing entry was deleted elsewhere, and that is what a deletion wanted`() {
         assertEquals(Outcome.DeletedElsewhere, send(change, Server(ApiResult.Failed(412, "conflict"), missing) { page() }))
         assertEquals(Outcome.DeletedElsewhere, send(change, Server(ApiResult.Unreachable, missing) { ApiResult.Failed(410, "sync_token_expired") }))
-        assertEquals(Outcome.Done, send(deletion, Server(missing, missing) { page() }))
+        assertEquals(Outcome.Done(null), send(deletion, Server(missing, missing) { page() }))
     }
 
     @Test fun `a new entry that never arrived differs from one saved and then deleted`() {
@@ -100,7 +101,7 @@ class EntrySaverTest {
 
     @Test fun `without a feed that goes back far enough only the person decides`() {
         assertEquals(Outcome.CannotTell, send(new, Server(entry = missing) { ApiResult.Failed(410, "sync_token_expired") }))
-        val noToken = Attempt("cal", "e.ics", null, "{}".toByteArray(), mine, null)
+        val noToken = Attempt("cal", "e.ics", null, null, "{}".toByteArray(), mine, null)
         assertEquals(Outcome.CannotTell, send(noToken, Server(entry = missing) { page() }))
         assertEquals(Outcome.Unknown, send(new, Server(entry = missing)))
     }
@@ -115,7 +116,7 @@ class EntrySaverTest {
 
     @Test fun `a refusal is told with its reason`() {
         assertEquals(Outcome.KeysChanged, send(change, Server(ApiResult.Failed(409, "rotate_required"))))
-        for (no in listOf(ApiResult.Failed(409, "uid_conflict"), ApiResult.Failed(403, "read_only"), ApiResult.Failed(413, "too_large"), ApiResult.Failed(401, "refused"), ApiResult.Failed(0, "no_device_proof"))) {
+        for (no in listOf(ApiResult.Failed(409, "uid_conflict"), ApiResult.Failed(403, "read_only"), ApiResult.Failed(413, "too_large"), ApiResult.Failed(401, "refused"), ApiResult.Failed(0, "no_writer_proof"))) {
             assertEquals(Outcome.Refused(no.status, no.code), send(change, Server(no)))
         }
     }
@@ -123,15 +124,16 @@ class EntrySaverTest {
     @Test fun `a refusal says nothing about an earlier try without an answer`() {
         val again = change.unanswered()
         for (no in listOf(ApiResult.Failed(409, "rotate_required"), ApiResult.Failed(429, null))) {
-            assertEquals(Outcome.Done, send(again, Server(no, there(V2, "mine"))))
+            assertEquals(Outcome.Done(Written(V2, 1)), send(again, Server(no, there(V2, "mine"))))
             assertEquals(Outcome.Unknown, send(again, Server(no)))
         }
         assertEquals(Outcome.KeysChanged, send(again, Server(ApiResult.Failed(409, "rotate_required"), there(V1, "old"))))
     }
 
     @Test fun `an attempt is a whole save or a deletion of a named version`() {
-        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", null, null, null, "t0") }
-        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", V1, mine, null, "t0") }
+        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", null, null, null, null, "t0") }
+        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", V1, 1, mine, null, "t0") }
+        assertThrows(IllegalArgumentException::class.java) { Attempt("cal", "e.ics", V1, null, mine, mine, "t0") }
         assertTrue(deletion.deletion && !new.deletion)
     }
 }

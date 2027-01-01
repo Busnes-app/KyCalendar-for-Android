@@ -14,8 +14,8 @@
 ## Current Build Scope & Reviewer Access
 
 - **Try demo (offline):** Tap **Try demo** on the sign-in screen to inspect Month, Week, Work week, Day, and Agenda views plus the event and task editor screens offline with zero network, disk, or Keystore writes.
-- **Sign-in:** Krotri builds offer sign-in at `https://calendar.krotri.app` with accounts of `https://id.krotri.app`. The `staging` build uses the staging cell instead. Give Google's reviewers **Try demo** and an ordinary review account that needs no one-time code. A signed-in account shows the events of its own calendars.
-- **Not yet in this build:** saving edits, tasks and shared calendars for a signed-in account, push, and `KR-` review pairing.
+- **Sign-in & saving:** Krotri builds offer sign-in at `https://calendar.krotri.app` with accounts of `https://id.krotri.app` (the `staging` build uses the staging cell instead). Give Google's reviewers **Try demo** and an ordinary review account that needs no one-time code. A signed-in account shows the events and tasks of its own calendars and can create, change and delete events and tasks in its own calendars that were never shared, signed by a Keystore key made at sign-in.
+- **Not yet in this build:** editing shared calendars, invitations, booking pages, meeting rooms, offline saving, background push sync, and `KR-` review pairing.
 - **Before the first release with sign-in:** both servers answer; `https://calendar.krotri.app/.well-known/assetlinks.json` lists the certificates of the app as installed from Google Play and of the GitHub and F-Droid APKs; Android opens the return link in the app on a real phone; the Data Safety form in Play Console matches [data-safety.md](data-safety.md).
 
 ## Build & Signing Checklist

@@ -1,8 +1,9 @@
 package org.kysecurity.calendar.core.sync
 
 /**
- * The E2EE sync API, over the bearer session (design §5.1). Writes carry the device proof; the
- * transport adds it. Reads while the phone is locked go without one.
+ * The E2EE sync API, over the bearer session (design §5.1). A write carries a proof of this phone's
+ * writer key, which the transport adds, and names exactly one version: none for a new object, or the
+ * ETag and parts version it changes. Reads go without a proof.
  */
 interface SyncApi {
     /** The calendars this account can read, its own and shared ones. */
@@ -28,7 +29,7 @@ interface SyncApi {
     fun names(calendar: String, after: String?): ApiResult<NamesPage>
     fun getObject(calendar: String, name: String): ApiResult<ServerObject>
     fun putObject(calendar: String, name: String, ifMatch: String?, body: ByteArray): ApiResult<Written>
-    fun deleteObject(calendar: String, name: String, ifMatch: String?): ApiResult<Unit>
+    fun deleteObject(calendar: String, name: String, ifMatch: String?, partsVersion: Long?): ApiResult<Unit>
 
     companion object {
         /** Records asked for in one chain request. */
@@ -91,12 +92,22 @@ interface LocalStore {
 
     fun syncToken(calendar: String): String?
 
-    /** Leaves [restoring] as it is. */
+    /** The newest version of the calendar's key known before its objects were last read to the end; 0 before the first time. */
+    fun newestKey(calendar: String): Long
+
+    /** After a page with more behind it: leaves [restoring] and [newestKey] as they are. */
     fun setSyncToken(calendar: String, token: String)
 
     /**
-     * Keeps [token] and marks every row of the calendar stale, together: the server's objects have to
-     * be read again before the feed goes on from [token]. [restoring] until [restored].
+     * The server's objects and the feed were read to the end: keeps the feed's last [token], deletes the rows still
+     * stale if [restoring], which ends, and raises [newestKey] to [newest], never lowers it. All of it together: with
+     * the token alone, the next reading would be compared with an older key.
+     */
+    fun readToEnd(calendar: String, token: String, newest: Long)
+
+    /**
+     * Keeps [token], leaves [newestKey] and marks every row of the calendar stale, together: the server's objects have to
+     * be read again before the feed goes on from [token]. [restoring] until [readToEnd].
      */
     fun startOver(calendar: String, token: String)
 
@@ -109,12 +120,16 @@ interface LocalStore {
     /** Marks the rows, damaged ones too, whose name isn't in [names] stale and starts [restoring], together. */
     fun markUnlisted(calendar: String, names: Set<String>)
 
-    /** The server's objects and the feed were read to the end: deletes the rows still stale and ends [restoring], together. */
-    fun restored(calendar: String)
-
     /** Stores an object as served, unverified until [markVerified] and not stale. */
     fun putServed(obj: ServerObject)
     fun delete(calendar: String, name: String)
+
+    /**
+     * After a write of this phone's own: stores [now] like [putServed], or deletes the row when it is null, but only
+     * while the row's version is still [was] (null: no row), in one step. A row stored meanwhile may be newer, and no
+     * feed would name it again.
+     */
+    fun replace(calendar: String, name: String, was: String?, now: ServerObject?)
 
     /**
      * Opens every row of the calendar, once for each time the store is opened: later calls do nothing.

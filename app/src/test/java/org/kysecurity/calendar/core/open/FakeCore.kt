@@ -26,7 +26,26 @@ class FakeCore : CalendarCore {
     /** Called while an account is being opened from kept keys. */
     var during: () -> Unit = {}
 
-    override fun unlock(served: ByteArray, payload: ByteArray): FreshAccount {
+    val writers = mutableListOf<NewWriter>()
+
+    /** What was sealed, in words. */
+    val sealed = mutableListOf<String>()
+
+    /** The bytes that come out instead of those words. */
+    var sealedAs: ByteArray? = null
+    val writeRefusals = mutableMapOf<String, String>()
+    var refusesWriter = false
+
+    private fun toSign(what: String) = object : ToSign {
+        override val message = what.toByteArray()
+        override fun signed(signature: ByteArray) = "$what, signed ${String(signature)}".toByteArray()
+    }
+
+    override fun writeToSign(request: ByteArray, body: ByteArray, nowMs: Long) =
+        toSign(JSONObject(String(request)).let { r -> "${r.getString("method")} ${r.getString("path")} by ${r.getString("binding")}: ${String(body)} at $nowMs" })
+
+    override fun unlock(served: ByteArray, payload: ByteArray, writer: NewWriter?): FreshAccount {
+        writer?.let(writers::add)
         this.served += JSONObject(String(served))
         payloads += payload.copyOf()
         secrets += payload
@@ -37,6 +56,10 @@ class FakeCore : CalendarCore {
             override val address = "mailto:me@example.com"
             override val safetyNumber = "12345 67890"
             override fun openCalendar(served: ByteArray) = calendar(served).also { opened += JSONObject(String(served)).getString("ID") }
+            override fun registration(): ToSign {
+                if (writer == null || refusesWriter) throw CoreRefused(Refusal.FAILED)
+                return toSign("take ${String(writer.publicKey)} for ${writer.binding}")
+            }
             override fun keep(floor: ByteArray): KeptRecords {
                 check(floor)
                 return KeptRecords("state $state".toByteArray(), "keys of $opened".toByteArray().also(secrets::add))
@@ -72,8 +95,35 @@ class FakeCore : CalendarCore {
         return object : OpenCalendar {
             override fun name() = names[id] ?: "Calendar $id"
             override fun openObject(served: ByteArray) = this@FakeCore.openObject(JSONObject(String(served))).toByteArray()
+            override fun writeRefusal() = writeRefusals[id].orEmpty()
+            private fun seal(what: String) = SealedParts("{}", sealedAs ?: what.toByteArray()).also { sealed += what }
+            override fun sealNew(component: String, uid: String, fields: ByteArray, nowMs: Long) = seal("new $component $uid ${String(fields)}")
+            override fun sealEdit(component: String, served: ByteArray, edit: ByteArray, zone: String, nowMs: Long) =
+                seal("edit $component ${JSONObject(String(served)).getJSONArray("late")} ${String(edit)}")
+            override fun sealWithout(served: ByteArray, recurrenceId: String, nowMs: Long) =
+                if (recurrenceId == "last") null else seal("without $recurrenceId")
             override fun close() = Unit
         }
+    }
+}
+
+/** Keys whose signature says which one made it. */
+class MemorySigningKeys : SigningKeys {
+    val names = mutableSetOf<String>()
+    var locked = false
+    var deleteFails = false
+    override fun names(prefix: String) = names.filter { it.startsWith(prefix) }
+    override fun create(name: String): ByteArray {
+        names += name
+        return "public $name".toByteArray()
+    }
+    override fun sign(name: String, message: ByteArray): ByteArray {
+        check(!locked && name in names)
+        return "by $name".toByteArray()
+    }
+    override fun delete(name: String) {
+        check(!deleteFails)
+        names -= name
     }
 }
 

@@ -84,7 +84,7 @@ class RemindersTest {
         .put("first_date", date).put("end_date", LocalDate.parse(date).plusDays(1).toString())
 
     private fun put(name: String, vararg occurrences: JSONObject, cal: String = "cal", component: String = "VEVENT", etag: String = "1") {
-        store.putServed(ServerObject(cal, name, etag, 1, JSONArray(occurrences.toList()).toString(), byteArrayOf(1), "u", component))
+        store.putServed(ServerObject(cal, name, etag, 1, JSONArray(occurrences.toList()).toString(), byteArrayOf(1), "u", component, late = emptyList()))
         store.markVerified(cal, name, etag)
     }
 
@@ -370,7 +370,7 @@ class RemindersTest {
         reminders.answer(true)
         assertEquals(false, phone.alarm?.second)
         // One not checked yet does: the phone may be locked.
-        store.putServed(ServerObject("cal", "f", "1", 1, JSONArray(listOf(timed(start))).toString(), byteArrayOf(1), "u", "VEVENT"))
+        store.putServed(ServerObject("cal", "f", "1", 1, JSONArray(listOf(timed(start))).toString(), byteArrayOf(1), "u", "VEVENT", late = emptyList()))
         reminders.tick()
         assertEquals(start - 10 * minute to true, phone.alarm)
     }
@@ -380,7 +380,7 @@ class RemindersTest {
         val start = now + hour
         put("a", JSONObject().put("all_day", "x"))
         put("b", timed(start).put("cancelled", "no"))
-        store.putServed(ServerObject("cal", "c", "1", 1, "no", byteArrayOf(1), "u", "VEVENT"))
+        store.putServed(ServerObject("cal", "c", "1", 1, "no", byteArrayOf(1), "u", "VEVENT", late = emptyList()))
         put("d", timed(start))
         reminders.answer(true)
         assertEquals(start - 10 * minute to true, phone.alarm)

@@ -4,12 +4,11 @@ import java.util.concurrent.locks.ReentrantLock
 
 /**
  * One background sync pass (design §5.1): pull the account's own live calendars and then its keys,
- * and verify what arrived if the phone is unlocked and those keys are complete. It never pushes. Until device enrollment lands
- * (C-2/A-3) the phone has no device key, so it can't sign a write; the outbox is left for a
- * later push.
+ * and verify what arrived if the phone is unlocked and those keys are complete. It never pushes:
+ * what a person changes is sent while they look ([org.kysecurity.calendar.core.edit.EditSession]), and nothing uses the outbox yet.
  *
  * Passes never overlap: the scheduled job, an expedited wake and the foreground loop share one
- * runner, and a pass that finds another running skips rather than waits.
+ * runner, and a pass that finds another running skips rather than waits. Only one asked for after a change waits.
  */
 class SyncRunner(
     private val api: SyncApi,
@@ -39,9 +38,10 @@ class SyncRunner(
 
     private val running = ReentrantLock()
 
-    fun run(): Outcome {
+    /** With [wait] a pass that is running ends first, and a whole one follows it: it then has what was there before the call. */
+    fun run(wait: Boolean = false): Outcome {
         if (!current()) return Outcome.SignedOut
-        if (!running.tryLock()) return Outcome.Done
+        if (wait) running.lock() else if (!running.tryLock()) return Outcome.Done
         try {
             val outcome = pass()
             if (outcome != Outcome.SignedOut && current()) passed(outcome == Outcome.Done)
