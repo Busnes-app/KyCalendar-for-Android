@@ -441,15 +441,14 @@ class AccountEditingTest {
     }
 
     @Test
-    fun `what is open when a sign-in is undone isn't open for the next account or a replacement sign-in`() {
+    fun `what is open when a sign-in is undone isn't open for the next account, and comes back to its own`() {
         val work = begun()
         keeper.undo(session)
         signIn(other)
         nothingLeft(work)
         keeper.signOut()
         signIn(session)
-        assertNull(editing.work)
-        assertNull(app().apply { show() }.work)
+        assertEquals("Dentist", (editing.work as EventWork).draft.title)
     }
 
     /** [ends] while the save of a text is [under way][at]: at the read before it, or once the server has it. */
@@ -500,17 +499,16 @@ class AccountEditingTest {
     }
 
     @Test
-    fun `a replacement sign-in for the same account after a pause cannot open or send the previous sign-in's draft`() {
+    fun `the same account signing in again after a pause goes on with its text`() {
         val work = begun()
         hours += 25
         keeper.load()
         assertTrue(keeper.state.value is SessionState.Paused)
         signIn(HostedSession("https://c", "t3", "acc-1", "org", "user"))
-        assertNull(editing.work)
-        assertNull(app().apply { show() }.work)
+        assertTrue(editing.work === work)
         work.session.save(work.edit())
-        assertTrue(server.sent.isEmpty())
-        assertTrue(bearers.isEmpty())
+        assertEquals(Step.Saved, work.session.step.value)
+        assertEquals(setOf("t3"), bearers.toSet())
     }
 
     @Test

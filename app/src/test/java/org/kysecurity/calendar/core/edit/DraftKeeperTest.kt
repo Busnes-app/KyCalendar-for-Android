@@ -19,7 +19,7 @@ class DraftKeeperTest {
     private val keys = MemoryKeys()
     private val generation = Generation()
     private val drafts = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, generation)
-    private val home get() = drafts.home { "a" to "s1" }!!
+    private val home get() = drafts.home { "a" }!!
     private fun write(turn: DraftKeeper.Turn, text: String) = drafts.write(turn) { text.toByteArray() }
     private fun read() = drafts.read(home)?.let { String(it) }
 

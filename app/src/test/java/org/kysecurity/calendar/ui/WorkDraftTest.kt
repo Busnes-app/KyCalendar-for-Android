@@ -28,14 +28,13 @@ class WorkDraftTest {
             kept = KeptTimes(second, second.plusHours(1)),
         )
         val work = EventWork("1 2", session, "cal", null, "", null, zone, draft)
-        val bytes = WorkDraft.encode(work, "s1")!!
-        val back = WorkDraft.decode(bytes, "1 2", "s1", { null }) { _, _, component, name ->
+        val bytes = WorkDraft.encode(work)!!
+        val back = WorkDraft.decode(bytes, "1 2", { null }) { _, _, component, name ->
             assertEquals("VEVENT" to "new.ics", component to name)
             session
         } as EventWork
         assertEquals(draft, back.draft)
         val later = String(bytes).replace("\"v\":1", "\"v\":2").toByteArray()
-        assertThrows(IllegalArgumentException::class.java) { WorkDraft.decode(later, "1 2", "s1", { null }) { _, _, _, _ -> session } }
-        assertThrows(IllegalArgumentException::class.java) { WorkDraft.decode(bytes, "1 2", "s2", { null }) { _, _, _, _ -> session } }
+        assertThrows(IllegalArgumentException::class.java) { WorkDraft.decode(later, "1 2", { null }) { _, _, _, _ -> session } }
     }
 }
