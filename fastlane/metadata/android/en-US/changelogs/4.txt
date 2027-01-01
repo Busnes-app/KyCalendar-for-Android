@@ -1,1 +1,3 @@
+- Sign in with your Krotri Account and view, create, change and delete events and tasks in your own calendars
+- Reminders for your events, if you turn them on
 - Works on newer Android phones that use 16 KB memory pages

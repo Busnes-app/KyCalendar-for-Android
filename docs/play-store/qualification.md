@@ -2,7 +2,7 @@
 
 ## Permissions & Policy Declarations
 
-- `android.permission.INTERNET` — Reserved for HTTPS sync once native sign-in is enabled; unused in offline **Try demo** mode.
+- `android.permission.INTERNET` — HTTPS sign-in and sync; unused in offline **Try demo** mode.
 - `android.permission.HIDE_OVERLAY_WINDOWS` — Tapjacking protection on sensitive sign-in and key-verification flows.
 - `android.permission.POST_NOTIFICATIONS` — Event reminders. The app explains them on its own screen first and asks Android only after a yes there.
 - `android.permission.USE_EXACT_ALARM` (Android 13+) and `SCHEDULE_EXACT_ALARM` (Android 12 only) — The app is a calendar whose event reminders ring at the time the person chose. Play Console asks for a declaration: choose **Calendar**.
@@ -14,7 +14,9 @@
 ## Current Build Scope & Reviewer Access
 
 - **Try demo (offline):** Tap **Try demo** on the sign-in screen to inspect Month, Week, Work week, Day, and Agenda views plus the event and task editor screens offline with zero network, disk, or Keystore writes.
-- **Not yet enabled in this build:** Account sign-in (`C-1`), device enrollment / CW6 verified-client reset (`C-2`/`A-3`), saving edits, background push sync, and `KR-` review pairing remain disabled. Account sign-in exists in the `staging` build only (`SignInConfig.offered`), against the staging cell; released builds show no sign-in button. That build shows the person's own calendars and saves changes to them, signed by a key made at sign-in. Do not promote to Google Play Production until those land and store metadata / Data Safety are updated accordingly.
+- **Sign-in & saving:** Krotri builds offer sign-in at `https://calendar.krotri.app` with accounts of `https://id.krotri.app` (the `staging` build uses the staging cell instead). Give Google's reviewers **Try demo** and an ordinary review account that needs no one-time code. A signed-in account shows the events and tasks of its own calendars and can create, change and delete events and tasks in its own calendars that were never shared, signed by a Keystore key made at sign-in.
+- **Not yet in this build:** editing shared calendars, invitations, booking pages, meeting rooms, offline saving, background push sync, and `KR-` review pairing.
+- **Before the first release with sign-in:** both servers answer; `https://calendar.krotri.app/.well-known/assetlinks.json` lists the certificates of the app as installed from Google Play and of the GitHub and F-Droid APKs; Android opens the return link in the app on a real phone; the Data Safety form in Play Console matches [data-safety.md](data-safety.md).
 
 ## Build & Signing Checklist
 

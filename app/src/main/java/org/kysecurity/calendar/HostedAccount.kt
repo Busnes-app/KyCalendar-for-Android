@@ -57,7 +57,7 @@ import kotlin.random.Random
 
 /**
  * The hosted account on this phone: the rules in [SessionKeeper] and [HostedSignIn] with Keystore,
- * Room, Custom Tabs and WorkManager behind them. Exists in the staging build only.
+ * Room, Custom Tabs and WorkManager behind them. Exists in Krotri builds only.
  */
 class HostedAccount(private val context: Context, pending: PendingFlows, callbacks: NativeSignIn, signInBrowser: SignInBrowser) {
     private val origin = BuildConfig.HOSTED_ORIGIN
@@ -111,7 +111,6 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
 
     val signIn by lazy {
         HostedSignIn(
-            enabled = BuildConfig.IS_STAGING,
             origin = origin,
             issuer = BuildConfig.HOSTED_ISSUER,
             clientId = KeyringOriginPolicy.DEFAULT_CLIENT_ID,

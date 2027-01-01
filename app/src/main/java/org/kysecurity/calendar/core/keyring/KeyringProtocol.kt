@@ -240,6 +240,8 @@ object KeyringProtocol {
         if (!schemeOk) return CallbackParseResult.Ignored
         // The declared callback host exactly: an alternate spelling is ignored, never accepted.
         if (!uri.host.equals(expectedHost, ignoreCase = true)) return CallbackParseResult.Ignored
+        // Another port is another origin.
+        if (scheme == "https" && uri.port != -1 && uri.port != 443) return CallbackParseResult.Ignored
         if (uri.rawPath != expectedPath) return CallbackParseResult.Ignored
 
         val query = try {

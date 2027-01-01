@@ -1,1 +1,1 @@
-Private calendar preview with offline demo views and hardened local design.
+See your end-to-end encrypted Krotri calendars on your phone, with reminders.
