@@ -50,7 +50,15 @@ class DraftKeeper(
         val old = synchronized(marking) {
             (ended?.number ?: 0L).let { it > turn.number }.also { if (!it && over.read() != null) over.clear() }
         }
-        if (!old) record.write(text())
+        if (!old) {
+            val plain = text()
+            val written = record.write(plain) { writeFile ->
+                synchronized(marking) {
+                    if ((ended?.number ?: 0L) > turn.number) false else { writeFile(); true }
+                }
+            }
+            if (!written) record.delete()
+        }
     }
 
     /**

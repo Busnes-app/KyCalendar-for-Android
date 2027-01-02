@@ -205,9 +205,10 @@ interface CalendarDao {
     fun etag(calendar: String, nameId: String): String?
 
     @Transaction
-    fun replaceObject(calendar: String, nameId: String, was: String?, now: ObjectRow?) {
-        if (etag(calendar, nameId) != was) return
+    fun replaceObject(calendar: String, nameId: String, was: String?, now: ObjectRow?): Boolean {
+        if (etag(calendar, nameId) != was) return false
         if (now == null) deleteObject(calendar, nameId) else putObject(now)
+        return true
     }
 
     @Query("DELETE FROM objects WHERE calendar = :calendar AND nameId = :nameId AND etag = :etag")
@@ -381,7 +382,7 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
     override fun markUnlisted(calendar: String, names: Set<String>) = dao.markUnlisted(calendar, names.mapTo(mutableSetOf()) { seal.nameId(calendar, it) })
     override fun putServed(obj: ServerObject) = dao.putObject(obj.row(verified = false))
     override fun delete(calendar: String, name: String) = dao.deleteObject(calendar, seal.nameId(calendar, name))
-    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?) =
+    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?): Boolean =
         dao.replaceObject(calendar, seal.nameId(calendar, name), was, now?.row(verified = false))
     /** The calendars [checkRows] is done with. */
     private val checked = ConcurrentHashMap.newKeySet<String>()

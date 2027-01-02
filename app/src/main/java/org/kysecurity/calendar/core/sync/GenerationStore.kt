@@ -32,7 +32,7 @@ class GenerationStore(private val store: LocalStore, private val generation: Gen
     override fun markUnlisted(calendar: String, names: Set<String>) = commit { store.markUnlisted(calendar, names) }
     override fun putServed(obj: ServerObject) = commit { store.putServed(obj) }
     override fun delete(calendar: String, name: String) = commit { store.delete(calendar, name) }
-    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?) = commit { store.replace(calendar, name, was, now) }
+    override fun replace(calendar: String, name: String, was: String?, now: ServerObject?): Boolean = commit { store.replace(calendar, name, was, now) }
     override fun markVerified(calendar: String, name: String, etag: String) = commit { store.markVerified(calendar, name, etag) }
     override fun quarantine(obj: ServerObject) = commit { store.quarantine(obj) }
     override fun enqueue(calendar: String, name: String, kind: OutboxOp.Kind, ifMatch: String?, body: ByteArray?) =

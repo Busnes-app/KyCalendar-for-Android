@@ -109,11 +109,13 @@ class RowSealTest {
             "etag" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }?.etag
             "replaceObject" -> {
                 val cur = objects.find { it.calendar == a[0] && it.nameId == a[1] }?.etag
-                if (cur == a[2]) {
+                if (cur != a[2]) {
+                    false
+                } else {
                     objects.removeAll { it.calendar == a[0] && it.nameId == a[1] }
                     (a[3] as? ObjectRow)?.let { objects += it }
+                    true
                 }
-                Unit
             }
             "objectRow" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }
             "unverified" -> objects.toList()

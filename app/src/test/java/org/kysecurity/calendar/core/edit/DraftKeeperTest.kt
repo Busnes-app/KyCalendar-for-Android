@@ -129,4 +129,27 @@ class DraftKeeperTest {
         assertFalse(waited || writer.isAlive)
         assertNull(read())
     }
+
+    @Test
+    fun `an older write still sealing cannot bring back a text after a fallback end without its mark`() {
+        write(drafts.next(home), "Old")
+        over.setFails = true
+        val sealing = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val turn = drafts.next(home)
+        val writer = thread { drafts.write(turn) { sealing.countDown(); go.await(); "Dentist".toByteArray() } }
+        sealing.await()
+        val end = drafts.next(home)
+        val ender = thread { drafts.end(end) }
+        ender.join(5_000)
+        val waited = ender.isAlive
+        assertNull(file.bytes)
+        go.countDown()
+        listOf(writer, ender).forEach { it.join(5_000) }
+        assertFalse(waited || writer.isAlive)
+        assertNull(file.bytes)
+        val restarted = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, Generation())
+        assertNull(restarted.read(restarted.home { "a" }!!))
+        assertTrue(keys.held.isEmpty())
+    }
 }

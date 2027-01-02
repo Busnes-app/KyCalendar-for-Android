@@ -125,11 +125,11 @@ interface LocalStore {
     fun delete(calendar: String, name: String)
 
     /**
-     * After a write of this phone's own: stores [now] like [putServed], or deletes the row when it is null, but only
-     * while the row's version is still [was] (null: no row), in one step. A row stored meanwhile may be newer, and no
-     * feed would name it again.
+     * Stores [now] like [putServed], or deletes the row when it is null, only while the row's version is still [was]
+     * (null: no row), in one step. Returns true when the row matched [was] and was updated, false when another writer
+     * changed it meanwhile.
      */
-    fun replace(calendar: String, name: String, was: String?, now: ServerObject?)
+    fun replace(calendar: String, name: String, was: String?, now: ServerObject?): Boolean
 
     /**
      * Opens every row of the calendar, once for each time the store is opened: later calls do nothing.

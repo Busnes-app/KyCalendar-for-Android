@@ -52,13 +52,15 @@ class SealedRecord(private val prefix: String, private val file: RecordFile, pri
             .getOrElse { throw UnreadableRecord() }
     }
 
-    fun write(plain: ByteArray, aad: ByteArray = ByteArray(0)) {
+    fun write(plain: ByteArray, aad: ByteArray = ByteArray(0), commit: (() -> Unit) -> Boolean = { it(); true }): Boolean {
         val earlier = file.read()
         val used = earlier?.let(::nameIn)
         if (earlier == null || used != null) dropAllBut(used)
         val id = ByteArray(ID / 2).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-        file.write(id.toByteArray() + keys.seal(prefix + id, plain, bound(aad)))
-        dropAllBut(prefix + id)
+        val sealed = id.toByteArray() + keys.seal(prefix + id, plain, bound(aad))
+        val written = commit { file.write(sealed) }
+        if (written) dropAllBut(prefix + id) else dropAllBut(used)
+        return written
     }
 
     /** The keys first: without them the file is nothing. */
