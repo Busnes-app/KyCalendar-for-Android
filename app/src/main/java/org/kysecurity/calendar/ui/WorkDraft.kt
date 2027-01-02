@@ -46,7 +46,11 @@ internal object WorkDraft {
         val kept = work.session.kept()
         out.put("name", kept.name).putOpt("base", kept.base?.let(::served))
         kept.sent?.let { (edit, attempt) ->
-            if (edit is Edit.Write && attempt.body != null && attempt.sealed != null) out.put("sent", sent(edit, attempt))
+            when {
+                edit is Edit.Write && attempt.body != null && attempt.sealed != null -> out.put("sent", sent(edit, attempt))
+                edit is Edit.Write && attempt.deletion -> out.put("sent", sentDeletion(edit, attempt))
+                edit == Edit.Delete && attempt.deletion -> out.put("sent", sentDeletion(null, attempt))
+            }
         }
         return out.toString().toByteArray()
     }
@@ -85,7 +89,7 @@ internal object WorkDraft {
             val (edit, attempt) = sent(it)
             // Text changed since that try is no part of it: it would be lost if the try turned out to have worked.
             // Its next save reads the entry first, so a try that did arrive shows as another version.
-            if (work.edit() == edit) s.resume(edit, attempt)
+            if (edit == Edit.Delete || work.edit() == edit) s.resume(edit, attempt)
         }
         return work
     }
@@ -146,10 +150,25 @@ internal object WorkDraft {
         .put("calendar", a.calendar).put("name", a.name).putOpt("base", a.base).putOpt("parts", a.baseParts)
         .put("body", base64(a.body!!)).put("sealed", base64(a.sealed!!)).putOpt("token", a.syncToken)
 
-    private fun sent(o: JSONObject) = Edit.Write(o.getString("fields"), o.text("scope")?.let(EditScope::valueOf), o.getString("recurrence")) to Attempt(
-        o.getString("calendar"), o.getString("name"), o.text("base"), if (o.has("parts")) o.getLong("parts") else null,
-        bytes(o, "body"), bytes(o, "sealed"), o.text("token"), unanswered = true,
-    )
+    private fun sentDeletion(edit: Edit.Write?, a: Attempt) = JSONObject()
+        .put("delete", edit == null)
+        .apply { if (edit != null) put("fields", edit.fields).putOpt("scope", edit.scope?.name).put("recurrence", edit.recurrenceId) }
+        .put("calendar", a.calendar).put("name", a.name).putOpt("base", a.base).putOpt("parts", a.baseParts)
+        .putOpt("token", a.syncToken)
+
+    private fun sent(o: JSONObject): Pair<Edit, Attempt> {
+        val edit: Edit = if (o.optBoolean("delete")) {
+            Edit.Delete
+        } else {
+            Edit.Write(o.getString("fields"), o.text("scope")?.let(EditScope::valueOf), o.getString("recurrence"))
+        }
+        val body = if (o.has("body")) bytes(o, "body") else null
+        val sealed = if (o.has("sealed")) bytes(o, "sealed") else null
+        return edit to Attempt(
+            o.getString("calendar"), o.getString("name"), o.text("base"), if (o.has("parts")) o.getLong("parts") else null,
+            body, sealed, o.text("token"), unanswered = true,
+        )
+    }
 
     private fun JSONObject.text(key: String): String? = if (has(key)) getString(key) else null
     private fun base64(b: ByteArray) = Base64.getEncoder().encodeToString(b)

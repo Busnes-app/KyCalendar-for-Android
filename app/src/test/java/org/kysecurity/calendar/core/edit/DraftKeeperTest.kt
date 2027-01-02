@@ -92,11 +92,16 @@ class DraftKeeperTest {
     }
 
     @Test
-    fun `without its mark a text still ends with its deletion, and a sign-out leaves no mark`() {
+    fun `without its mark a text still ends at once, and a sign-out leaves no mark`() {
         write(drafts.next(home), "Dentist")
         over.setFails = true
-        assertTrue(drafts.clear(drafts.next(home).also(drafts::end)))
+        val ended = drafts.next(home).also(drafts::end)
+        // Even if the process dies before clear() runs, the file is already gone and a fresh keeper reads nothing.
         assertNull(file.bytes)
+        val restarted = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, Generation())
+        assertNull(restarted.read(restarted.home { "a" }!!))
+        assertTrue(keys.held.isEmpty())
+        assertTrue(drafts.clear(ended))
         over.setFails = false
         val late = drafts.next(home)
         generation.raise()
@@ -123,5 +128,28 @@ class DraftKeeperTest {
         listOf(writer, ender).forEach { it.join(5_000) }
         assertFalse(waited || writer.isAlive)
         assertNull(read())
+    }
+
+    @Test
+    fun `an older write still sealing cannot bring back a text after a fallback end without its mark`() {
+        write(drafts.next(home), "Old")
+        over.setFails = true
+        val sealing = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val turn = drafts.next(home)
+        val writer = thread { drafts.write(turn) { sealing.countDown(); go.await(); "Dentist".toByteArray() } }
+        sealing.await()
+        val end = drafts.next(home)
+        val ender = thread { drafts.end(end) }
+        ender.join(5_000)
+        val waited = ender.isAlive
+        assertNull(file.bytes)
+        go.countDown()
+        listOf(writer, ender).forEach { it.join(5_000) }
+        assertFalse(waited || writer.isAlive)
+        assertNull(file.bytes)
+        val restarted = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, Generation())
+        assertNull(restarted.read(restarted.home { "a" }!!))
+        assertTrue(keys.held.isEmpty())
     }
 }

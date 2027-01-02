@@ -50,7 +50,15 @@ class DraftKeeper(
         val old = synchronized(marking) {
             (ended?.number ?: 0L).let { it > turn.number }.also { if (!it && over.read() != null) over.clear() }
         }
-        if (!old) record.write(text())
+        if (!old) {
+            val plain = text()
+            val written = record.write(plain) { writeFile ->
+                synchronized(marking) {
+                    if ((ended?.number ?: 0L) > turn.number) false else { writeFile(); true }
+                }
+            }
+            if (!written) record.delete()
+        }
     }
 
     /**
@@ -60,9 +68,11 @@ class DraftKeeper(
      */
     fun end(turn: Turn) = synchronized(marking) {
         ended = turn
-        // Without it, the text ends once it is deleted.
         val mark = over(turn.home.storeId)
-        if (generation.now == turn.home.of) runCatching { mark.set("over") }
+        if (generation.now == turn.home.of) {
+            // If the mark can't be written (e.g. disk full), unlink the draft file itself so the text ends at once.
+            if (runCatching { mark.set("over") }.isFailure) runCatching { record(turn.home.storeId).dropFile() }
+        }
         // A sign-out that began before this line may have deleted already; one that begins after it still will.
         if (generation.now != turn.home.of) runCatching { mark.clear() }
         Unit

@@ -595,4 +595,64 @@ class AccountEditingTest {
         editing.session("cal", now).save(org.kysecurity.calendar.core.edit.Edit.Delete)
         assertEquals(mapOf("a" to "Again"), planned.last())
     }
+
+    @Test
+    fun `a delete that worked is not brought back as unsaved text if the process ends before the editor closes`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        val entry = runBlocking { editing.entry(EventId("cal", "a")) }!!
+        val time = Occurrence.AllDay(day, day.plusDays(1))
+        val work = EventWork("12345 67890", editing.session("cal", entry.served), "cal", entry.entry as StoredEvent, "", time, zone, null)
+        editing.begin(work)
+        work.session.keep = { editing.keep(work) }
+        work.draft = work.draft.copy(title = "Edited before delete")
+        editing.keep(work)
+
+        work.session.save(org.kysecurity.calendar.core.edit.Edit.Delete)
+        assertEquals(Step.Saved, work.session.step.value)
+        assertNull(rows.get("cal", "a"))
+        // Process ends before editing.end(work) closes the editor: restart sees Step.Saved, not an unsaved draft.
+        val restarted = app().apply { show() }
+        assertEquals(Step.Saved, restarted.work!!.session.step.value)
+        assertEquals(1, server.sent.size)
+        assertEquals(base.etag, entry.served.etag)
+    }
+
+    @Test
+    fun `an entry found deleted elsewhere is removed from the local store at once`() {
+        val base = store("a", event("Dentist"))
+        editing.show()
+        planned.clear()
+        server.entries.remove("a")
+        server.feed += org.kysecurity.calendar.core.sync.Change(server.feed.size.toLong() + 1, "a", deleted = true)
+        val s = editing.session("cal", base)
+        s.save(write)
+        assertEquals(Step.Deleted, s.step.value)
+        assertNull(rows.get("cal", "a"))
+        assertEquals(listOf(emptyMap<String, String>()), planned)
+    }
+
+    @Test
+    fun `hostedLocalData dropKeys forgets open editing and drops calendar keys`() {
+        editing.show()
+        val work = newEvent()
+        assertTrue(editing.begin(work))
+        assertTrue(editing.ready && editing.work === work)
+        val dropped = mutableListOf<String?>()
+        val data = hostedLocalData(
+            currentStoreId = { session.storeId },
+            closeOpener = {},
+            clearReminders = {},
+            forgetEditing = editing::forget,
+            whileClosed = { it() },
+            deleteStore = { _, _ -> },
+            dropCalendarKeys = { dropped += it },
+            anyStore = { false },
+            deleteAllStores = {},
+        )
+        data.dropKeys(session.storeId)
+        assertFalse(editing.ready)
+        assertNull(editing.work)
+        assertEquals(listOf<String?>(session.storeId), dropped)
+    }
 }

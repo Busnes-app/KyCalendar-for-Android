@@ -85,26 +85,17 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         account = MarkFile(File(context.noBackupFilesDir, "hosted_account")),
         pausedMark = MarkFile(File(context.noBackupFilesDir, "hosted_paused")),
         removedMark = MarkFile(File(context.noBackupFilesDir, "hosted_removed")),
-        data = object : LocalData {
-            override fun wipe(storeId: String, keepFloor: Boolean) {
-                opener.close()
-                // Another account may be signed in by now: these are then its reminders.
-                if (keeper.current()?.storeId.let { it == null || it == storeId }) reminders.clear()
-                if (keeper.current()?.storeId.let { it == null || it == storeId }) editing.forget()
-                openSync.whileClosed { stores.delete(storeId, keepFloor) }
-            }
-            override fun dropKeys(storeId: String?) {
-                editing.forget()
-                stores.dropCalendarKeys(storeId)
-            }
-            override fun any() = stores.any()
-            override fun wipeAll() {
-                opener.close()
-                reminders.clear()
-                editing.forget()
-                openSync.whileClosed { stores.deleteAll() }
-            }
-        },
+        data = hostedLocalData(
+            currentStoreId = { keeper.current()?.storeId },
+            closeOpener = { opener.close() },
+            clearReminders = { reminders.clear() },
+            forgetEditing = { editing.forget() },
+            whileClosed = { openSync.whileClosed(it) },
+            deleteStore = stores::delete,
+            dropCalendarKeys = stores::dropCalendarKeys,
+            anyStore = stores::any,
+            deleteAllStores = stores::deleteAll,
+        ),
         logout = { ending.logout(it) },
         clock = ::phoneTime,
     )
@@ -278,5 +269,40 @@ class HostedAccount(private val context: Context, pending: PendingFlows, callbac
         SignInFailure.NO_SCREEN_LOCK -> R.string.signin_failed_no_screen_lock
         SignInFailure.PHONE_LOCKED -> R.string.signin_failed_phone_locked
         SignInFailure.ACCOUNT_CHANGED -> R.string.account_changed
+    }
+}
+
+/** [LocalData] wiring for [HostedAccount], kept top-level so JVM tests can exercise every callback directly. */
+internal fun hostedLocalData(
+    currentStoreId: () -> String?,
+    closeOpener: () -> Unit,
+    clearReminders: () -> Unit,
+    forgetEditing: () -> Unit,
+    whileClosed: (() -> Unit) -> Unit,
+    deleteStore: (storeId: String, keepFloor: Boolean) -> Unit,
+    dropCalendarKeys: (storeId: String?) -> Unit,
+    anyStore: () -> Boolean,
+    deleteAllStores: () -> Unit,
+): LocalData = object : LocalData {
+    override fun wipe(storeId: String, keepFloor: Boolean) {
+        closeOpener()
+        // Another account may be signed in by now: these are then its reminders.
+        if (currentStoreId().let { it == null || it == storeId }) clearReminders()
+        if (currentStoreId().let { it == null || it == storeId }) forgetEditing()
+        whileClosed { deleteStore(storeId, keepFloor) }
+    }
+
+    override fun dropKeys(storeId: String?) {
+        forgetEditing()
+        dropCalendarKeys(storeId)
+    }
+
+    override fun any() = anyStore()
+
+    override fun wipeAll() {
+        closeOpener()
+        clearReminders()
+        forgetEditing()
+        whileClosed { deleteAllStores() }
     }
 }

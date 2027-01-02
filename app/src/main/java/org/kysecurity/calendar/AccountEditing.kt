@@ -168,10 +168,11 @@ internal class AccountEditing(
         ({ attempt, base, version ->
             quiet {
                 val was = row.getOrThrow()
-                val now = attempt.sealed?.let { sealed ->
-                    val uid = base?.uid ?: name.removeSuffix(CalendarOpener.NAME_END)
-                    val written = version!!
-                    store!!.checked(ServerObject(calendar, name, written.etag, written.partsVersion, HttpSyncApi.skeletonOf(attempt.body!!), sealed, uid, component, base?.workerKeys.orEmpty()), late)
+                val now = version?.let { written ->
+                    attempt.sealed?.let { sealed ->
+                        val uid = base?.uid ?: name.removeSuffix(CalendarOpener.NAME_END)
+                        store!!.checked(ServerObject(calendar, name, written.etag, written.partsVersion, HttpSyncApi.skeletonOf(attempt.body!!), sealed, uid, component, base?.workerKeys.orEmpty()), late)
+                    }
                 }
                 if (now == null || now.etag != was) store!!.replace(calendar, name, was, now)
                 replan()
