@@ -132,12 +132,17 @@ class SyncEngine(
         return false
     }
 
-    /** Stores one object as served, or deletes one that is gone. False when it couldn't be read. */
+    /** Stores one object as served, or deletes one that is gone, unless a newer save changed the row meanwhile. False when it couldn't be read. */
     private fun fetch(calendar: String, name: String): Boolean {
+        val before = store.etag(calendar, name)
         when (val obj = api.getObject(calendar, name)) {
             // The older row that stays for a quarantined version is no leftover to delete.
-            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) store.markCurrent(calendar, name) else store.putServed(store.checked(obj.value, late))
-            is ApiResult.Failed -> if (obj.status == 404) store.delete(calendar, name) else return false
+            is ApiResult.Ok -> if (store.isQuarantined(calendar, name, obj.value.etag)) {
+                store.markCurrent(calendar, name)
+            } else {
+                store.replace(calendar, name, before, store.checked(obj.value, late))
+            }
+            is ApiResult.Failed -> if (obj.status == 404) store.replace(calendar, name, before, null) else return false
             ApiResult.Unreachable -> return false
         }
         return true
@@ -157,19 +162,20 @@ class SyncEngine(
         for (name in names) {
             val row = store.get(calendar, name)
             if (row != null && !row.stale) continue
+            val before = row?.obj?.etag ?: store.etag(calendar, name)
             val served = when (val obj = api.getObject(calendar, name)) {
                 is ApiResult.Ok -> obj.value
                 is ApiResult.Failed -> if (obj.status == 404) null else return false
                 ApiResult.Unreachable -> return false
             }
             when {
-                served == null -> store.delete(calendar, name)
+                served == null -> store.replace(calendar, name, before, null)
                 store.isQuarantined(calendar, name, served.etag) ->
                     // A damaged row has nothing to be replaced with; a good older one stays, as in the feed.
-                    if (row == null) store.delete(calendar, name) else store.markCurrent(calendar, name)
+                    if (row == null) store.replace(calendar, name, before, null) else store.markCurrent(calendar, name)
                 // Unchanged and verified: it stays in sight.
                 row != null && row.verified && row.obj.etag == served.etag -> store.markCurrent(calendar, name)
-                else -> store.putServed(store.checked(served, late))
+                else -> store.replace(calendar, name, before, store.checked(served, late))
             }
         }
         return true

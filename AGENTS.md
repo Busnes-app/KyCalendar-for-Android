@@ -410,14 +410,14 @@ calendar provider.
     person saw. A lost answer is looked up, never sent blindly again. Every failure keeps the text; `Step` and `Problem`
     say what happened, and only the person chooses between two versions.
   - From the tap on Save until its outcome the form is locked (`Work.sending`), and what is sent is the text at the tap.
-  - A save or deletion that worked is stored here at once (`LocalCopy`, `LocalStore.replace`) and the reminders are planned
-    from it, before the editor closes and without a request. A row a pass stored meanwhile isn't replaced.
-  - One `Work` at a time (`begin`, `end`). Its text, and a save under way with its exact bytes, is kept in
+  - A save, deletion, or entry found deleted elsewhere is reflected here at once (`LocalCopy`, `LocalStore.replace`) and the reminders are planned
+    from it, before the editor closes and without a request. A row a pass stored meanwhile isn't replaced, and a sync pass that fetched an older version before a save uses `LocalStore.etag` + `LocalStore.replace` so it does not overwrite the newer row.
+  - One `Work` at a time (`begin`, `end`). Its text, and a save or deletion under way, is kept in
     `calendar_draft.<store ID>.bin` (`DraftKeeper`, `ui/WorkDraft`), sealed under a key that works only while the phone
     is unlocked: every second while typing, when the screen goes, and before anything is sent. What can't be kept isn't
     sent. It is never in saved state or logs.
-  - After the app's process ended, the editor opens with that text. A save cut short is looked up, not sent again.
-  - A text ends at the tap: `calendar_draft_over.<store ID>.bin` is on disk before `AccountEditing.end` returns, and the
+  - After the app's process ended, the editor opens with that text. A save or deletion cut short is looked up, not sent again.
+  - A text ends at the tap: `calendar_draft_over.<store ID>.bin` is on disk before `AccountEditing.end` returns (or the draft file itself is unlinked via `SealedRecord.dropFile` if writing the mark fails, e.g. disk full), and the
     next start deletes the text instead of offering it. The editor closes once the text is off the disk (`Work.ending`). When it can't be removed, the editor stays with the text and says so (`Work.stuck`); after a save it closes anyway.
   - `DraftKeeper.Turn` is taken when a write or deletion is asked for: the newest decides, and a deletion that failed
     never offers the text again. A text belongs to the account it was begun in (`DraftKeeper.Home`), also while

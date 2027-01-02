@@ -207,7 +207,10 @@ class EditSession(
             Outcome.NotSaved -> Step.Editing(Problem.NOT_SAVED)
             Outcome.Unknown -> Step.Unknown
             Outcome.CannotTell -> Step.CannotTell
-            Outcome.DeletedElsewhere -> Step.Deleted
+            Outcome.DeletedElsewhere -> {
+                worked(from.attempt, base, null)
+                Step.Deleted
+            }
             Outcome.CalendarGone -> Step.Editing(Problem.CALENDAR_GONE)
             Outcome.KeysChanged -> Step.Editing(Problem.KEYS_CHANGED)
             is Outcome.Conflict -> Step.Conflict(outcome.theirs)

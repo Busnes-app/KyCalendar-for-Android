@@ -106,6 +106,15 @@ class RowSealTest {
             }
             "replaceOp" -> { queued.replaceAll { if (it.seq == (a[0] as OutboxRow).seq) a[0] as OutboxRow else it }; Unit }
             "detailRows" -> objects.filter { it.calendar == a[0] }
+            "etag" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }?.etag
+            "replaceObject" -> {
+                val cur = objects.find { it.calendar == a[0] && it.nameId == a[1] }?.etag
+                if (cur == a[2]) {
+                    objects.removeAll { it.calendar == a[0] && it.nameId == a[1] }
+                    (a[3] as? ObjectRow)?.let { objects += it }
+                }
+                Unit
+            }
             "objectRow" -> objects.find { it.calendar == a[0] && it.nameId == a[1] }
             "unverified" -> objects.toList()
             "verified" -> objects.filter { it.calendar == a[0] } // sealed alike, verified or not

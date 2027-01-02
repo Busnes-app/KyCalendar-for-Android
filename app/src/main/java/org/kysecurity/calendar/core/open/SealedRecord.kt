@@ -67,6 +67,9 @@ class SealedRecord(private val prefix: String, private val file: RecordFile, pri
         file.delete()
     }
 
+    /** Deletes only the file, without touching Keystore. Leftover keys are cleaned up on the next read, write or delete. */
+    fun dropFile() = file.delete()
+
     private fun dropAllBut(name: String?) = keys.names(prefix).filter { it != name }.forEach(keys::delete)
 
     private fun nameIn(bytes: ByteArray): String? =

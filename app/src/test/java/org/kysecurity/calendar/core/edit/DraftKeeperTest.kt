@@ -92,11 +92,16 @@ class DraftKeeperTest {
     }
 
     @Test
-    fun `without its mark a text still ends with its deletion, and a sign-out leaves no mark`() {
+    fun `without its mark a text still ends at once, and a sign-out leaves no mark`() {
         write(drafts.next(home), "Dentist")
         over.setFails = true
-        assertTrue(drafts.clear(drafts.next(home).also(drafts::end)))
+        val ended = drafts.next(home).also(drafts::end)
+        // Even if the process dies before clear() runs, the file is already gone and a fresh keeper reads nothing.
         assertNull(file.bytes)
+        val restarted = DraftKeeper({ SealedRecord("draft.$it.", file, keys) }, { over }, Generation())
+        assertNull(restarted.read(restarted.home { "a" }!!))
+        assertTrue(keys.held.isEmpty())
+        assertTrue(drafts.clear(ended))
         over.setFails = false
         val late = drafts.next(home)
         generation.raise()

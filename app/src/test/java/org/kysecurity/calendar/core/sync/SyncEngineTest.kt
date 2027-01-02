@@ -87,6 +87,7 @@ class MemoryStore : LocalStore {
         for ((k, row) in rows.toMap()) if (k.first == calendar && k.second !in names) rows[k] = row.copy(stale = true)
         restoring += calendar
     }
+    override fun etag(calendar: String, name: String) = rows[calendar to name]?.obj?.etag
     override fun get(calendar: String, name: String) = rows[calendar to name]?.takeIf {
         (calendar to name !in broken).also { opens -> if (!opens) restoring += calendar }
     }
@@ -868,5 +869,41 @@ class SyncEngineTest {
         assertEquals(setOf("good"), store.rows.keys.map { it.second }.toSet())
         engine.pull("cal")
         assertEquals(1, api.listed.size)
+    }
+
+    @Test
+    fun aFetchThatReadAnOlderVersionBeforeASaveDoesNotOverwriteTheNewerRow() {
+        val base = api.obj("a", "e0")
+        val older = api.obj("a", "e1")
+        val saved = api.obj("a", "e2")
+        store.putServed(base)
+        store.setSyncToken("cal", "t0")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "a", false)), "t1", false))
+        val racingApi = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String): ApiResult<ServerObject> {
+                // Save commits e2 to the local store while the sync pass is returning older e1.
+                store.replace(calendar, name, "e0", saved)
+                return ApiResult.Ok(older)
+            }
+        }
+        val racingEngine = SyncEngine(racingApi, store, { Verdict.Good }, { _, _ -> null }, { true }, nothingLate)
+        assertTrue(racingEngine.pull("cal"))
+        assertEquals("e2", store.get("cal", "a")!!.obj.etag)
+    }
+
+    @Test
+    fun aStaleNotFoundFetchDoesNotDeleteANewlySavedRow() {
+        val saved = api.obj("new", "e1")
+        store.setSyncToken("cal", "t0")
+        api.pages += ApiResult.Ok(ChangesPage(listOf(Change(1, "new", false)), "t1", false))
+        val racingApi = object : SyncApi by api {
+            override fun getObject(calendar: String, name: String): ApiResult<ServerObject> {
+                store.replace(calendar, name, null, saved)
+                return ApiResult.Failed(404)
+            }
+        }
+        val racingEngine = SyncEngine(racingApi, store, { Verdict.Good }, { _, _ -> null }, { true }, nothingLate)
+        assertTrue(racingEngine.pull("cal"))
+        assertEquals("e1", store.get("cal", "new")!!.obj.etag)
     }
 }

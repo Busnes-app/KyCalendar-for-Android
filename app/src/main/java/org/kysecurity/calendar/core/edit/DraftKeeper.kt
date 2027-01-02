@@ -60,9 +60,11 @@ class DraftKeeper(
      */
     fun end(turn: Turn) = synchronized(marking) {
         ended = turn
-        // Without it, the text ends once it is deleted.
         val mark = over(turn.home.storeId)
-        if (generation.now == turn.home.of) runCatching { mark.set("over") }
+        if (generation.now == turn.home.of) {
+            // If the mark can't be written (e.g. disk full), unlink the draft file itself so the text ends at once.
+            if (runCatching { mark.set("over") }.isFailure) runCatching { record(turn.home.storeId).dropFile() }
+        }
         // A sign-out that began before this line may have deleted already; one that begins after it still will.
         if (generation.now != turn.home.of) runCatching { mark.clear() }
         Unit

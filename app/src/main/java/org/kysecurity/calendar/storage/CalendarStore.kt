@@ -390,6 +390,7 @@ class RoomLocalStore(private val dao: CalendarDao, private val seal: RowSeal) : 
         dao.detailRows(calendar).any { it.served() == null } // the first damaged one is enough: the mark covers all
         checked += calendar
     }
+    override fun etag(calendar: String, name: String) = dao.etag(calendar, seal.nameId(calendar, name))
     override fun get(calendar: String, name: String) = dao.objectRow(calendar, seal.nameId(calendar, name))?.let { row -> row.served()?.let { StoredObject(it, row.verified, row.stale) } }
     override fun unverified() = dao.unverified().mapNotNull { it.served() }
     override fun verified(calendar: String) = dao.verified(calendar).mapNotNull { it.served() }

@@ -136,6 +136,8 @@ interface LocalStore {
      * A damaged row doesn't open. This, [get] and the lists leave it out and start [restoring].
      */
     fun checkRows(calendar: String)
+    /** The stored row's version, including for a damaged row whose payload can't be opened; null when no row exists. */
+    fun etag(calendar: String, name: String): String?
     fun get(calendar: String, name: String): StoredObject?
     fun unverified(): List<ServerObject>
 
